@@ -152,8 +152,10 @@ fn duplicate(
             Ok(()) => {
                 let resource = resource.expect("frame resource");
                 frame(stats, &duplication, &info)?;
-                // The first frame always holds the whole picture.
-                if snap.is_some() && (*frames == 0 || info.LastPresentTime != 0) {
+                // Without a present time only the pointer changed. If that is the
+                // first frame of a duplication, its picture is black.
+                let has_picture = info.LastPresentTime != 0;
+                if snap.is_some() && has_picture {
                     let texture = resource.cast().api("QueryInterface(ID3D11Texture2D)")?;
                     keep(&device, &context, &texture, &mut latest)?;
                 }
@@ -162,7 +164,9 @@ fn duplicate(
                 unsafe { duplication.ReleaseFrame() }
                     .api("IDXGIOutputDuplication::ReleaseFrame")?;
                 *frames += 1;
-                stats.is_up(desktop);
+                if has_picture {
+                    stats.is_up(desktop);
+                }
             }
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                 stats.count("timeouts", 1);

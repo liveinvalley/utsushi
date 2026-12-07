@@ -1,0 +1,10 @@
+{"event":"start","time":"2026-12-07T10:00:00.000Z","ms":0,"subcommand":"dup","label":"console-2","pid":100,"os_build":26200,"architecture":"x86_64","session_id":1}
+{"event":"dup_created","time":"2026-12-07T10:00:00.010Z","ms":10,"output":0,"method":"DuplicateOutput1","desktop":"Default"}
+{"event":"recovered","time":"2026-12-07T10:00:00.020Z","ms":20,"output":0,"cause":"start","after_ms":20,"desktop":"Default"}
+{"event":"summary","time":"2026-12-07T10:00:01.000Z","ms":1000,"output":0,"window_ms":1000,"frames":30,"image_frames":30,"dirty_rects":45,"move_rects":2,"errors":{},"up":true,"thread_desktop":"Default","session":{"protocol":"console","state":"active"}}
+{"event":"api_error","time":"2026-12-07T10:00:01.500Z","ms":1500,"output":0,"function":"IDXGIOutputDuplication::AcquireNextFrame","hresult":"0x887A0026","symbol":"DXGI_ERROR_ACCESS_LOST"}
+{"event":"summary","time":"2026-12-07T10:00:02.000Z","ms":2000,"output":0,"window_ms":1000,"errors":{"DXGI_ERROR_ACCESS_LOST":1},"up":false,"thread_desktop":"Winlogon","session":{"protocol":"console","state":"active"}}
+{"event":"recovered","time":"2026-12-07T10:00:02.250Z","ms":2250,"output":0,"cause":"DXGI_ERROR_ACCESS_LOST","after_ms":750,"desktop":"Winlogon"}
+{"event":"snapshot","time":"2026-12-07T10:00:02.300Z","ms":2300,"file":"x-dup-out0-001-Winlogon.png","black":false,"error":null}
+{"event":"summary","time":"2026-12-07T10:00:03.000Z","ms":3000,"output":0,"window_ms":1000,"frames":3,"image_frames":3,"dirty_rects":3,"move_rects":0,"timeouts":1,"errors":{},"up":true,"thread_desktop":"Winlogon","session":{"protocol":"console","state":"active"}}
+{"event":"fra
