@@ -31,3 +31,16 @@ jobs:
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
       - run: cargo deny check
+
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-proof-escapes.sh
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - name: Install Kani and Verus
+        run: .devcontainer/install-verification-tools.sh
+      - run: time scripts/verify.sh
