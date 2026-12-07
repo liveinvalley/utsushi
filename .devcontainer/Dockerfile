@@ -1,7 +1,8 @@
-# Bootstrap image for utsushi development (works on arm64 and x86_64 hosts).
-# Deliberately minimal: Kani, Verus, cargo-deny and cargo-xwin are added,
-# with pinned versions, by P0 stages 1-3 (see docs/instructions/p0.md).
-FROM mcr.microsoft.com/devcontainers/rust:1-bookworm
+# Image for utsushi development (works on arm64 and x86_64 hosts).
+# cargo-xwin is added, with a pinned version, by P0 stage 3
+# (see docs/instructions/p0.md).
+# Debian 13, because the Kani and Verus release binaries need glibc 2.39.
+FROM mcr.microsoft.com/devcontainers/rust:1-trixie@sha256:b7d424781c0e8b5b2897f0c57cb69a15675cc2bbd260be24dce6e0672914830e
 
 RUN apt-get update \
  && export DEBIAN_FRONTEND=noninteractive \
@@ -29,3 +30,7 @@ RUN set -eu; \
 
 USER vscode
 RUN rustup component add rustfmt clippy
+
+# Kani and Verus: official release binaries, also used by the CI job `verify`.
+COPY install-verification-tools.sh /tmp/
+RUN bash /tmp/install-verification-tools.sh

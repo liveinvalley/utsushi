@@ -1,0 +1,18 @@
+[package]
+name = "verif-probe"
+description = "P0 probe: Verus and Kani on the same code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Must match the Verus release in .devcontainer/install-verification-tools.sh.
+vstd = "=0.0.0-2026-12-06-0432"
+
+# Marks the crate for scripts/verify.sh.
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }
