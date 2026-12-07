@@ -48,7 +48,8 @@ usage: utsushi-probe <subcommand> [options]
 Start arguments of the service UtsushiProbe:
   launch ...   as above
   sas --session <id|console|rdp> [--delay <s>] [--exit-now]
-      [--token <none|system|user|caller|caller-user|winlogon|explorer>]
+      [--token <none|system|user|caller|caller-user|winlogon|explorer|
+               system-ui|user-ui|helper|helper-user>]
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -86,6 +87,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
         "desktop-check" => &["--escape"],
         "pipe-client" => &["--pipe"],
+        "send-sas" => &[],
         _ => return Err(format!("unknown subcommand: {command}")),
     };
     let mut options = Options {
@@ -135,7 +137,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     if !matches!(
         options.token.as_str(),
-        "none" | "system" | "user" | "caller" | "caller-user" | "winlogon" | "explorer"
+        "none"
+            | "system"
+            | "user"
+            | "caller"
+            | "caller-user"
+            | "winlogon"
+            | "explorer"
+            | "system-ui"
+            | "user-ui"
+            | "helper"
+            | "helper-user"
     ) {
         return Err(format!("bad token: {}", options.token));
     }
@@ -159,6 +171,9 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         // Before the log: a user without rights may not be able to create one.
+        Ok(options) if options.command == "send-sas" => {
+            return ExitCode::from(launch::send_sas_as_user());
+        }
         Ok(options) if options.command == "pipe-client" => {
             return ExitCode::from(launch::pipe_client(options.pipe.as_deref()));
         }
@@ -273,7 +288,7 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
     let result = if options.command == "sas" {
         launch::sas(log, session, &options.token, options.exit_now)
     } else {
-        launch::launch(log, session, &options.child, stop, false).map(|_| ())
+        launch::launch(log, session, &options.child, stop, false, false).map(|_| ())
     };
     log.check(result).is_some()
 }

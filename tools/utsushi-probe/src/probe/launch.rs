@@ -49,24 +49,62 @@ fn token_for(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
     Ok(copy)
 }
 
+/// A copy of the token of the user signed in to `session`.
+fn user_token(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
+    let (mut token, mut copy) = (HANDLE::default(), HANDLE::default());
+    // SAFETY: the pointers are valid for each call.
+    unsafe {
+        WTSQueryUserToken(session, &mut token).api("WTSQueryUserToken")?;
+        let result = DuplicateTokenEx(
+            token,
+            TOKEN_ALL_ACCESS,
+            None,
+            SecurityImpersonation,
+            kind,
+            &mut copy,
+        )
+        .api("DuplicateTokenEx");
+        CloseHandle(token).api("CloseHandle")?;
+        result?;
+    }
+    Ok(copy)
+}
+
+/// Sets the UIAccess flag of `token`. Needs the TCB privilege of LocalSystem.
+fn set_ui_access(token: HANDLE) -> Res<()> {
+    let on = 1u32;
+    // SAFETY: the pointer and size describe `on`.
+    unsafe {
+        SetTokenInformation(
+            token,
+            TokenUIAccess,
+            (&raw const on).cast(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .api("SetTokenInformation(TokenUIAccess)")
+}
+
 /// Runs this executable in `session` with `args` and waits for it. If `stop` is
 /// signalled first, the child is terminated. Returns the exit code. The child
-/// runs as LocalSystem, or with `as_user` as the user signed in to the session.
+/// runs as LocalSystem, or with `as_user` as the user signed in to the session;
+/// `ui_access` sets the UIAccess flag of its token.
 pub fn launch(
     log: &Log,
     session: u32,
     args: &[String],
     stop: Option<HANDLE>,
     as_user: bool,
+    ui_access: bool,
 ) -> Res<u32> {
     let token = if as_user {
-        let mut token = HANDLE::default();
-        // SAFETY: the pointer is valid for the call.
-        unsafe { WTSQueryUserToken(session, &mut token) }.api("WTSQueryUserToken")?;
-        token
+        user_token(session, TokenPrimary)?
     } else {
         token_for(session, TokenPrimary)?
     };
+    if ui_access {
+        set_ui_access(token)?;
+    }
     let exe = std::env::current_exe().expect("path of this executable");
     let mut line = format!("\"{}\"", exe.display());
     for arg in args {
@@ -165,6 +203,11 @@ fn quote(arg: &str) -> String {
 /// - `caller`: a LocalSystem process in the session that connected to a pipe
 /// - `caller-user`: the same, but the process runs as the signed-in user
 /// - `winlogon`, `explorer`: a copy of the token of that process in the session
+/// - `system-ui`, `user-ui`: like `system` and `user`, with the UIAccess flag set
+///
+/// With `helper` and `helper-user` the service does not call `SendSAS` itself:
+/// a probe in the session, with the UIAccess flag in its token, calls
+/// `SendSAS(TRUE)`.
 ///
 /// `SendSAS` returns nothing, so the input desktop is checked before and after.
 /// `exit_now` skips the second check and lets the service end at once.
@@ -175,13 +218,7 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
     // SAFETY: `SendSAS` has the signature from the documentation; the library
     // comes from System32 and is never unloaded. The token handles are valid.
     unsafe {
-        // Loaded by hand, so that a missing sas.dll is a logged result.
-        let library = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-            .api("LoadLibraryExW(sas.dll)")?;
-        let address = GetProcAddress(library, s!("SendSAS"));
-        check(address.is_some(), "GetProcAddress(SendSAS)")?;
-        let send_sas: unsafe extern "system" fn(BOOL) =
-            std::mem::transmute(address.expect("checked above"));
+        let send_sas = load_send_sas()?;
         let call = |impersonating: bool| -> Res<()> {
             if impersonating {
                 log_thread_token(log);
@@ -210,6 +247,24 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
                 ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
                 call(true)?;
             }
+            "system-ui" | "user-ui" => {
+                let handle = if token == "user-ui" {
+                    user_token(session, TokenImpersonation)?
+                } else {
+                    token_for(session, TokenImpersonation)?
+                };
+                set_ui_access(handle)?;
+                ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+                call(true)?;
+            }
+            "helper" | "helper-user" => {
+                let args = ["send-sas".to_owned()];
+                let code = launch(log, session, &args, None, token == "helper-user", true)?;
+                log.write(
+                    "sas_sent",
+                    json!({ "session": session, "helper_exit_code": code }),
+                );
+            }
             "winlogon" | "explorer" => {
                 let handle = token_of_process(log, session, &format!("{token}.exe"))?;
                 ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
@@ -227,6 +282,33 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
         log.write("sas_result", json!({ "before": before, "after": after }));
     }
     Ok(())
+}
+
+/// `SendSAS` from sas.dll, loaded by hand, so that a missing library is a
+/// logged result.
+fn load_send_sas() -> Res<unsafe extern "system" fn(BOOL)> {
+    // SAFETY: `SendSAS` has the signature from the documentation; the library
+    // comes from System32 and is never unloaded.
+    unsafe {
+        let library = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            .api("LoadLibraryExW(sas.dll)")?;
+        let address = GetProcAddress(library, s!("SendSAS"));
+        check(address.is_some(), "GetProcAddress(SendSAS)")?;
+        Ok(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "system" fn(BOOL),
+        >(address.expect("checked above")))
+    }
+}
+
+/// `send-sas`: calls `SendSAS(TRUE)` in the own session. Returns the exit code.
+pub fn send_sas_as_user() -> u8 {
+    let Ok(send_sas) = load_send_sas() else {
+        return 22;
+    };
+    // SAFETY: see `load_send_sas`.
+    unsafe { send_sas(true.into()) };
+    0
 }
 
 /// An impersonation copy of the token of the first process called `name` in
@@ -346,7 +428,7 @@ fn with_pipe_client(
         );
         check(!pipe.is_invalid(), "CreateNamedPipeW")?;
         std::thread::scope(|scope| {
-            let child = scope.spawn(|| launch(log, session, &client, None, as_user));
+            let child = scope.spawn(|| launch(log, session, &client, None, as_user, false));
             let result = wait_for_byte(pipe).and_then(|()| {
                 ImpersonateNamedPipeClient(pipe).api("ImpersonateNamedPipeClient")?;
                 action()
@@ -415,7 +497,7 @@ pub fn pipe_client(name: Option<&str>) -> u8 {
 
 /// Name of the input desktop in another session, through a short-lived probe.
 fn input_desktop_in(log: &Log, session: u32) -> Res<&'static str> {
-    let code = launch(log, session, &["desktop-check".into()], None, false)?;
+    let code = launch(log, session, &["desktop-check".into()], None, false, false)?;
     Ok(match u8::try_from(code) {
         Ok(ON_DEFAULT) => "Default",
         Ok(ON_WINLOGON) => "Winlogon",
