@@ -11,5 +11,21 @@ RUN apt-get update \
       curl wget unzip xz-utils ca-certificates git jq \
  && rm -rf /var/lib/apt/lists/*
 
+# cargo-deny: official release binary. Keep the version in step with
+# .github/workflows/ci.yml.
+ARG CARGO_DENY_VERSION=0.22.3
+RUN set -eu; \
+    case "$(uname -m)" in \
+      aarch64) sha256=7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d ;; \
+      x86_64)  sha256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    name="cargo-deny-${CARGO_DENY_VERSION}-$(uname -m)-unknown-linux-musl"; \
+    curl -sSfL -o /tmp/cargo-deny.tar.gz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"; \
+    echo "${sha256}  /tmp/cargo-deny.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 --no-same-owner "${name}/cargo-deny"; \
+    rm /tmp/cargo-deny.tar.gz; \
+    cargo-deny --version
+
 USER vscode
 RUN rustup component add rustfmt clippy
