@@ -33,4 +33,4 @@ RUN rustup component add rustfmt clippy
 
 # Kani and Verus: official release binaries, also used by the CI job `verify`.
 COPY install-verification-tools.sh /tmp/
-RUN /tmp/install-verification-tools.sh
+RUN bash /tmp/install-verification-tools.sh
