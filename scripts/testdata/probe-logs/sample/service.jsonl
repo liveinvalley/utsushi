@@ -1,0 +1,4 @@
+{"event":"start","time":"2026-12-07T09:59:59.900Z","ms":0,"subcommand":"service","label":null,"pid":90,"os_build":26200,"architecture":"x86_64","session_id":0}
+{"event":"child_started","time":"2026-12-07T09:59:59.950Z","ms":50,"pid":100,"session":1}
+{"event":"child_exited","time":"2026-12-07T10:00:03.100Z","ms":3200,"pid":100,"exit_code":1073807364}
+{"event":"end","time":"2026-12-07T10:00:03.110Z","ms":3210,"ok":true}
