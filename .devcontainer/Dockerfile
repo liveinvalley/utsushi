@@ -26,24 +26,16 @@ RUN set -eu; \
     rm /tmp/cargo-deny.tar.gz; \
     cargo-deny --version
 
-# cargo-xwin: official release binary. The Microsoft CRT and Windows SDK are not
-# part of the image; scripts/xbuild.sh downloads them on first use.
-ARG CARGO_XWIN_VERSION=0.24.2
-RUN set -eu; \
-    case "$(uname -m)" in \
-      aarch64) sha256=e06ef6883ee0f84039b4ba030c6e9955c2298f1f411474a45b11a999f0ef1eb6 ;; \
-      x86_64)  sha256=b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d ;; \
-      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
-    esac; \
-    curl -sSfL -o /tmp/cargo-xwin.tar.gz "https://github.com/rust-cross/cargo-xwin/releases/download/v${CARGO_XWIN_VERSION}/cargo-xwin-v${CARGO_XWIN_VERSION}.$(uname -m)-unknown-linux-musl.tar.gz"; \
-    echo "${sha256}  /tmp/cargo-xwin.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/cargo-xwin.tar.gz -C /usr/local/bin --no-same-owner cargo-xwin; \
-    rm /tmp/cargo-xwin.tar.gz; \
-    cargo-xwin --version
-
 USER vscode
 RUN rustup component add rustfmt clippy \
  && rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+# cargo-xwin: built from source, because the release binary (musl) needs more
+# than 14 minutes to unpack the Windows SDK; this build needs about 35 seconds.
+# The Microsoft CRT and Windows SDK are not part of the image: scripts/xbuild.sh
+# downloads them on first use.
+ARG CARGO_XWIN_VERSION=0.24.2
+RUN cargo install --locked "cargo-xwin@${CARGO_XWIN_VERSION}"
 
 # Kani and Verus: official release binaries, also used by the CI job `verify`.
 COPY install-verification-tools.sh /tmp/
