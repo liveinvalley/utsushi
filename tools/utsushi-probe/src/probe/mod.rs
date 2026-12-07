@@ -47,7 +47,7 @@ usage: utsushi-probe <subcommand> [options]
 
 Start arguments of the service UtsushiProbe:
   launch ...   as above
-  sas --session <id|console|rdp> [--delay <s>] [--token <none|system|user>] [--exit-now]
+  sas --session <id|console|rdp> [--delay <s>] [--token <none|system|user|caller|caller-user>] [--exit-now]
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -68,6 +68,7 @@ struct Options {
     token: String,
     exit_now: bool,
     escape: bool,
+    pipe: Option<String>,
     /// Everything after `--`.
     child: Vec<String>,
 }
@@ -83,6 +84,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "launch" => &["--session", "--delay", "--"],
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
         "desktop-check" => &["--escape"],
+        "pipe-client" => &["--pipe"],
         _ => return Err(format!("unknown subcommand: {command}")),
     };
     let mut options = Options {
@@ -97,6 +99,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         token: "none".into(),
         exit_now: false,
         escape: false,
+        pipe: None,
         child: Vec::new(),
     };
     while let Some(option) = args.next() {
@@ -122,13 +125,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--token" => options.token = value()?,
             "--exit-now" => options.exit_now = true,
             "--escape" => options.escape = true,
+            "--pipe" => options.pipe = Some(value()?),
             _ => options.child = args.by_ref().collect(),
         }
     }
     if matches!(options.command.as_str(), "launch" | "sas") && options.session.is_none() {
         return Err(format!("{} needs --session", options.command));
     }
-    if !matches!(options.token.as_str(), "system" | "user" | "none") {
+    if !matches!(
+        options.token.as_str(),
+        "none" | "system" | "user" | "caller" | "caller-user"
+    ) {
         return Err(format!("bad token: {}", options.token));
     }
     if options.command == "launch" {
@@ -149,6 +156,10 @@ pub fn main() -> ExitCode {
         Ok(options) if options.command == "sas" => {
             eprintln!("sas runs only inside the service\n\n{USAGE}");
             return ExitCode::from(2);
+        }
+        // Before the log: a user without rights may not be able to create one.
+        Ok(options) if options.command == "pipe-client" => {
+            return ExitCode::from(launch::pipe_client(options.pipe.as_deref()));
         }
         Ok(options) => options,
         Err(e) => {
@@ -261,7 +272,7 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
     let result = if options.command == "sas" {
         launch::sas(log, session, &options.token, options.exit_now)
     } else {
-        launch::launch(log, session, &options.child, stop).map(|_| ())
+        launch::launch(log, session, &options.child, stop, false).map(|_| ())
     };
     log.check(result).is_some()
 }

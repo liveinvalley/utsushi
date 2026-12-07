@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use serde_json::json;
 use windows::Win32::Foundation::*;
+use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::*;
+use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
 use windows::Win32::System::Threading::*;
@@ -46,9 +49,23 @@ fn token_for(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
 }
 
 /// Runs this executable in `session` with `args` and waits for it. If `stop` is
-/// signalled first, the child is terminated. Returns the exit code.
-pub fn launch(log: &Log, session: u32, args: &[String], stop: Option<HANDLE>) -> Res<u32> {
-    let token = token_for(session, TokenPrimary)?;
+/// signalled first, the child is terminated. Returns the exit code. The child
+/// runs as LocalSystem, or with `as_user` as the user signed in to the session.
+pub fn launch(
+    log: &Log,
+    session: u32,
+    args: &[String],
+    stop: Option<HANDLE>,
+    as_user: bool,
+) -> Res<u32> {
+    let token = if as_user {
+        let mut token = HANDLE::default();
+        // SAFETY: the pointer is valid for the call.
+        unsafe { WTSQueryUserToken(session, &mut token) }.api("WTSQueryUserToken")?;
+        token
+    } else {
+        token_for(session, TokenPrimary)?
+    };
     let exe = std::env::current_exe().expect("path of this executable");
     let mut line = format!("\"{}\"", exe.display());
     for arg in args {
@@ -138,16 +155,23 @@ fn quote(arg: &str) -> String {
     quoted
 }
 
-/// Simulates Ctrl+Alt+Del in `session` while impersonating LocalSystem in that
-/// session (`system`), its signed-in user (`user`) or nobody (`none`).
+/// Simulates Ctrl+Alt+Del in `session`. `token` selects whom the service
+/// impersonates for the call:
+///
+/// - `none`: nobody
+/// - `system`: a copy of the own token with the session id changed
+/// - `user`: the token from `WTSQueryUserToken`
+/// - `caller`: a LocalSystem process in the session that connected to a pipe
+/// - `caller-user`: the same, but the process runs as the signed-in user
 ///
 /// `SendSAS` returns nothing, so the input desktop is checked before and after.
 /// `exit_now` skips the second check and lets the service end at once.
 pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
     log_policy(log);
     let before = input_desktop_in(log, session)?;
+    log.write("sas_token", json!({ "session": session, "token": token }));
     // SAFETY: `SendSAS` has the signature from the documentation; the library
-    // comes from System32 and is never unloaded.
+    // comes from System32 and is never unloaded. The token handles are valid.
     unsafe {
         // Loaded by hand, so that a missing sas.dll is a logged result.
         let library = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -156,30 +180,39 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
         check(address.is_some(), "GetProcAddress(SendSAS)")?;
         let send_sas: unsafe extern "system" fn(BOOL) =
             std::mem::transmute(address.expect("checked above"));
-
-        let handle = match token {
+        let call = |impersonating: bool| -> Res<()> {
+            if impersonating {
+                log_thread_token(log);
+            }
+            SetLastError(NO_ERROR);
+            send_sas(false.into());
+            let last_error = GetLastError();
+            if impersonating {
+                RevertToSelf().api("RevertToSelf")?;
+            }
+            log.write(
+                "sas_sent",
+                json!({ "session": session, "last_error_after_call": format!("{:#X}", last_error.0) }),
+            );
+            Ok(())
+        };
+        match token {
             "user" => {
                 let mut handle = HANDLE::default();
                 WTSQueryUserToken(session, &mut handle).api("WTSQueryUserToken")?;
-                Some(handle)
+                ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+                call(true)?;
             }
-            "system" => Some(token_for(session, TokenImpersonation)?),
-            _ => None,
-        };
-        log.write("sas_token", json!({ "session": session, "token": token }));
-        if let Some(handle) = handle {
-            ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+            "system" => {
+                let handle = token_for(session, TokenImpersonation)?;
+                ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+                call(true)?;
+            }
+            "caller" | "caller-user" => {
+                with_pipe_client(log, session, token == "caller-user", || call(true))?;
+            }
+            _ => call(false)?,
         }
-        SetLastError(NO_ERROR);
-        send_sas(false.into());
-        let last_error = GetLastError();
-        if handle.is_some() {
-            RevertToSelf().api("RevertToSelf")?;
-        }
-        log.write(
-            "sas_sent",
-            json!({ "session": session, "last_error_after_call": format!("{:#X}", last_error.0) }),
-        );
     }
     if !exit_now {
         std::thread::sleep(Duration::from_secs(3));
@@ -189,9 +222,145 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
     Ok(())
 }
 
+/// Session and impersonation level of the token this thread impersonates.
+fn log_thread_token(log: &Log) {
+    let (mut token, mut session, mut level, mut size) = (HANDLE::default(), 0u32, 0i32, 0u32);
+    // SAFETY: the pointers and sizes describe `session` and `level`.
+    let result = unsafe {
+        OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token)
+            .api("OpenThreadToken")
+            .and_then(|()| {
+                let bytes = size_of::<u32>() as u32;
+                let data = Some((&raw mut session).cast());
+                GetTokenInformation(token, TokenSessionId, data, bytes, &mut size)
+                    .api("GetTokenInformation(TokenSessionId)")?;
+                let data = Some((&raw mut level).cast());
+                GetTokenInformation(token, TokenImpersonationLevel, data, bytes, &mut size)
+                    .api("GetTokenInformation(TokenImpersonationLevel)")
+            })
+    };
+    if log.check(result).is_some() {
+        log.write(
+            "sas_impersonating",
+            json!({ "token_session": session, "impersonation_level": level }),
+        );
+    }
+}
+
+/// Starts a probe in `session` that connects to a pipe of this process, and
+/// runs `action` while impersonating it. This is the case that the
+/// documentation of `SendSAS` describes: "the token of another process that
+/// calls that service".
+fn with_pipe_client(
+    log: &Log,
+    session: u32,
+    as_user: bool,
+    action: impl FnOnce() -> Res<()>,
+) -> Res<()> {
+    // SAFETY: no preconditions.
+    let name = format!("utsushi-probe-sas-{}", unsafe { GetCurrentProcessId() });
+    let path = HSTRING::from(format!(r"\\.\pipe\{name}"));
+    let client = ["pipe-client".to_owned(), "--pipe".to_owned(), name];
+    // SAFETY: the security descriptor outlives the creation of the pipe; the
+    // pipe handle is open until the end of the block.
+    unsafe {
+        // LocalSystem: everything. Interactive users: read and write.
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            w!("D:(A;;GA;;;SY)(A;;GRGW;;;IU)"),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+        .api("ConvertStringSecurityDescriptorToSecurityDescriptorW")?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // Non-blocking, so that a client that never connects cannot hang the service.
+        let pipe = CreateNamedPipeW(
+            &path,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            16,
+            16,
+            0,
+            Some(&attributes),
+        );
+        check(!pipe.is_invalid(), "CreateNamedPipeW")?;
+        std::thread::scope(|scope| {
+            let child = scope.spawn(|| launch(log, session, &client, None, as_user));
+            let result = wait_for_byte(pipe).and_then(|()| {
+                ImpersonateNamedPipeClient(pipe).api("ImpersonateNamedPipeClient")?;
+                action()
+            });
+            // The client waits for this byte, or for the end of the pipe.
+            log.check(WriteFile(pipe, Some(&[1]), None, None).api("WriteFile(pipe)"));
+            log.check(CloseHandle(pipe).api("CloseHandle"));
+            log.check(child.join().expect("launch does not panic"));
+            result
+        })
+    }
+}
+
+/// Waits up to 10 s until a client has connected to `pipe` and sent a byte.
+/// The server may impersonate a client only after it has read from the pipe.
+///
+/// # Safety
+/// `pipe` is the server end of a pipe in `PIPE_NOWAIT` mode.
+unsafe fn wait_for_byte(pipe: HANDLE) -> Res<()> {
+    let listening = ERROR_PIPE_LISTENING.to_hresult();
+    let connected = ERROR_PIPE_CONNECTED.to_hresult();
+    let no_data = ERROR_NO_DATA.to_hresult();
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(50));
+        // SAFETY: see the function contract; the buffer outlives the call.
+        unsafe {
+            match ConnectNamedPipe(pipe, None) {
+                Err(e) if e.code() == connected => {}
+                Ok(()) => continue,
+                Err(e) if e.code() == listening => continue,
+                result => return result.api("ConnectNamedPipe"),
+            }
+            let (mut byte, mut count) = ([0u8], 0u32);
+            match ReadFile(pipe, Some(&mut byte), Some(&mut count), None) {
+                Ok(()) if count == 1 => return Ok(()),
+                Ok(()) => {}
+                Err(e) if e.code() == no_data => {}
+                result => return result.api("ReadFile(pipe)"),
+            }
+        }
+    }
+    Err(ApiError {
+        function: "wait for the pipe client",
+        code: ERROR_TIMEOUT.to_hresult(),
+    })
+}
+
+/// `pipe-client`: connects to a pipe of the service, so that the service can
+/// impersonate this process. Returns the exit code.
+pub fn pipe_client(name: Option<&str>) -> u8 {
+    use std::io::{Read, Write};
+    let Some(name) = name else { return 2 };
+    // The default of `CreateFileW` lets the server impersonate the client.
+    let pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!(r"\\.\pipe\{name}"));
+    let Ok(mut pipe) = pipe else { return 20 };
+    if pipe.write_all(&[1]).is_err() {
+        return 21;
+    }
+    // Stay until the service has made its call.
+    let _ = pipe.read(&mut [0u8]);
+    0
+}
+
 /// Name of the input desktop in another session, through a short-lived probe.
 fn input_desktop_in(log: &Log, session: u32) -> Res<&'static str> {
-    let code = launch(log, session, &["desktop-check".into()], None)?;
+    let code = launch(log, session, &["desktop-check".into()], None, false)?;
     Ok(match u8::try_from(code) {
         Ok(ON_DEFAULT) => "Default",
         Ok(ON_WINLOGON) => "Winlogon",

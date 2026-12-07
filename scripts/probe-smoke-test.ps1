@@ -46,7 +46,7 @@ try {
     $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $results = foreach ($value in 0, 1, 2, 3) {
         Set-ItemProperty $policy SoftwareSASGeneration $value -Type DWord
-        foreach ($token in 'none', 'system', 'user') {
+        foreach ($token in 'none', 'system', 'user', 'caller', 'caller-user') {
             Invoke-Service '"event":"sas_sent"' 'sas', '--session', 'console', '--token', $token | Out-Null
             Start-Sleep 2
             # Exit code 10: still on the desktop. 11: secure screen. Esc closes it.
