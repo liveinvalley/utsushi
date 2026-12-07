@@ -1,0 +1,361 @@
+# utsushi: design
+
+A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
+
+Status: Draft 0.1 (2026-12-06)
+Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
+Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
+
+---
+
+## 1. Purpose
+
+A VNC (RFB) server for Windows that runs as a Windows service and can show and control
+
+- the console session, captured with DXGI Desktop Duplication, and
+- Remote Desktop (RDP) sessions,
+
+and that keeps client connections alive across desktop switches (UAC prompt, lock screen, logon screen), logoff/logon, and session changes.
+
+It also serves reduced-size, rate-limited views of the same sessions for overview screens, replacing a separate downscaling proxy.
+
+## 2. Goals and non-goals
+
+### Goals
+
+- One service per machine; no kernel driver.
+- No black screen on secure-desktop transitions.
+- Listener-level configuration of *which session* is shown and *how* (scale, update rate, view-only).
+- Several clients on one session, with well-defined input behaviour.
+- Works with Guacamole (libvncclient), noVNC and TigerVNC viewers.
+- Native x64 and arm64 builds.
+- The security-relevant core (network parser, authentication, shared-memory reader) is formally verified or model-checked.
+- Licence: MIT OR Apache-2.0.
+
+### Non-goals
+
+- Transport encryption (TLS/VeNCrypt). VNC authentication only (ADR-012).
+- File transfer, audio, printing.
+- Keeping a disconnected RDP session visible (ADR-005).
+- RemoteApp sessions.
+- Virtual display drivers, GPU-only instances without an output.
+- Changing the session's resolution on client request.
+- Operating systems in extended support only.
+
+## 3. Supported platforms (ADR-002)
+
+| Item | Decision |
+|---|---|
+| OS | Windows versions in mainstream support: Windows 11 (24H2 Enterprise/Education/LTSC 2024, 25H2, 26H2, 26H1) and Windows Server 2025 |
+| Minimum build | 26100 |
+| Architectures | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, each installed natively |
+| Cloud | AWS EC2 with Windows Server 2025 is the reference cloud target |
+
+Notes:
+
+- Windows 11 26H1 ships only on new Arm devices and is built on a different Windows core than 24H2/25H2/26H2. It is in scope; it is tested when hardware is available.
+- arm64 integration tests run on a local Windows on Arm machine and on GitHub's `windows-11-arm` runner. AWS has no arm64 Windows.
+
+## 4. Architecture overview (ADR-001)
+
+```
+ VNC clients (Guacamole / noVNC / TigerVNC)
+        │ RFB over TCP
+┌───────▼─────────────────────────────────────────────┐  Session 0, LocalSystem
+│ utsushi (Windows service)                            │
+│                                                      │
+│  Listener ─ Binder ─┐                                │
+│  Listener ─ Binder ─┤   SessionRegistry ◀ WTS events │
+│                     ▼                                │
+│   FrameSource (one per session)                      │
+│     ├─ View (1/1, on_change)  ─▶ Connection A, B     │
+│     └─ View (1/3, interval)   ─▶ Connection C, D     │
+│   InputArbiter (one per session)                     │
+│   HelperSupervisor                                   │
+└───┬─────────────────────────┬───────────────────────┘
+    │ shared memory (frames)  │ pipe (control, input)
+┌───▼──────────────┐      ┌───▼──────────────┐         one per interactive session,
+│ utsushi-helper   │      │ utsushi-helper   │         runs as LocalSystem inside
+│ console session  │      │ RDP session N    │         that session
+│ capture + input  │      │ capture + input  │
+└──────────────────┘      └──────────────────┘
+```
+
+Why two processes: a service lives in Session 0 and cannot capture or inject input into an interactive session. Helpers are disposable; they are restarted on logoff, session change and fatal capture errors. The network side stays in the service, so RFB connections survive helper restarts.
+
+### 4.1 Crates
+
+| Crate | Content | Platform | Verification |
+|---|---|---|---|
+| `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, key mapping function | any | Verus (auth, bounded parsing), Kani, fuzzing |
+| `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
+| `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Kani |
+| `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Kani, property tests |
+| `utsushi-simd` | Optional AVX2/NEON versions of hot loops in `utsushi-fb` | x64/arm64 | Differential tests against scalar code |
+| `utsushi` | Service, tokio networking, wiring | Windows | Integration tests |
+| `utsushi-helper` | Capture (DXGI, GDI), input injection, clipboard | Windows | Integration tests, hardware tests |
+
+Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build and are verified on Linux.
+
+## 5. Sessions and helpers (ADR-001, ADR-006)
+
+- `utsushi` accepts `SERVICE_CONTROL_SESSIONCHANGE` and keeps a `SessionRegistry` of interactive sessions: id, kind (console / RDP), connect state, user name, time of last connect.
+- Session 0 and RDP listener pseudo-sessions are ignored.
+- A helper is started in every interactive session as soon as the session exists, including a console session that shows only the logon screen (*always-on helpers*).
+- Start-up: duplicate the service's own LocalSystem token, set `TokenSessionId`, `CreateProcessAsUserW` on `winsta0\default`. The shared-memory section, mutex and pipe handles are passed to the child by handle inheritance; no named objects are created.
+- The helper runs as LocalSystem so that it can open the Winlogon desktop.
+- **Capture runs only while at least one View of that session has a client.** An idle helper holds no desktop duplication. (Windows limits the number of processes per session that may use desktop duplication at once.)
+- Helper exit, pipe closure or an abandoned mutex is treated as helper death; the supervisor restarts it with back-off. Connections stay open and receive a full update afterwards.
+
+### 5.1 RDP on client vs server editions
+
+- Server: an RDP logon creates a separate session; the console keeps its own session (normally the logon screen).
+- Client editions: an RDP logon takes the user's session over to the remote connection; the console is attached to a different session showing the logon screen. After disconnect, `console` therefore shows the logon screen, not the user's desktop.
+
+## 6. Listeners and binding (ADR-004, ADR-005)
+
+Each `[[listener]]` block is one TCP endpoint with one password and one presentation.
+
+```toml
+[[listener]]
+name        = "operate"
+bind        = "0.0.0.0:5900"
+password    = "..."                    # replaced by an encrypted value on first load
+select      = ["rdp:active", "console"]
+rebind      = "follow"                 # follow | on_connect
+monitor     = "all"                    # all | primary | <index>
+view_only   = false
+input       = "shared"                 # shared | exclusive | first
+shared_flag = "always_shared"          # always_shared | honor | refuse_exclusive
+max_clients = 8
+keyboard    = "auto"                   # auto | ja-jp | en-us
+
+[[listener]]
+name        = "overview"
+bind        = "0.0.0.0:5910"
+password    = "..."
+select      = ["rdp:active", "console"]
+scale       = 3                        # 1/3
+update      = { mode = "interval", ms = 1000 }   # or { mode = "on_change" }
+view_only   = true
+```
+
+### 6.1 `select`
+
+An ordered list of selectors; the first one that matches a session wins.
+
+| Selector | Matches |
+|---|---|
+| `console` | the session currently attached to the physical console |
+| `rdp:active` | a connected RDP session; if several, the most recently connected |
+| `rdp:user=<name>` | a connected RDP session of that user |
+| `session=<id>` | that session id |
+
+A disconnected RDP session matches nothing (ADR-005). If no selector matches, clients keep their connection and see a placeholder frame.
+
+### 6.2 Binding
+
+- The binding is **per listener**, not per connection: all clients of a listener always see the same session.
+- `rebind = "follow"` re-evaluates `select` on every session event and moves connected clients. On a move the server sends the new desktop size followed by a full update. A client that does not support the DesktopSize pseudo-encoding is disconnected when the size changes.
+- `rebind = "on_connect"` evaluates when the first client of the listener connects and keeps that session until the last one leaves.
+
+## 7. Capture (ADR-003)
+
+The helper implements a `Capture` trait with two back ends.
+
+### 7.1 DXGI Desktop Duplication (primary, console and RDP)
+
+- Enumerate adapters and outputs; create the D3D11 device on the adapter that owns each output (never assume the default adapter).
+- `IDXGIOutput5::DuplicateOutput1` with BGRA8; fall back to `IDXGIOutput1::DuplicateOutput`. The process is Per-Monitor-V2 DPI aware.
+- One capture thread per output. Dirty rectangles and move rectangles are taken from the frame metadata; pointer shape and position from the pointer metadata.
+- GPU-to-CPU readback uses a small ring of staging textures.
+- Error policy:
+
+| Result | Meaning | Action |
+|---|---|---|
+| `DXGI_ERROR_WAIT_TIMEOUT` | nothing changed | not an error |
+| `DXGI_ERROR_ACCESS_LOST` | desktop switch, mode change, output change, session takeover | `OpenInputDesktop` → `SetThreadDesktop` → re-enumerate outputs → recreate duplication → full damage |
+| `DXGI_ERROR_UNSUPPORTED` | not available in this mode | wait for a desktop-switch or mode-change event and retry; use GDI meanwhile |
+| `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` | too many duplication users | use GDI, retry later |
+| `E_ACCESSDENIED` | no access to the current desktop | re-attach to the input desktop, retry |
+
+### 7.2 GDI (fallback)
+
+`BitBlt` with `CAPTUREBLT` from the input desktop. No dirty information from the OS; damage is found by tile comparison against the previous frame.
+
+### 7.3 Multi-monitor
+
+The shared frame is the bounding box of the selected outputs in virtual-desktop coordinates (`monitor = "all"`), or one output. Rotated outputs are un-rotated in the helper. Areas not covered by any output are black.
+
+### 7.4 Limits that cannot be fixed on the server side
+
+- A disconnected RDP session is not rendered.
+- A minimised Microsoft RDP client stops rendering of its session; frames stop arriving (time-outs, no error). This can only be changed on the client (`RemoteDesktop_SuppressWhenMinimized`).
+- Protected content is blanked by the OS.
+
+## 8. Frame transport: shared memory (ADR-007)
+
+One unnamed section per helper, created by the service.
+
+```
+┌ Header   magic, layout version, generation, width, height, stride, format (BGRA32 only)
+├ Damage   rectangles not yet collected by the service (max N) + "everything" flag
+└ Pixels   one frame, the whole bound area
+Lock: one Win32 mutex, handle inherited by the helper
+```
+
+- Helper: lock → copy changed rectangles into `Pixels` → append to `Damage` (overflow sets the "everything" flag) → unlock → signal an event.
+- Service: lock → copy the rectangles listed in `Damage` into its private `FrameSource` → clear `Damage` → unlock.
+- Move rectangles are sent over the control pipe in order with a frame sequence number, not through the shared section.
+- Size change: the helper reports the new size over the pipe; the service creates a new section with a new generation and hands it over.
+
+### 8.1 Rules for the service-side reader
+
+The helper is trusted code, but the reader must stay memory-safe if the helper is buggy.
+
+1. Read the header **once** into local variables, validate, and use only the locals (no double fetch).
+2. The section size is the value the service chose at creation; it is never read from the section.
+3. Never form `&[u8]` / `&T` references into the section; use raw-pointer volatile reads and `copy_nonoverlapping` into private memory.
+4. Every rectangle is clipped to the validated width/height before use.
+5. `WAIT_ABANDONED` on the mutex means the helper died while writing: discard, mark full damage, restart the helper.
+
+Invariant: *private FrameSource ∪ uncollected damage = last frame written by the helper*.
+
+## 9. Control channel (ADR-007)
+
+An anonymous duplex pipe, handles inherited. Fixed binary framing defined in `utsushi-ipc`: `u16 type, u16 flags, u32 length, payload`, length bounded per type.
+
+| Direction | Messages |
+|---|---|
+| helper → service | `Hello` (session id, back end), `Resized`, `DesktopSwitched`, `BackendChanged`, `MoveRects`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
+| service → helper | `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+
+## 10. Views and scaling (ADR-008)
+
+A View is identified by (session, monitor selection, scale, update mode). Listeners with the same key share one View.
+
+- **1/1, on_change:** uses the FrameSource directly. Move rectangles become CopyRect candidates.
+- **1/N:** box filter (mean of N×N source pixels). Damage is expanded outward to multiples of N, then divided. Move rectangles are treated as plain damage.
+- **interval mode:** the View refreshes its frame at most every `ms`; damage accumulates in between.
+- Scaling happens in the service, so each session is captured once regardless of the number of Views.
+- No cache of encoded data across connections.
+
+## 11. RFB protocol
+
+Sources: RFC 6143 and the community-maintained RFB specification. No code is taken from GPL implementations (ADR-013).
+
+- Protocol 3.8 (3.3/3.7 accepted for compatibility).
+- Security type: VNC Authentication only.
+- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, pointer position where the client supports it.
+- `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
+- Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
+- **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
+- Limits enforced by the parser: number of encodings in `SetEncodings`, length of `ClientCutText`, total bytes buffered before authentication.
+
+## 12. Input
+
+### 12.1 Keyboard (ADR-009)
+
+RFB sends keysyms, not physical keys. Order of handling for each `KeyEvent`:
+
+1. **QEMU Extended Key Event present** → inject the scancode as received.
+2. **Keysym found in the layout table** → inject scancode(s), temporarily adjusting Shift/AltGr so that the result matches the keysym, then restore.
+3. **Ctrl, Alt or Win is held** → inject the virtual key (shortcuts take priority).
+4. **Otherwise** → inject as Unicode (`KEYEVENTF_UNICODE`).
+
+- With `keyboard = "auto"` the layout table is **built by the helper from the layout actually active** in the session (and rebuilt when it changes) and sent to the service. Fixed tables (`ja-jp`, `en-us`) are overrides.
+- The mapping is a pure function in `utsushi-rfb`: (keysym, down, client modifier state, session key state, lock state, table) → list of injections.
+- Japanese keys (Hankaku/Zenkaku, Henkan, Muhenkan, Kana, Yen, Ro) are mapped explicitly.
+- Operating assumption: the IME of the server side is used; the client-side IME is off.
+
+### 12.2 Input arbiter (ADR-010)
+
+One per session.
+
+- Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
+- Modifier compensation uses the **session-wide** key state, not the sending client's.
+- All keys are released on: last holder leaving, desktop switch, rebind, helper restart.
+- `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
+
+### 12.3 Pointer, SAS, clipboard
+
+- Pointer: `SendInput` with absolute coordinates on the virtual desktop; scaled listeners are view-only, so no inverse scaling is needed.
+- Cursor: sent with the Cursor pseudo-encoding; clients that cannot follow remote pointer movement get the cursor drawn into the frame.
+- Ctrl+Alt+Del: `SendSAS` from the service while impersonating a token of the target session. Requires the `SoftwareSASGeneration` policy.
+- Clipboard: text only (`ServerCutText` / `ClientCutText`). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
+
+## 13. Security (ADR-012)
+
+- VNC authentication is weak: 8 significant password characters, DES challenge-response, no encryption of the session (keystrokes travel in clear text). The server is meant for trusted networks, an IPsec tunnel, or loopback behind a gateway.
+- Failed authentication: per-source increasing delay, not hard lock-out (a gateway such as guacd concentrates many users behind one address). Addresses listed in `trusted_sources` are exempt.
+- No screen data, input or clipboard before authentication succeeds (proved).
+- Passwords in the configuration file are replaced on first load by a value encrypted with DPAPI **in the LocalSystem user scope** (not machine scope). The file is writable by Administrators and SYSTEM only.
+- No named kernel objects between service and helper.
+- The installer adds firewall rules for the Domain and Private profiles only.
+- Disconnecting the last client does not lock the workstation.
+
+## 14. Verification strategy (ADR-011)
+
+Purpose: product quality, not a verification showcase. Effort goes where a defect is a security problem or is hard to reproduce.
+
+| Target | Tool | Property |
+|---|---|---|
+| Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; delay bookkeeping is monotone |
+| RFB client-message parser | Verus (bounds), fuzzing | no panic, no overflow, bounded allocation for any input |
+| Message round trip | Kani, property tests | `parse(serialize(m)) == m` |
+| Shared-memory reader | Kani | no out-of-bounds access for any header and damage content; single-fetch discipline |
+| Control-message codec | Kani, fuzzing | no panic, bounded length |
+| Rectangle algebra, damage scaling | Kani, property tests | scaled damage covers every changed pixel; results stay inside the frame |
+| Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
+| Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
+| Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
+| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation |
+| Binding evaluation | Kani, property tests | one binding per listener; no binding to a dead session |
+
+Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.
+
+### 14.1 Rules for implementers (human or AI)
+
+- Specifications (`requires`, `ensures`, `spec fn`, Kani harness bounds) are fixed by the implementation instruction. Changing one requires approval; proofs and lemmas are free.
+- `assume`, `admit`, `#[verifier::external_body]`, `#[verifier::external]` and similar escapes are allowed only in listed modules; CI fails otherwise.
+- Verified crates follow a restricted style that Verus supports (documented per phase).
+
+### 14.2 Toolchains
+
+- Product build: stable Rust.
+- Verus and Kani: versions pinned in the devcontainer definition and in CI.
+- Verification runs in the arm64 Linux devcontainer and on x86_64 Linux in CI.
+
+## 15. Build, CI, distribution
+
+- Development in a Linux devcontainer (arm64 host). `cargo-xwin` cross-compiles both Windows targets for compile checks.
+- No C library dependencies; pure-Rust zlib and JPEG.
+- CI (GitHub Actions, public repository):
+  - Linux: Verus, Kani, unit/property tests, fuzz smoke run, `cargo-deny` (licence allow-list, no GPL).
+  - `windows-latest` (x64) and `windows-11-arm`: build, integration tests, release artefacts.
+- Packaging: one MSI per architecture; the installer refuses the non-native architecture.
+- No code-signing certificate at the start. Consequences are documented for users (Smart App Control, SmartScreen on downloaded files, possible remote-access-tool detections). SignPath Foundation is the planned route once releases exist.
+- Configuration is read at service start. Logs go to a daily-rotated file and to the Windows event log.
+
+## 16. Phases
+
+| Phase | Content | Exit criterion |
+|---|---|---|
+| P0 | Tooling proof (Kani and Verus in the devcontainer, Kani on `verus!` code); capture proof-of-concept as LocalSystem; hardware/OS behaviour matrix | Matrix filled; go/no-go on assumptions in §17 |
+| P1 | `utsushi-rfb`, `utsushi-fb` basics; single-process server with Raw + CopyRect; keysym logging | Guacamole, noVNC and TigerVNC can view and operate |
+| P2 | Service/helper split, shared memory, control pipe | Connection survives logoff/logon and UAC |
+| P3 | Session registry, listeners, binding, several sessions | Console and RDP sessions served at once; `follow` works |
+| P4 | Keyboard mapping, input arbiter, SAS, clipboard, multi-client rules | Unlock and Japanese text entry work remotely |
+| P5 | Views and scaling, ZRLE, Tight, performance | Provisional targets: 1080p at about 30 fps for operation; 1/3 scale at 1 s interval for overview |
+| P6 | Installer, configuration handling, logs, release pipeline | Installable release for both architectures |
+
+Each phase ends with the listed verification targets passing for the crates it touches.
+
+## 17. Assumptions to confirm in P0
+
+1. Kani and Verus install and run in the arm64 Linux devcontainer (official artefacts, else build from source, else emulated x86_64 container).
+2. Kani can analyse crates that contain `verus!` code, or harnesses must live in separate crates.
+3. Desktop duplication works as LocalSystem on: EC2 Server 2025 console (Basic Display Adapter), RDP sessions on Server 2025 and Windows 11, x64 (Intel/AMD/NVIDIA) and arm64 (Adreno).
+4. Behaviour on lock, UAC, logon screen, RDP connect/disconnect/minimise, resolution change — recorded per platform.
+5. `SendSAS` with an impersonated session token reaches an RDP session.
+6. Keysyms actually sent by Guacamole for Japanese keys and shifted symbols (measured in P1, which has the first RFB endpoint).
