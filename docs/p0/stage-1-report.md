@@ -52,6 +52,6 @@ cargo deny check
 ## Open questions (Owner)
 
 1. Who is the copyright holder in `LICENSE-MIT`?
-2. The devcontainer base image `rust:1-bookworm`, the devcontainer features (`:1`, resolved by the lock file) and the apt packages float. Rule 9 asks for pinned versions in the final Dockerfile. Should the base image be pinned by digest in Stage 2?
-3. The workspace directory is named `utushi`, not `utsushi`. Is this intended? Nothing in the repository depends on it.
+2. The devcontainer base image `rust:1-bookworm`, the devcontainer features (`:1`, resolved by the lock file) and the apt packages float. Rule 9 asks for pinned versions in the final Dockerfile. **Decided (Owner, 2026-12-07):** pin the base image by digest in Stage 2.
+3. The workspace directory is named `utushi`, not `utsushi`. **Answered (Owner, 2026-12-07):** a mistake; the Owner will move the directory. Nothing in the repository depends on the name.
 4. Git in the container rejects the workspace with "dubious ownership" because its top directory belongs to root. Stage 1 passed `-c safe.directory=/workspaces/utushi` on each command and left the global configuration alone. A permanent fix is `git config --global --add safe.directory <workspace path>`.
