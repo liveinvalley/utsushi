@@ -21,7 +21,8 @@ Complete. Both Windows CI jobs build the probe, the procedure and the matrix tem
 | `--label` | Ties a log to a row of the matrix. |
 | `--session console` and `--session rdp` | Session ids change; the procedure can be pasted as it is. |
 | `--delay` for `launch` and `sas` | Tests on the lock and logon screens. |
-| `sas --user-token` | Second try if the LocalSystem token does not work. |
+| `sas --token` | Compares calls with and without impersonation. |
+| `desktop-check` | Shows whether `SendSAS` had an effect. |
 | `dup` attaches to the input desktop before every attempt, not only after `ACCESS_LOST` | Otherwise a start on the lock screen could never succeed. |
 | 100 ms pause if access is lost again before the first frame | Prevents a busy loop. |
 | Launched probes have no console | Closer to the future helper; a console adds its own reasons to end at sign-out. |
@@ -37,7 +38,7 @@ GitHub runners: virtual machines, Microsoft Basic Render Driver, 1024x768, conso
 | Lock during `dup` | `ACCESS_LOST`, new picture after 31 ms | `ACCESS_LOST` twice, new picture after 8 ms and 39 ms |
 | Desktop after locking | `Winlogon`; lock screen captured correctly by `dup` | `Winlogon` for about 0.5 s, then `Default` again |
 | `input-test`, normal desktop | all events accepted, pointer positions exact | same |
-| `sas`, policy not set | call returns; effect not checked | same |
+| `sas` | see below | see below |
 
 On arm64 the runner showed the same desktop picture before and after the lock, so it apparently did not stay locked. The cause is unknown.
 
@@ -47,9 +48,18 @@ On arm64 the runner showed the same desktop picture before and after the lock, s
 2. The first real picture after a desktop switch can also be black for a moment.
 3. `GetThreadDpiAwarenessContext` does not report Per-Monitor-V2 in Session 0, in spite of the manifest. In the interactive session it does.
 
+4. **`SendSAS` must be called without impersonation, at least for the console session.** This contradicts design section 12.3. On platform B the screen never appeared, so CI compared the ways to call it (input desktop after the call, same result on x64 and arm64, in either order, and whether or not the service ends at once):
+
+   | Policy | No impersonation | LocalSystem token of the session | User token |
+   |---|---|---|---|
+   | 0 | no effect | no effect | no effect |
+   | 1 | **Ctrl+Alt+Del screen** | no effect | no effect |
+
+   `SendSAS` reports no error in any case. A changed policy works at once, without a restart. Why impersonation fails is not known; Microsoft documents it as the way to choose the session. Without it, reaching an RDP session (assumption 5) is open.
+
 ## Not tested
 
-RDP, UAC, sign-out, resolution changes, several monitors, real GPUs, HDR, whether `SendSAS` has an effect, and whether typed text arrives. The procedure itself has not been tried on a real machine.
+RDP, UAC, sign-out, resolution changes, several monitors, real GPUs, HDR, `SendSAS` to an RDP session, and whether typed text arrives. The procedure itself has not been tried on a real machine.
 
 ## Versions
 

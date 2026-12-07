@@ -47,7 +47,7 @@ usage: utsushi-probe <subcommand> [options]
 
 Start arguments of the service UtsushiProbe:
   launch ...   as above
-  sas --session <id|console|rdp> [--delay <s>] [--token <system|user|none>] [--exit-now]
+  sas --session <id|console|rdp> [--delay <s>] [--token <none|system|user>] [--exit-now]
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -94,7 +94,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         output: None,
         session: None,
         watch: false,
-        token: "system".into(),
+        token: "none".into(),
         exit_now: false,
         escape: false,
         child: Vec::new(),

@@ -130,7 +130,9 @@ reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v Softwa
 sc start UtsushiProbe sas --session console --delay 5
 ```
 
-If nothing appeared, repeat the second command with `--user-token` at the end. Then do it once more with `--delay 20` and lock the screen in the meantime.
+Repeat the second command with `--token system` at the end. (In CI this does not work, the plain command does.) Then run the plain command once more with `--delay 20` and lock the screen in the meantime. The log also records the input desktop before and after each call.
+
+In an RDP session, note for each command **which** screen changed: the RDP session or the physical one.
 
 Restore the old value. If it was not set:
 
@@ -144,7 +146,7 @@ reg delete HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v Sof
 %RUN% --session console -- input-test --label console-10-desktop
 ```
 
-Lock screen: lock at once and press a key, so that the password box is active. Seven dots must appear (a PIN box may refuse letters: switch to the password). Delete them before you sign in.
+Lock screen: lock at once and press a key, so that the password box is active. Seven dots must appear. A PIN box may refuse letters: switch to the password, or note "PIN only". Do not touch the mouse or touchpad. Delete them before you sign in.
 
 ```
 %RUN% --session console --delay 20 -- input-test --label console-10-lock

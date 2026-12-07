@@ -46,17 +46,15 @@ try {
     $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $results = foreach ($value in 0, 1) {
         Set-ItemProperty $policy SoftwareSASGeneration $value -Type DWord
-        foreach ($token in 'none', 'system', 'user') {
-            foreach ($timing in @(), @('--exit-now')) {
-                Invoke-Service '"event":"sas_sent"' (@('sas', '--session', 'console', '--token', $token) + $timing) | Out-Null
-                Start-Sleep 2
-                # Exit code 10: still on the desktop. 11: secure screen. Esc closes it.
-                Invoke-Service '"event":"child_exited"' ($launch + 'desktop-check' + '--escape') | Out-Null
-                $log = Get-ChildItem $logs -Filter *-service.jsonl | Sort-Object Name | Select-Object -Last 1
-                $exit = (Get-Content $log.FullName | ConvertFrom-Json | Where-Object event -eq child_exited).exit_code
-                [pscustomobject]@{ Policy = $value; Token = $token; Timing = "$timing"; ExitCode = $exit }
-                Start-Sleep 2
-            }
+        foreach ($token in 'none', 'system') {
+            Invoke-Service '"event":"sas_sent"' 'sas', '--session', 'console', '--token', $token | Out-Null
+            Start-Sleep 2
+            # Exit code 10: still on the desktop. 11: secure screen. Esc closes it.
+            Invoke-Service '"event":"child_exited"' ($launch + 'desktop-check' + '--escape') | Out-Null
+            $log = Get-ChildItem $logs -Filter *-service.jsonl | Sort-Object Name | Select-Object -Last 1
+            $exit = (Get-Content $log.FullName | ConvertFrom-Json | Where-Object event -eq child_exited).exit_code
+            [pscustomobject]@{ Policy = $value; Token = $token; ExitCode = $exit }
+            Start-Sleep 2
         }
     }
     Remove-ItemProperty $policy SoftwareSASGeneration

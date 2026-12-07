@@ -52,10 +52,12 @@ As LocalSystem, launched into the session.
 
 | Session | Policy | Token | Ctrl+Alt+Del screen appeared? |
 |---|---|---|---|
-| console | 0 | system | |
+| console | 0 | none | |
+| console | 1 | none | |
 | console | 1 | system | |
-| console, locked | 1 | system | |
-| rdp | 0 | system | |
+| console, locked | 1 | none | |
+| rdp | 0 | none | |
+| rdp | 1 | none | |
 | rdp | 1 | system | |
 
 ## Input (test 10)
