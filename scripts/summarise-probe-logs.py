@@ -56,9 +56,9 @@ def capture_rows(platform, records, end):
         mine = [r for r in records if r.get("output") == output]
         summaries = [r for r in mine if r["event"] == "summary"]
         total = Counter()
-        errors = Counter()
+        # Not from the summaries: a killed process never writes its last one.
+        errors = Counter(r["symbol"] or r["hresult"] for r in mine if r["event"] == "api_error")
         for s in summaries:
-            errors.update(s["errors"])
             for key in ("frames", "image_frames", "dirty_rects", "move_rects", "black_frames", "timeouts"):
                 total[key] += s.get(key, 0)
         seconds = sum(s["window_ms"] for s in summaries) / 1000
@@ -157,6 +157,7 @@ def main(directories):
                         platform, r["time"], token.get("session", "-"), token.get("token", "-"),
                         r["SoftwareSASGeneration"],
                         "yes" if sent else "**no**",
+                        next((f"{x['before']} -> {x['after']}" for x in rest if x["event"] == "sas_result"), "-"),
                         ", ".join(f"{x['function']}: {x['symbol'] or x['hresult']}" for x in failed) or "none",
                     ))
     table("Machines (`enum`)",
@@ -169,7 +170,7 @@ def main(directories):
           ["Platform", "Label", "Session", "Desktop", "Key events sent", "Pointer positions reached", "Process end"],
           inputs)
     table("Secure attention sequence (`sas`)",
-          ["Platform", "Time (UTC)", "Session", "Token", "SoftwareSASGeneration", "Called", "Errors"], attention)
+          ["Platform", "Time (UTC)", "Session", "Token", "SoftwareSASGeneration", "Called", "Input desktop", "Errors"], attention)
 
 
 if __name__ == "__main__":

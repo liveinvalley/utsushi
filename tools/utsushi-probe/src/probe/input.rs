@@ -133,3 +133,35 @@ fn cursor() -> Res<POINT> {
     unsafe { GetCursorPos(&mut point) }.api("GetCursorPos")?;
     Ok(point)
 }
+
+/// Exit codes of `desktop-check`.
+pub const ON_DEFAULT: u8 = 10;
+pub const ON_WINLOGON: u8 = 11;
+
+/// Reports the input desktop of this session. `escape` then presses Esc on it,
+/// which closes the Ctrl+Alt+Del screen.
+pub fn desktop_check(log: &Log, escape: bool) -> u8 {
+    let mut desktop = Attached::default();
+    if log.check(desktop.attach(log, true)).is_none() {
+        return 1;
+    }
+    if escape {
+        for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            log.check(send(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wScan: 0x01,
+                        dwFlags: KEYEVENTF_SCANCODE | flags,
+                        ..Default::default()
+                    },
+                },
+            }));
+        }
+    }
+    match desktop.name.as_str() {
+        "Default" => ON_DEFAULT,
+        "Winlogon" => ON_WINLOGON,
+        _ => 1,
+    }
+}

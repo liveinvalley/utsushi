@@ -52,11 +52,19 @@ As LocalSystem, launched into the session.
 
 | Session | Policy | Token | Ctrl+Alt+Del screen appeared? |
 |---|---|---|---|
-| console | 0 | system | |
-| console | 1 | system | |
-| console, locked | 1 | system | |
-| rdp | 0 | system | |
-| rdp | 1 | system | |
+| console | 0 | none | |
+| console | 1 | none | |
+| console | 3 | none | |
+| console | 3 | system-ui | |
+| console | 3 | helper-user | |
+| console, locked | 3 | none | |
+| rdp | 0 | none | |
+| rdp | 1 | none | |
+| rdp | 3 | none | |
+| rdp | 3 | system-ui | |
+| rdp | 3 | helper-user | |
+
+For RDP rows, write which screen changed: the RDP session or the physical one.
 
 ## Input (test 10)
 
