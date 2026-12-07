@@ -46,7 +46,7 @@ try {
     $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $results = foreach ($value in 0, 1) {
         Set-ItemProperty $policy SoftwareSASGeneration $value -Type DWord
-        foreach ($token in 'system', 'user', 'none') {
+        foreach ($token in 'none', 'system', 'user') {
             foreach ($timing in @(), @('--exit-now')) {
                 Invoke-Service '"event":"sas_sent"' (@('sas', '--session', 'console', '--token', $token) + $timing) | Out-Null
                 Start-Sleep 2
