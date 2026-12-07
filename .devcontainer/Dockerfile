@@ -1,6 +1,4 @@
 # Image for utsushi development (works on arm64 and x86_64 hosts).
-# cargo-xwin is added, with a pinned version, by P0 stage 3
-# (see docs/instructions/p0.md).
 # Debian 13, because the Kani and Verus release binaries need glibc 2.39.
 FROM mcr.microsoft.com/devcontainers/rust:1-trixie@sha256:b7d424781c0e8b5b2897f0c57cb69a15675cc2bbd260be24dce6e0672914830e
 
@@ -29,7 +27,15 @@ RUN set -eu; \
     cargo-deny --version
 
 USER vscode
-RUN rustup component add rustfmt clippy
+RUN rustup component add rustfmt clippy \
+ && rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+# cargo-xwin: built from source, because the release binary (musl) needs more
+# than 14 minutes to unpack the Windows SDK; this build needs about 35 seconds.
+# The Microsoft CRT and Windows SDK are not part of the image: scripts/xbuild.sh
+# downloads them on first use.
+ARG CARGO_XWIN_VERSION=0.24.2
+RUN cargo install --locked "cargo-xwin@${CARGO_XWIN_VERSION}"
 
 # Kani and Verus: official release binaries, also used by the CI job `verify`.
 COPY install-verification-tools.sh /tmp/

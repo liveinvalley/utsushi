@@ -1,0 +1,13 @@
+[package]
+name = "utsushi-probe"
+description = "P0 probe: how screen capture behaves on Windows (throw-away code)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = [
+    "Wdk_System_SystemServices",
+    "Win32_System_SystemInformation",
+] }
