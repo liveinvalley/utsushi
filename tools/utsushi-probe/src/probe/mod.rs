@@ -47,7 +47,8 @@ usage: utsushi-probe <subcommand> [options]
 
 Start arguments of the service UtsushiProbe:
   launch ...   as above
-  sas --session <id|console|rdp> [--delay <s>] [--token <none|system|user|caller|caller-user>] [--exit-now]
+  sas --session <id|console|rdp> [--delay <s>] [--exit-now]
+      [--token <none|system|user|caller|caller-user|winlogon|explorer>]
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -134,7 +135,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     }
     if !matches!(
         options.token.as_str(),
-        "none" | "system" | "user" | "caller" | "caller-user"
+        "none" | "system" | "user" | "caller" | "caller-user" | "winlogon" | "explorer"
     ) {
         return Err(format!("bad token: {}", options.token));
     }

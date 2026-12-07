@@ -46,14 +46,17 @@ try {
     $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $results = foreach ($value in 0, 1, 2, 3) {
         Set-ItemProperty $policy SoftwareSASGeneration $value -Type DWord
-        foreach ($token in 'none', 'system', 'user', 'caller', 'caller-user') {
-            Invoke-Service '"event":"sas_sent"' 'sas', '--session', 'console', '--token', $token | Out-Null
+        foreach ($token in 'none', 'system', 'user', 'caller', 'caller-user', 'winlogon', 'explorer') {
+            # A token source such as explorer.exe may be missing: record it.
+            Invoke-Service '"event":"sas_token"' 'sas', '--session', 'console', '--token', $token | Out-Null
+            $log = Get-ChildItem $logs -Filter *-service.jsonl | Sort-Object Name | Select-Object -Last 1
+            $sent = [bool]($log | Select-String -SimpleMatch '"event":"sas_sent"')
             Start-Sleep 2
             # Exit code 10: still on the desktop. 11: secure screen. Esc closes it.
             Invoke-Service '"event":"child_exited"' ($launch + 'desktop-check' + '--escape') | Out-Null
             $log = Get-ChildItem $logs -Filter *-service.jsonl | Sort-Object Name | Select-Object -Last 1
             $exit = (Get-Content $log.FullName | ConvertFrom-Json | Where-Object event -eq child_exited).exit_code
-            [pscustomobject]@{ Policy = $value; Token = $token; ExitCode = $exit }
+            [pscustomobject]@{ Policy = $value; Token = $token; Sent = $sent; ExitCode = $exit }
             Start-Sleep 2
         }
     }

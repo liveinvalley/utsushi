@@ -7,10 +7,11 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
+use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
 use windows::Win32::System::Threading::*;
 use windows::core::{BOOL, HSTRING, PWSTR, s, w};
 
@@ -163,6 +164,7 @@ fn quote(arg: &str) -> String {
 /// - `user`: the token from `WTSQueryUserToken`
 /// - `caller`: a LocalSystem process in the session that connected to a pipe
 /// - `caller-user`: the same, but the process runs as the signed-in user
+/// - `winlogon`, `explorer`: a copy of the token of that process in the session
 ///
 /// `SendSAS` returns nothing, so the input desktop is checked before and after.
 /// `exit_now` skips the second check and lets the service end at once.
@@ -208,6 +210,11 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
                 ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
                 call(true)?;
             }
+            "winlogon" | "explorer" => {
+                let handle = token_of_process(log, session, &format!("{token}.exe"))?;
+                ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+                call(true)?;
+            }
             "caller" | "caller-user" => {
                 with_pipe_client(log, session, token == "caller-user", || call(true))?;
             }
@@ -220,6 +227,54 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
         log.write("sas_result", json!({ "before": before, "after": after }));
     }
     Ok(())
+}
+
+/// An impersonation copy of the token of the first process called `name` in
+/// `session`.
+fn token_of_process(log: &Log, session: u32, name: &str) -> Res<HANDLE> {
+    // SAFETY: the pointers are valid for each call; `dwSize` is set as the
+    // API requires. The handles stay open: the service ends soon after.
+    unsafe {
+        let snapshot =
+            CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).api("CreateToolhelp32Snapshot")?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut next = Process32FirstW(snapshot, &mut entry);
+        while next.is_ok() {
+            let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            let mut its_session = u32::MAX;
+            if exe.eq_ignore_ascii_case(name)
+                && ProcessIdToSessionId(entry.th32ProcessID, &mut its_session).is_ok()
+                && its_session == session
+            {
+                let pid = entry.th32ProcessID;
+                log.write("sas_token_source", json!({ "process": exe, "pid": pid }));
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                    .api("OpenProcess")?;
+                let (mut token, mut copy) = (HANDLE::default(), HANDLE::default());
+                OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &mut token)
+                    .api("OpenProcessToken")?;
+                DuplicateTokenEx(
+                    token,
+                    TOKEN_ALL_ACCESS,
+                    None,
+                    SecurityImpersonation,
+                    TokenImpersonation,
+                    &mut copy,
+                )
+                .api("DuplicateTokenEx")?;
+                return Ok(copy);
+            }
+            next = Process32NextW(snapshot, &mut entry);
+        }
+    }
+    Err(ApiError {
+        function: "find the process in the session",
+        code: ERROR_NOT_FOUND.to_hresult(),
+    })
 }
 
 /// Session and impersonation level of the token this thread impersonates.
