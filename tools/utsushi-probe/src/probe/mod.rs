@@ -41,12 +41,13 @@ usage: utsushi-probe <subcommand> [options]
   dup [--output <n>] [--duration <s>] [--snap <s>]
   gdi [--duration <s>] [--snap <s>]
   input-test
+  desktop-check [--escape]   exit code 10: input desktop Default, 11: Winlogon
   launch --session <id|console|rdp> [--delay <s>] -- <subcommand...>   (LocalSystem only)
   service-install | service-uninstall                                  (administrator)
 
 Start arguments of the service UtsushiProbe:
   launch ...   as above
-  sas --session <id|console|rdp> [--delay <s>] [--user-token]
+  sas --session <id|console|rdp> [--delay <s>] [--token <system|user|none>] [--exit-now]
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -64,7 +65,9 @@ struct Options {
     output: Option<u32>,
     session: Option<String>,
     watch: bool,
-    user_token: bool,
+    token: String,
+    exit_now: bool,
+    escape: bool,
     /// Everything after `--`.
     child: Vec<String>,
 }
@@ -78,7 +81,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "dup" => &["--output", "--duration", "--snap"],
         "gdi" => &["--duration", "--snap"],
         "launch" => &["--session", "--delay", "--"],
-        "sas" => &["--session", "--delay", "--user-token"],
+        "sas" => &["--session", "--delay", "--token", "--exit-now"],
+        "desktop-check" => &["--escape"],
         _ => return Err(format!("unknown subcommand: {command}")),
     };
     let mut options = Options {
@@ -90,7 +94,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         output: None,
         session: None,
         watch: false,
-        user_token: false,
+        token: "system".into(),
+        exit_now: false,
+        escape: false,
         child: Vec::new(),
     };
     while let Some(option) = args.next() {
@@ -113,12 +119,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--output" => options.output = Some(number(value()?)?),
             "--session" => options.session = Some(value()?),
             "--watch" => options.watch = true,
-            "--user-token" => options.user_token = true,
+            "--token" => options.token = value()?,
+            "--exit-now" => options.exit_now = true,
+            "--escape" => options.escape = true,
             _ => options.child = args.by_ref().collect(),
         }
     }
     if matches!(options.command.as_str(), "launch" | "sas") && options.session.is_none() {
         return Err(format!("{} needs --session", options.command));
+    }
+    if !matches!(options.token.as_str(), "system" | "user" | "none") {
+        return Err(format!("bad token: {}", options.token));
     }
     if options.command == "launch" {
         // Report mistakes here: the child has no console.
@@ -169,6 +180,11 @@ pub fn main() -> ExitCode {
             Ok(())
         }
         "input-test" => input::run(&log),
+        "desktop-check" => {
+            let code = input::desktop_check(&log, options.escape);
+            log.write("end", json!({ "ok": true }));
+            return ExitCode::from(code);
+        }
         "service-install" => service::install(&log),
         "service-uninstall" => service::uninstall(&log),
         "service" => service::run(),
@@ -243,7 +259,7 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
         json!({ "selector": selector, "session": session }),
     );
     let result = if options.command == "sas" {
-        launch::sas(log, session, options.user_token)
+        launch::sas(log, session, &options.token, options.exit_now)
     } else {
         launch::launch(log, session, &options.child, stop).map(|_| ())
     };

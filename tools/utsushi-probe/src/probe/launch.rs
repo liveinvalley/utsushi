@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::*;
 use windows::core::{BOOL, HSTRING, PWSTR, s, w};
 
 use super::error::{Api, ApiError, Res, check};
+use super::input::{ON_DEFAULT, ON_WINLOGON};
 use super::log::Log;
 
 /// A copy of our own token that belongs to another session.
@@ -137,10 +138,14 @@ fn quote(arg: &str) -> String {
     quoted
 }
 
-/// Simulates Ctrl+Alt+Del in `session`. `user_token` impersonates the signed-in
-/// user instead of LocalSystem; it cannot work on the logon screen.
-pub fn sas(log: &Log, session: u32, user_token: bool) -> Res<()> {
+/// Simulates Ctrl+Alt+Del in `session` while impersonating LocalSystem in that
+/// session (`system`), its signed-in user (`user`) or nobody (`none`).
+///
+/// `SendSAS` returns nothing, so the input desktop is checked before and after.
+/// `exit_now` skips the second check and lets the service end at once.
+pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
     log_policy(log);
+    let before = input_desktop_in(log, session)?;
     // SAFETY: `SendSAS` has the signature from the documentation; the library
     // comes from System32 and is never unloaded.
     unsafe {
@@ -152,27 +157,46 @@ pub fn sas(log: &Log, session: u32, user_token: bool) -> Res<()> {
         let send_sas: unsafe extern "system" fn(BOOL) =
             std::mem::transmute(address.expect("checked above"));
 
-        let token = if user_token {
-            let mut token = HANDLE::default();
-            WTSQueryUserToken(session, &mut token).api("WTSQueryUserToken")?;
-            token
-        } else {
-            token_for(session, TokenImpersonation)?
+        let handle = match token {
+            "user" => {
+                let mut handle = HANDLE::default();
+                WTSQueryUserToken(session, &mut handle).api("WTSQueryUserToken")?;
+                Some(handle)
+            }
+            "system" => Some(token_for(session, TokenImpersonation)?),
+            _ => None,
         };
-        let kind = if user_token { "user" } else { "system" };
-        log.write("sas_token", json!({ "session": session, "token": kind }));
-        ImpersonateLoggedOnUser(token).api("ImpersonateLoggedOnUser")?;
+        log.write("sas_token", json!({ "session": session, "token": token }));
+        if let Some(handle) = handle {
+            ImpersonateLoggedOnUser(handle).api("ImpersonateLoggedOnUser")?;
+        }
         SetLastError(NO_ERROR);
         send_sas(false.into());
         let last_error = GetLastError();
-        let reverted = RevertToSelf().api("RevertToSelf");
-        // SendSAS returns nothing. Only the screen shows whether it worked.
+        if handle.is_some() {
+            RevertToSelf().api("RevertToSelf")?;
+        }
         log.write(
             "sas_sent",
             json!({ "session": session, "last_error_after_call": format!("{:#X}", last_error.0) }),
         );
-        reverted
     }
+    if !exit_now {
+        std::thread::sleep(Duration::from_secs(3));
+        let after = input_desktop_in(log, session)?;
+        log.write("sas_result", json!({ "before": before, "after": after }));
+    }
+    Ok(())
+}
+
+/// Name of the input desktop in another session, through a short-lived probe.
+fn input_desktop_in(log: &Log, session: u32) -> Res<&'static str> {
+    let code = launch(log, session, &["desktop-check".into()], None)?;
+    Ok(match u8::try_from(code) {
+        Ok(ON_DEFAULT) => "Default",
+        Ok(ON_WINLOGON) => "Winlogon",
+        _ => "unknown",
+    })
 }
 
 fn log_policy(log: &Log) {

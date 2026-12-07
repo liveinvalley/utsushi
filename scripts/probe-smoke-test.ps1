@@ -42,7 +42,26 @@ try {
     foreach ($child in 'info', 'enum', 'input-test') {
         Invoke-Service '"event":"child_exited"' ($launch + $child)
     }
-    Invoke-Service '"event":"sas_sent"' 'sas', '--session', 'console'
+    # Which way of calling SendSAS opens the Ctrl+Alt+Del screen?
+    $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    $results = foreach ($value in 0, 1) {
+        Set-ItemProperty $policy SoftwareSASGeneration $value -Type DWord
+        foreach ($token in 'system', 'user', 'none') {
+            foreach ($timing in @(), @('--exit-now')) {
+                Invoke-Service '"event":"sas_sent"' (@('sas', '--session', 'console', '--token', $token) + $timing) | Out-Null
+                Start-Sleep 2
+                # Exit code 10: still on the desktop. 11: secure screen. Esc closes it.
+                Invoke-Service '"event":"child_exited"' ($launch + 'desktop-check' + '--escape') | Out-Null
+                $log = Get-ChildItem $logs -Filter *-service.jsonl | Sort-Object Name | Select-Object -Last 1
+                $exit = (Get-Content $log.FullName | ConvertFrom-Json | Where-Object event -eq child_exited).exit_code
+                [pscustomobject]@{ Policy = $value; Token = $token; Timing = "$timing"; ExitCode = $exit }
+                Start-Sleep 2
+            }
+        }
+    }
+    Remove-ItemProperty $policy SoftwareSASGeneration
+    Write-Host "SAS-RESULTS"
+    $results | ForEach-Object { Write-Host "SAS-RESULT $($_ | ConvertTo-Json -Compress)" }
     # Lock the screen in the middle of a capture; the second one starts locked.
     Invoke-Service '"exit_code":0' ($launch + 'dup' + $capture) {
         Start-Sleep 3
