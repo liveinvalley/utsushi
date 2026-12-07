@@ -18,7 +18,7 @@ gh pr create --base main
 ## Done
 
 - `LICENSE-APACHE`: unmodified download from <https://www.apache.org/licenses/LICENSE-2.0.txt> (SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`).
-- `LICENSE-MIT`: SPDX text; only the copyright line was changed, to the placeholder.
+- `LICENSE-MIT`: SPDX text; only the copyright line was changed.
 - Cargo workspace (edition 2024) with `utsushi-rfb`, `utsushi-fb`, `utsushi-ipc` and `utsushi-session`; `Cargo.lock` is committed.
 - `rust-toolchain.toml`, `rustfmt.toml`, `.gitignore`, `.gitattributes`, `deny.toml`, `README.md`.
 - CI job `linux` in `.github/workflows/ci.yml`.
@@ -51,7 +51,7 @@ cargo deny check
 
 ## Open questions (Owner)
 
-1. Who is the copyright holder in `LICENSE-MIT`?
+1. Who is the copyright holder in `LICENSE-MIT`? **Decided (Owner, 2026-12-07):** `liveinvalley and utsushi contributors`.
 2. The devcontainer base image `rust:1-bookworm`, the devcontainer features (`:1`, resolved by the lock file) and the apt packages float. Rule 9 asks for pinned versions in the final Dockerfile. **Decided (Owner, 2026-12-07):** pin the base image by digest in Stage 2.
 3. The workspace directory is named `utushi`, not `utsushi`. **Answered (Owner, 2026-12-07):** a mistake; the Owner will move the directory. Nothing in the repository depends on the name.
 4. Git in the container rejects the workspace with "dubious ownership" because its top directory belongs to root. Stage 1 passed `-c safe.directory=/workspaces/utushi` on each command and left the global configuration alone. A permanent fix is `git config --global --add safe.directory <workspace path>`.
