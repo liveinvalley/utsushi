@@ -50,20 +50,28 @@ On arm64 the runner showed the same desktop picture before and after the lock, s
 
 4. **`SendSAS` must be called without impersonation, at least for the console session.** This contradicts design section 12.3. On platform B the screen never appeared, so CI compared the ways to call it (input desktop after the call, same result on x64 and arm64, in either order, and whether or not the service ends at once):
 
-   | Policy | No impersonation | Own token with the session id changed | User token (`WTSQueryUserToken`) |
-   |---|---|---|---|
-   | 0 (none) | no effect | no effect | no effect |
-   | 1 (services) | **Ctrl+Alt+Del screen** | no effect | no effect |
-   | 2 (applications) | no effect | no effect | no effect |
-   | 3 (both) | **Ctrl+Alt+Del screen** | no effect | no effect |
+   | Policy | No impersonation | Any impersonated token |
+   |---|---|---|
+   | 0 (none) | no effect | no effect |
+   | 1 (services) | **Ctrl+Alt+Del screen** | no effect |
+   | 2 (applications) | no effect | no effect |
+   | 3 (both) | **Ctrl+Alt+Del screen** | no effect |
 
-   `SendSAS` reports no error in any case. A changed policy works at once, without a restart.
+   Four tokens were impersonated, each with all four policy values:
+
+   | `--token` | Token |
+   |---|---|
+   | `system` | Copy of the service's own token with the session id changed |
+   | `user` | From `WTSQueryUserToken` |
+   | `caller` | A LocalSystem process in the session that connected to a named pipe of the service (`ImpersonateNamedPipeClient`) |
+   | `caller-user` | The same, but the process runs as the signed-in user |
+
+   The last two are the case in Microsoft's documentation: "the token of another process that calls that service". The log shows that the impersonation itself worked (thread token in the target session, level `SecurityImpersonation`). `SendSAS` reports no error in any case. A changed policy works at once, without a restart.
 
    Limits of this result:
 
-   - Microsoft documents impersonation only for "the token of another process that calls that service". Neither tested token came from a calling process (for example through a named pipe). That variant is not tested.
-   - Why the impersonated calls fail is not known. That they count as an application was one guess; policy 2 and 3 do not support it.
-   - CI has only a console session. Which session a call without impersonation reaches when an RDP session exists is not tested, so assumption 5 is open.
+   - Why the impersonated calls fail is not known.
+   - CI has only a console session, and the impersonated tokens belonged to it. Which session a call without impersonation reaches when an RDP session exists, and whether impersonation matters there, is not tested. Assumption 5 is open.
    - Not yet confirmed on real hardware.
 
 ## Not tested

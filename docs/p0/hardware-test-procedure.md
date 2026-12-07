@@ -130,7 +130,7 @@ reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v Softwa
 sc start UtsushiProbe sas --session console --delay 5
 ```
 
-Repeat the second command with `--token system` at the end. (In CI this does not work, the plain command does.) Then run the plain command once more with `--delay 20` and lock the screen in the meantime. The log also records the input desktop before and after each call.
+Repeat the second command with `--token caller` at the end. (In CI no impersonated token works, the plain command does. The other values are `system`, `user` and `caller-user`.) Then run the plain command once more with `--delay 20` and lock the screen in the meantime. The log also records the input desktop before and after each call.
 
 In an RDP session, note for each command **which** screen changed: the RDP session or the physical one.
 

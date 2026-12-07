@@ -54,11 +54,11 @@ As LocalSystem, launched into the session.
 |---|---|---|---|
 | console | 0 | none | |
 | console | 1 | none | |
-| console | 1 | system | |
+| console | 1 | caller | |
 | console, locked | 1 | none | |
 | rdp | 0 | none | |
 | rdp | 1 | none | |
-| rdp | 1 | system | |
+| rdp | 1 | caller | |
 
 ## Input (test 10)
 
