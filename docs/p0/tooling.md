@@ -1,6 +1,6 @@
 # P0 verification tooling
 
-Date: 2026-12-07. Entries marked **pending** need the rebuilt devcontainer.
+Date: 2026-12-07.
 
 ## Versions
 
@@ -29,18 +29,20 @@ Both tools use route 1, the official release for `aarch64-unknown-linux-gnu`, af
 | Platform | Result |
 |---|---|
 | x86_64, CI (Ubuntu 26.04) | both tools install and run |
-| arm64, devcontainer | **pending** |
+| arm64, devcontainer (Debian 13, glibc 2.41) | both tools install and run |
 
-Time for a clean image build: **pending**.
+Time for a clean image build: about 5 minutes on arm64. This is an estimate from timestamps inside the rebuilt container, not a stopwatch value: base image unpacked 08:50:15, `apt-get install` layer 08:51:53, container started 08:55:16 (UTC). It includes the devcontainer features and leaves out at least part of the base image download.
 
 ## Outcomes of the probe crate (`tools/verif-probe`)
 
 | Item | x86_64 CI | arm64 devcontainer |
 |---|---|---|
-| 1. Verus proof of `checked_len`, no `assume` or `admit` | verified | **pending** |
-| 2. Kani on the plain-Rust copy | successful, 0.3 s | **pending** |
-| 3. Kani on the Verus-annotated function | **works**, no workaround, 0.6 s | **pending** |
-| 4. Build and test with stable Rust 1.100.0 (`cargo test -p verif-probe`) | works | works (Debian 12 container) |
+| 1. Verus proof of `checked_len`, no `assume` or `admit` | verified | verified |
+| 2. Kani on the plain-Rust copy | successful, 0.3 s | successful, 0.3 s |
+| 3. Kani on the Verus-annotated function | **works**, no workaround, 0.6 s | **works**, no workaround, 0.5 s |
+| 4. Build and test with stable Rust 1.100.0 (`cargo test -p verif-probe`) | works | works |
+
+Negative check (arm64, in a scratch copy): with `len <= buf.len() - off` weakened to `len <= buf.len()` in both versions, Verus rejects the function (`possible arithmetic underflow/overflow`, `precondition not satisfied`) and both Kani harnesses fail. `verify.sh` exits non-zero then, and also when only the plain copy is broken.
 
 For item 3, the harness is in the same crate as the `verus!` code and calls the annotated function directly. It proves that the function does not panic and that it returns a slice of the same length as the plain copy, or `None` in the same cases. Kani compiles `vstd` with its own nightly toolchain. It warns about unsupported constructs in the crate (`caller_location`, `foreign function`); neither is reachable from the harnesses, otherwise verification would fail.
 
@@ -48,10 +50,12 @@ For item 3, the harness is in the same crate as the `verus!` code and calls the 
 
 | Part | CI, clean | Devcontainer, clean | Devcontainer, repeated |
 |---|---|---|---|
-| Verus | 67 s | **pending** | **pending** |
-| Kani | 14 s | **pending** | **pending** |
+| Verus | 67 s | 58 s | 50 s |
+| Kani | 14 s | 13 s | 3 s |
 
-Most of the Verus time is `cargo verus verify` checking `vstd` itself (2368 items); the probe is one item. `trusted_crates` in `[workspace.metadata.verus]` can skip that if CI time matters later.
+The devcontainer has 8 CPUs. "Clean" means without `target/verus` and `target/kani`; downloaded crates were not cleared.
+
+Most of the Verus time is `cargo verus verify` checking `vstd` itself (2368 items); the probe is one item. A repeated run checks `vstd` again, so it saves little. `trusted_crates` in `[workspace.metadata.verus]` can skip that if run time matters later.
 
 Installing both tools takes about 20 s in CI.
 
