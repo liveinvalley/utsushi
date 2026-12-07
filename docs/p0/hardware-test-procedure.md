@@ -1,6 +1,6 @@
 # P0 hardware test procedure
 
-For the Owner, stage 5. Do sections 1 to 7 on every platform (A: Windows 11 x64, B: Windows 11 arm64, C: Windows Server 2025 on EC2, D: Windows 11 26H1 arm64). Section 6 replaces parts of sections 3 and 5 on platform C.
+For the Owner, stage 5. Do sections 1 to 7 on every platform (A: Windows 11 x64, B: Windows 11 arm64, C: Windows Server 2025 on EC2, D: Windows 11 26H1 arm64). Section 6 replaces parts of sections 3 and 5 on platform C. Platform D is on hold: the Owner has no such machine (decided 2026-12-07).
 
 Only the smoke test in CI has been run so far. The steps that need RDP, UAC, sign-out or EC2 have not been tried. If a step does not work as written, note what happened and go on.
 
