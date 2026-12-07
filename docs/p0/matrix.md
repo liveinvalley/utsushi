@@ -54,11 +54,17 @@ As LocalSystem, launched into the session.
 |---|---|---|---|
 | console | 0 | none | |
 | console | 1 | none | |
-| console | 1 | caller | |
-| console, locked | 1 | none | |
+| console | 3 | none | |
+| console | 3 | system-ui | |
+| console | 3 | helper-user | |
+| console, locked | 3 | none | |
 | rdp | 0 | none | |
 | rdp | 1 | none | |
-| rdp | 1 | caller | |
+| rdp | 3 | none | |
+| rdp | 3 | system-ui | |
+| rdp | 3 | helper-user | |
+
+For RDP rows, write which screen changed: the RDP session or the physical one.
 
 ## Input (test 10)
 

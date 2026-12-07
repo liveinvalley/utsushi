@@ -48,30 +48,33 @@ On arm64 the runner showed the same desktop picture before and after the lock, s
 2. The first real picture after a desktop switch can also be black for a moment.
 3. `GetThreadDpiAwarenessContext` does not report Per-Monitor-V2 in Session 0, in spite of the manifest. In the interactive session it does.
 
-4. **`SendSAS` must be called without impersonation, at least for the console session.** This contradicts design section 12.3. On platform B the screen never appeared, so CI compared the ways to call it (input desktop after the call, same result on x64 and arm64, in either order, and whether or not the service ends at once):
+4. **`SendSAS` does not work as design section 12.3 describes.** On platform B the screen never appeared, so CI compared ways to call it. The result is the input desktop after the call; it is the same on x64 and arm64.
 
-   | Policy | No impersonation | Any impersonated token |
-   |---|---|---|
-   | 0 (none) | no effect | no effect |
-   | 1 (services) | **Ctrl+Alt+Del screen** | no effect |
-   | 2 (applications) | no effect | no effect |
-   | 3 (both) | **Ctrl+Alt+Del screen** | no effect |
+   | `--token` | Who calls, and how | Policy 0 | 1 (services) | 2 (applications) | 3 (both) |
+   |---|---|---|---|---|---|
+   | `none` | Service, `SendSAS(FALSE)`, no impersonation | - | **yes** | - | **yes** |
+   | `system` | Service impersonates a copy of its own token with the session id changed | - | - | - | - |
+   | `user` | Service impersonates the token from `WTSQueryUserToken` | - | - | - | - |
+   | `caller` | Service impersonates a LocalSystem process in the session that connected to its named pipe | - | - | - | - |
+   | `caller-user` | The same; the process runs as the signed-in user | - | - | - | - |
+   | `winlogon` | Service impersonates a copy of the token of `winlogon.exe` in the session | - | - | - | - |
+   | `explorer` | The same with `explorer.exe` | - | - | - | - |
+   | `system-ui` | Like `system`, with the UIAccess flag set in the token | - | - | **yes** | **yes** |
+   | `user-ui` | Like `user`, with the UIAccess flag set | - | - | - | - |
+   | `helper` | A LocalSystem process in the session, UIAccess flag set, calls `SendSAS(TRUE)` | - | - | - | - |
+   | `helper-user` | The same; the process runs as the signed-in user | - | - | **yes** | **yes** |
 
-   Four tokens were impersonated, each with all four policy values:
+   "yes": the Ctrl+Alt+Del screen appeared. "-": no effect. `SendSAS` reports no error in any case. A changed policy works at once, without a restart.
 
-   | `--token` | Token |
-   |---|---|
-   | `system` | Copy of the service's own token with the session id changed |
-   | `user` | From `WTSQueryUserToken` |
-   | `caller` | A LocalSystem process in the session that connected to a named pipe of the service (`ImpersonateNamedPipeClient`) |
-   | `caller-user` | The same, but the process runs as the signed-in user |
+   What this shows:
 
-   The last two are the case in Microsoft's documentation: "the token of another process that calls that service". The log shows that the impersonation itself worked (thread token in the target session, level `SecurityImpersonation`). `SendSAS` reports no error in any case. A changed policy works at once, without a restart.
+   - An impersonated call counts as an application, not as a service: it needs the UIAccess flag in the token and policy 2 or 3. Microsoft's documentation ("the token of another process that calls that service") does not mention this; without the flag no impersonated token worked.
+   - `SendSAS(FALSE)` needs a LocalSystem token, `SendSAS(TRUE)` the user's token.
+   - The service can set the UIAccess flag itself (`SetTokenInformation(TokenUIAccess)`). The unsigned probe then works as a helper; no manifest, signature or protected folder was needed.
 
    Limits of this result:
 
-   - Why the impersonated calls fail is not known.
-   - CI has only a console session, and the impersonated tokens belonged to it. Which session a call without impersonation reaches when an RDP session exists, and whether impersonation matters there, is not tested. Assumption 5 is open.
+   - CI has only a console session. Which of the three working ways reaches an RDP session is not tested; `system-ui` and `helper-user` name the session, `none` does not. Assumption 5 is open.
    - Not yet confirmed on real hardware.
 
 ## Not tested
