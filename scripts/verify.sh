@@ -9,4 +9,4 @@ echo "== Verus"
 cargo verus verify --workspace --locked --check-toolchain --target-dir target/verus
 
 echo "== Kani"
-cargo kani --workspace --target-dir target/kani
+cargo kani --workspace --target-dir target/kani --output-format terse
