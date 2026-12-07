@@ -4,16 +4,7 @@ Date: 2026-12-07. Branch: `p0/stage-1-skeleton`.
 
 ## Status
 
-All Stage 1 files exist and the four check commands pass in the arm64 devcontainer. **The exit criterion is not fully met:** there is no pull request and CI has never run, because the GitHub repository does not exist yet (see Blocker).
-
-## Blocker (Owner)
-
-Stage 0 steps 2, 4 and 5 are incomplete. `gh repo view liveinvalley/utsushi` answers `Could not resolve to a Repository with the name 'liveinvalley/utsushi'`, and the local clone has no remote. Creating the public repository is an Owner step, so it was not done here. Once it exists and `main` is pushed:
-
-```
-git push -u origin p0/stage-1-skeleton
-gh pr create --base main
-```
+Exit criterion met: the four check commands pass in the arm64 devcontainer, and the CI job `linux` is green on [pull request 1](https://github.com/liveinvalley/utsushi/pull/1) ([first run](https://github.com/liveinvalley/utsushi/actions/runs/47769219960), 17 s).
 
 ## Done
 
@@ -46,8 +37,7 @@ cargo deny check
 
 ## Not verified
 
-- The CI workflow has not run; only its YAML syntax was checked.
-- The devcontainer image was not rebuilt (no Docker inside the container). The arm64 download, checksum and extraction were run by hand into a temporary directory, and that binary ran `cargo deny check`. The x86_64 binary was not tried.
+- The devcontainer image was not rebuilt (no Docker inside the container). The arm64 download, checksum and extraction were run by hand into a temporary directory, and that binary ran `cargo deny check`. The x86_64 binary ran in CI.
 
 ## Open questions (Owner)
 
@@ -55,3 +45,4 @@ cargo deny check
 2. The devcontainer base image `rust:1-bookworm`, the devcontainer features (`:1`, resolved by the lock file) and the apt packages float. Rule 9 asks for pinned versions in the final Dockerfile. **Decided (Owner, 2026-12-07):** pin the base image by digest in Stage 2.
 3. The workspace directory is named `utushi`, not `utsushi`. **Answered (Owner, 2026-12-07):** a mistake; the Owner will move the directory. Nothing in the repository depends on the name.
 4. Git in the container rejects the workspace with "dubious ownership" because its top directory belongs to root. Stage 1 passed `-c safe.directory=/workspaces/utushi` on each command and left the global configuration alone. A permanent fix is `git config --global --add safe.directory <workspace path>`.
+5. Branch protection on `main` (Stage 0 step 5) was not active when checked on 2026-12-07: the GitHub API reported `protected: false`.
