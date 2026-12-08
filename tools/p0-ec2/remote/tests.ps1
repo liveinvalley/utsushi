@@ -1,9 +1,9 @@
 # Runs on the Windows test instance as LocalSystem, through Systems Manager.
-# Phases: install, console (nobody signed in), rdp (needs one RDP session),
-# collect. See ../README.md.
+# Phases: install, console and console-sas (nobody signed in), rdp (needs one
+# RDP session), collect. See ../README.md.
 param(
     [Parameter(Mandatory)][string]$Bucket,
-    [Parameter(Mandatory)][ValidateSet('install', 'console', 'rdp', 'collect')][string]$Phase
+    [Parameter(Mandatory)][ValidateSet('install', 'console', 'console-sas', 'rdp', 'collect')][string]$Phase
 )
 $ErrorActionPreference = 'Stop'
 $folder = 'C:\Program Files\utsushi-probe'
@@ -44,6 +44,17 @@ switch ($Phase) {
         Start-Probe ($run + 'enum', '--label', 'console') | Out-Null
         Start-Probe ($run + 'dup', '--duration', '30', '--snap', '5', '--label', 'console-1-logon') 30 | Out-Null
         Start-Probe ($run + 'gdi', '--duration', '30', '--snap', '5', '--label', 'console-1-logon') 30 | Out-Null
+    }
+    'console-sas' {
+        # Nobody is signed in, so the input desktop is Winlogon before and
+        # after. The pictures show whether the logon screen reacted.
+        $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+        Set-ItemProperty $policy SoftwareSASGeneration 1 -Type DWord
+        $run = 'launch', '--session', 'console', '--'
+        Start-Probe ($run + 'dup', '--duration', '4', '--snap', '2', '--label', 'console-9-before') 4 | Out-Null
+        Start-Probe 'sas', '--session', 'console', '--token', 'none', '--label', 'console-9-policy1-none' | Out-Null
+        Start-Probe ($run + 'dup', '--duration', '4', '--snap', '2', '--label', 'console-9-after') 4 | Out-Null
+        Remove-ItemProperty $policy SoftwareSASGeneration
     }
     'rdp' {
         & $probe sessions | Out-Host

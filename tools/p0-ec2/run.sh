@@ -46,12 +46,13 @@ case ${1:-} in
     aws s3 cp --only-show-errors "$2" "s3://$(output BucketName)/probe/utsushi-probe.exe"
     windows install
     ;;
-  console | rdp) windows "$1" ;;
+  console | console-sas | rdp) windows "$1" ;;
   connect)
     # Opens an RDP session as the test user and leaves it open. The password
     # never leaves AWS: the client reads it from Secrets Manager.
     ssm "$(output ClientInstanceId)" AWS-RunShellScript \
       "pkill xfreerdp3 || true" \
+      "export HOME=/root" \
       "PW=\$(aws secretsmanager get-secret-value --secret-id $(output SecretArn) --region $(aws configure get region) --query SecretString --output text)" \
       "nohup xvfb-run -a xfreerdp3 /v:$(output WindowsPrivateIp) /u:$(output TestUser) /p:\"\$PW\" /cert:ignore /size:1280x800 > /var/log/utsushi-rdp.log 2>&1 &" \
       "sleep 30" \
@@ -66,7 +67,7 @@ case ${1:-} in
     echo "logs are in $(pwd)/work/logs"
     ;;
   *)
-    echo "usage: run.sh deploy | install <utsushi-probe.exe> | console | connect | rdp | disconnect | logs | destroy" >&2
+    echo "usage: run.sh deploy | install <utsushi-probe.exe> | console | console-sas | connect | rdp | disconnect | logs | destroy" >&2
     exit 2
     ;;
 esac
