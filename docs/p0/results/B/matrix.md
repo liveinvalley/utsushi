@@ -69,7 +69,7 @@ The probe was at fault; see the stage 4 report. Second run, 2026-12-08, with the
 | console | 3 | helper-user | **yes** | `Default` |
 | console, `--delay 20` | 3 | none | **yes** | `Default` |
 
-The screen was the one with Lock, Switch user, Sign out and Task Manager. In four runs the log found the normal desktop again after 3 s; the Owner closed the screen with Esc, presumably before the check. In the last run the session was meant to be locked, but the log shows the normal desktop just before the call, so `SendSAS` on a locked session is **not tested**.
+The screen was the one with Lock, Switch user, Sign out and Task Manager. In four runs the log found the normal desktop again after 3 s; the Owner had closed the screen with Esc before the check. In the last run the session was meant to be locked, but the log shows the normal desktop just before the call, so `SendSAS` on a locked session is **not tested**.
 
 Not tested: policy 0 with the corrected probe, and RDP.
 
