@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
+# Not a Rust package: the CDK app for the P0 tests on EC2.
+exclude = ["tools/p0-ec2"]
 
 [workspace.package]
 version = "0.0.0"

@@ -12,7 +12,10 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, HSTRING, PWSTR, s, w};
 
 use super::error::{Api, ApiError, Res, check};
@@ -88,7 +91,8 @@ fn set_ui_access(token: HANDLE) -> Res<()> {
 /// Runs this executable in `session` with `args` and waits for it. If `stop` is
 /// signalled first, the child is terminated. Returns the exit code. The child
 /// runs as LocalSystem, or with `as_user` as the user signed in to the session;
-/// `ui_access` sets the UIAccess flag of its token.
+/// `ui_access` sets the UIAccess flag of its token. With `detach` this does not
+/// wait and returns 0.
 pub fn launch(
     log: &Log,
     session: u32,
@@ -96,6 +100,7 @@ pub fn launch(
     stop: Option<HANDLE>,
     as_user: bool,
     ui_access: bool,
+    detach: bool,
 ) -> Res<u32> {
     let token = if as_user {
         user_token(session, TokenPrimary)?
@@ -143,6 +148,10 @@ pub fn launch(
             json!({ "session": session, "pid": process.dwProcessId, "command_line": line }),
         );
         log.check(CloseHandle(process.hThread).api("CloseHandle"));
+        if detach {
+            log.check(CloseHandle(process.hProcess).api("CloseHandle"));
+            return Ok(0);
+        }
 
         let handles = [process.hProcess, stop.unwrap_or_default()];
         let count = if stop.is_some() { 2 } else { 1 };
@@ -259,7 +268,15 @@ pub fn sas(log: &Log, session: u32, token: &str, exit_now: bool) -> Res<()> {
             }
             "helper" | "helper-user" => {
                 let args = ["send-sas".to_owned()];
-                let code = launch(log, session, &args, None, token == "helper-user", true)?;
+                let code = launch(
+                    log,
+                    session,
+                    &args,
+                    None,
+                    token == "helper-user",
+                    true,
+                    false,
+                )?;
                 log.write(
                     "sas_sent",
                     json!({ "session": session, "helper_exit_code": code }),
@@ -428,7 +445,7 @@ fn with_pipe_client(
         );
         check(!pipe.is_invalid(), "CreateNamedPipeW")?;
         std::thread::scope(|scope| {
-            let child = scope.spawn(|| launch(log, session, &client, None, as_user, false));
+            let child = scope.spawn(|| launch(log, session, &client, None, as_user, false, false));
             let result = wait_for_byte(pipe).and_then(|()| {
                 ImpersonateNamedPipeClient(pipe).api("ImpersonateNamedPipeClient")?;
                 action()
@@ -476,6 +493,32 @@ unsafe fn wait_for_byte(pipe: HANDLE) -> Res<()> {
     })
 }
 
+/// `lock`: locks the own session.
+pub fn lock() -> Res<()> {
+    // SAFETY: no preconditions.
+    unsafe { LockWorkStation() }.api("LockWorkStation")
+}
+
+/// `uac-prompt`: asks for elevation of a command that does nothing, and waits
+/// for the answer. Returns the exit code: 0 allowed, 24 refused, 23 other error.
+pub fn uac_prompt() -> u8 {
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: w!("cmd.exe"),
+        lpParameters: w!("/c exit"),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is initialised as the API requires; the strings are static.
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => 0,
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => 24,
+        Err(_) => 23,
+    }
+}
+
 /// `pipe-client`: connects to a pipe of the service, so that the service can
 /// impersonate this process. Returns the exit code.
 pub fn pipe_client(name: Option<&str>) -> u8 {
@@ -497,7 +540,15 @@ pub fn pipe_client(name: Option<&str>) -> u8 {
 
 /// Name of the input desktop in another session, through a short-lived probe.
 fn input_desktop_in(log: &Log, session: u32) -> Res<&'static str> {
-    let code = launch(log, session, &["desktop-check".into()], None, false, false)?;
+    let code = launch(
+        log,
+        session,
+        &["desktop-check".into()],
+        None,
+        false,
+        false,
+        false,
+    )?;
     Ok(match u8::try_from(code) {
         Ok(ON_DEFAULT) => "Default",
         Ok(ON_WINLOGON) => "Winlogon",
