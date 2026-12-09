@@ -116,7 +116,7 @@ for /l %i in (1,1,4) do start "" /min %P% dup --duration 60 --label console-8-ot
 reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v SoftwareSASGeneration
 ```
 
-Policy off. Watch the screen for 10 s. Does the Ctrl+Alt+Del screen appear?
+Policy off. Watch the screen for 10 s. Does the Ctrl+Alt+Del screen appear? If it does, wait 5 s before you close it with Esc: the probe checks the screen 3 s after the call.
 
 ```
 reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v SoftwareSASGeneration /t REG_DWORD /d 0 /f
@@ -130,7 +130,7 @@ reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v Softwa
 sc start UtsushiProbe sas --session console --delay 5
 ```
 
-Then set the policy to 3 (`/d 3`) and repeat the second command three times: as it is, with `--token system-ui` and with `--token helper-user` at the end. (In CI these three work with policy 3.) Then run the plain command once more with `--delay 20` and lock the screen in the meantime. The log also records the input desktop before and after each call.
+Then set the policy to 3 (`/d 3`) and repeat the second command three times: as it is, with `--token system-ui` and with `--token helper-user` at the end. (In CI these three work with policy 3.) Then run the command with `--token helper-user` once more with `--delay 20` and lock the screen in the meantime; only this way also reaches an RDP session. The log also records the input desktop before and after each call.
 
 In an RDP session, note for each command **which** screen changed: the RDP session or the physical one.
 
