@@ -20,6 +20,7 @@ Each `matrix.md` lists what was not tested.
 - `tools/p0-ec2`: a CDK app (Windows Server 2025 and a Linux instance that opens an RDP session with FreeRDP, reached through Systems Manager only, nothing open to the internet) and `run.sh`, which installs the probe, runs the tests and fetches the logs. Deployed in ap-northeast-1 twice and deleted after each use.
 - Probe additions for the unattended runs: `lock`, `uac-prompt`, `launch --as-user` and `launch --detach`.
 - `Cargo.toml` excludes `tools/p0-ec2`; without that, every `cargo` command failed on this branch for a while.
+- `serde`, `serde_core` and `serde_derive` 1.0.229 were yanked on crates.io, which made `cargo deny` fail; updated to 1.0.230 in `Cargo.lock`. `serde_json` stays at 1.0.157.
 - Procedure, test 9: wait 5 s before closing the Ctrl+Alt+Del screen, and use `helper-user` on the locked screen.
 
 ## Go/no-go criteria (stage 6)
