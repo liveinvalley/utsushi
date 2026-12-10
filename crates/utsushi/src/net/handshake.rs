@@ -3,6 +3,7 @@
 
 use std::io;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,7 +24,7 @@ const RESPONSE_READ: usize = 12 + 16;
 /// Runs the handshake. `Some` with the proof of authentication and the client
 /// bytes that followed ClientInit, or `None` if the connection is to be closed.
 pub(crate) async fn run(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     stream: &mut TcpStream,
     ip: IpAddr,
 ) -> io::Result<Option<(Authenticated, Vec<u8>)>> {
@@ -38,6 +39,10 @@ pub(crate) async fn run(
     let mut chunk = [0u8; 2 * MAX_HANDSHAKE_INPUT];
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_HANDSHAKE_INPUT);
     let mut consumed = 0;
+    // Held from the delay check until the handshake ends, so that the result
+    // of one guess is recorded before the next connection of the same source
+    // checks its delay.
+    let mut gate = None;
     let mut waited = false;
     loop {
         let n = match timeout(HANDSHAKE_READ_TIMEOUT, stream.read(&mut chunk)).await {
@@ -58,6 +63,7 @@ pub(crate) async fn run(
             // Everything after ProtocolVersion leads to the challenge, so the
             // delay comes before the first of it.
             if !waited {
+                gate = shared.enter_gate(source).await;
                 wait_for_delay(shared, source).await;
                 waited = true;
             }
@@ -79,6 +85,7 @@ pub(crate) async fn run(
                 shared.tracker().record_success(source);
                 // P1 behaves as always shared (P1 instruction 3.1).
                 info!(shared_flag = flag, "authenticated");
+                drop(gate);
                 return Ok(Some((auth, input)));
             }
         }

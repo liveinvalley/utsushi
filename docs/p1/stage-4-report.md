@@ -4,7 +4,9 @@ Date: 2026-12-10. Branch: `p1/stage-4-net`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. They pass in the container (15 integration tests, about 3 s, five runs in a row without a failure); CI runs on the pull request. The tests also build for both Windows targets (`cargo xwin`), so the `windows-x64` and `windows-arm64` jobs run them too.
+Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. Both hold: in the container 17 integration tests pass (about 3 s, five runs in a row without a failure), and in CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request, so the tests also pass on Windows x64 and arm64.
+
+Open question 1 of the first version of this report (parallel guessing) was answered by the Owner: fix it in P1. It is fixed (see "Handshake" below and choice 10).
 
 ## Done
 
@@ -23,7 +25,7 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 - **`InputSink`**: key, extended key (keysym, scancode, down), pointer, connection closed. Every call carries the `ConnectionId`, so stage 5 can release what a closing connection held.
 - **`FrameHub`** keeps, under one lock, a copy-on-write copy of the frame (`Arc`) and, per connection, its `ConnectionDamage`, a size-changed flag and a cursor-changed flag. The thread applies each event to the copy (move destinations and dirty rectangles) and to every connection's damage in the same critical section; a connection takes its update and a reference to the frame in one critical section too. So the pixels a connection sends belong to exactly the frames its damage and moves describe. Without this, a connection could send damage from a newer frame than its queued moves refer to, and a later CopyRect would copy the wrong pixels (F-4 assumes the frame matches the events). A connection that is still converting an older frame keeps that copy alive; the thread then copies before it writes.
 - **Listener**: accepts up to `max_clients` connections (default 8) at once, counting those still in the handshake; one more is closed at once, before ProtocolVersion. Each connection is a tokio task.
-- **Handshake**: 16-byte challenge from `getrandom`; the `utsushi-rfb` state machine does the rest. `FailureTracker` is keyed by the source address (IPv4 mapped into IPv6), its clock is milliseconds since the server started, and `--trusted-source` addresses are passed to it as trusted.
+- **Handshake**: 16-byte challenge from `getrandom`; the `utsushi-rfb` state machine does the rest. `FailureTracker` is keyed by the source address (IPv4 mapped into IPv6), its clock is milliseconds since the server started, and `--trusted-source` addresses are passed to it as trusted. One connection at a time per untrusted source may be between the delay check and its result (a per-source gate, held from just before the delay until the handshake ends), so a source gets one guess per delay however many connections it opens at once.
 - **Connection loop** (pull model): a FramebufferUpdateRequest is answered as soon as there are moves, damage, a size change, a cursor change the client can receive, or the Extended Key Event acknowledgement; otherwise the task waits for the hub to wake it. Incremental = 0 calls `on_full`; so does SetPixelFormat. A size change sends DesktopSize if the client listed it, else closes the connection. A cursor change sends a Cursor rectangle if the client listed Cursor, else nothing. Order inside an update: acknowledgement, DesktopSize, Cursor, CopyRect, Raw.
 - **Logging** (`tracing`): with `log_keys` every KeyEvent and Extended Key Event at info level (down, keysym in hex, scancode in hex), and a warning at start that the log contains typed text. Without it, keys are never logged. Every frame logs its move and dirty rectangle counts at debug level; a summary line every 10 s gives frames, dirty and move rectangles, and clients.
 
@@ -42,6 +44,8 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 | `every_version_authenticates_and_gets_server_init` | 3.3, 3.7, 3.8; size and name in ServerInit |
 | `wrong_password_is_refused_and_delays_the_next_challenge` | SecurityResult failed with the reason in 3.8, without it in 3.3; after two failures the challenge waits about 2 s (1.9 to 4 s), even for the right password; a success forgets the source |
 | `one_failure_delays_about_one_second` | 0.9 to 1.9 s |
+| `parallel_connections_of_one_source_get_one_guess_per_delay` | Two connections from one address at once: only one gets a challenge; the other gets its challenge 0.9 to 1.9 s after the first one's failure |
+| `parallel_connections_of_a_trusted_source_are_not_serialised` | Two connections from a trusted address both get their challenges at once |
 | `trusted_source_is_not_delayed` | Three failures from a trusted address, then no delay |
 | `protocol_errors_in_the_handshake_are_not_failures` | Unknown version, other security type: closed, no delay afterwards |
 | `early_disconnects_free_their_places` | Disconnect before reading, inside ProtocolVersion, inside a message after the handshake; both places of `max_clients = 2` usable again |
@@ -49,7 +53,7 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 | `invalid_messages_close_the_connection` | Colour-map pixel format, EnableContinuousUpdates, SetEncodings over the limit, extended-form cut text |
 | `a_client_that_never_reads_does_not_hold_up_the_others` | 1280×720; one client asks 50 times for the whole frame and reads nothing; another, in RGB565, still gets every frame right, and the source is never held up |
 
-To check that the tests can fail, three deliberate errors were tried and then removed: not copying move destinations into the hub's frame (2 tests fail), no delay (2 fail), moves not passed to the connections' damage (4 fail).
+To check that the tests can fail, four deliberate errors were tried and then removed: not copying move destinations into the hub's frame (2 tests fail), no delay (2 fail), moves not passed to the connections' damage (4 fail), no per-source gate (1 fails).
 
 ## Choices the instruction left open
 
@@ -62,6 +66,7 @@ To check that the tests can fail, three deliberate errors were tried and then re
 7. **Moves for a client that did not list CopyRect** are sent as Raw rectangles of their destinations, from the same frame copy.
 8. **Refused pixel format** (anything `PixelFormat::validate` refuses, including colour maps): the connection is closed (design §11: colour-map formats are refused).
 9. **Extended Key Event** is accepted from the update after the one that carried the acknowledgement; a type 255 message that arrives before is invalid and closes, as 3.2 says.
+10. **Parallel connections of one source** (Owner's decision: fix in P1). A connection takes its source's gate just before the delay check and keeps it until its handshake ends, so the failure of one guess is recorded before the next connection checks its delay. Trusted sources take no gate: they are never recorded, so there is no delay to enforce, and a gateway such as guacd may log several users in at once. The gate is held while the client answers, so a client of the same address that is slow to answer (up to the 30 s read timeout) holds up the others of that address; that is the price of one guess at a time. Gates are forgotten when nobody holds or waits for them, so their number is bounded by the open connections.
 
 ## Notes
 
@@ -103,5 +108,4 @@ cargo xwin test -p utsushi --no-run --target aarch64-pc-windows-msvc
 
 ## Open questions (Owner)
 
-1. **Parallel guessing.** The delay is checked when a connection reaches the challenge. Several connections from one address opened at the same moment all pass the check before any of them fails, so an attacker gets up to `max_clients` guesses per delay instead of one. Serialising the challenges of one source would close this; it is not in 3.4. Should P1 do it, or is it for P6?
-2. The commits of this branch are unsigned, because the container has no GPG secret key.
+1. The commits of this branch are unsigned, because the container has no GPG secret key.

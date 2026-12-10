@@ -449,3 +449,79 @@ async fn a_client_that_never_reads_does_not_hold_up_the_others() {
     ctl.random_step();
     good.update_and_check(&ctl.model).await;
 }
+
+/// Connects and sends a 3.3 ProtocolVersion; the server's next bytes are the
+/// security type and the challenge.
+async fn start_3_3(addr: std::net::SocketAddr) -> TcpStream {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut version = [0u8; 12];
+    s.read_exact(&mut version).await.unwrap();
+    s.write_all(b"RFB 003.003\n").await.unwrap();
+    s
+}
+
+/// True if the server has sent something that is not read yet.
+async fn has_data(s: &TcpStream) -> bool {
+    let mut b = [0u8; 1];
+    tokio::time::timeout(Duration::from_millis(20), s.peek(&mut b))
+        .await
+        .is_ok()
+}
+
+/// Reads the security type and the challenge.
+async fn read_challenge(s: &mut TcpStream) -> Vec<u8> {
+    let mut b = [0u8; 20];
+    tokio::time::timeout(TIMEOUT, s.read_exact(&mut b))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b[..4], [0, 0, 0, 2]);
+    b[4..].to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_connections_of_one_source_get_one_guess_per_delay() {
+    let (_ctl, source) = Controller::new(8, 8, 17);
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    let mut a = start_3_3(addr).await;
+    let mut b = start_3_3(addr).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (a_ready, b_ready) = (has_data(&a).await, has_data(&b).await);
+    assert!(
+        a_ready != b_ready,
+        "exactly one challenge: {a_ready} {b_ready}"
+    );
+    let (first, second) = if a_ready {
+        (&mut a, &mut b)
+    } else {
+        (&mut b, &mut a)
+    };
+
+    let challenge = read_challenge(first).await;
+    first
+        .write_all(&support::client::response(b"wrong", &challenge))
+        .await
+        .unwrap();
+    let mut result = [0u8; 4];
+    first.read_exact(&mut result).await.unwrap();
+    assert_eq!(result, [0, 0, 0, 1]);
+    let failed = std::time::Instant::now();
+
+    // The second challenge comes only after the first result and its delay.
+    read_challenge(second).await;
+    let waited = failed.elapsed();
+    assert!(waited >= Duration::from_millis(900), "{waited:?}");
+    assert!(waited < Duration::from_millis(1900), "{waited:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_connections_of_a_trusted_source_are_not_serialised() {
+    let (_ctl, source) = Controller::new(8, 8, 18);
+    let mut cfg = config();
+    cfg.trusted_sources = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    let (addr, _) = start(cfg, FrameHub::spawn(source).unwrap()).await;
+    let a = start_3_3(addr).await;
+    let b = start_3_3(addr).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(has_data(&a).await && has_data(&b).await);
+}

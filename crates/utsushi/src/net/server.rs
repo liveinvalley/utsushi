@@ -1,5 +1,6 @@
 //! The listener.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::OwnedMutexGuard;
 use tracing::{Instrument, debug, info, info_span, warn};
 use utsushi_rfb::failure::{FailureTracker, Source};
 
@@ -69,6 +71,10 @@ pub(crate) struct Shared {
     pub(crate) frames: Arc<FrameHub>,
     pub(crate) input: Arc<dyn InputSink>,
     tracker: Mutex<FailureTracker>,
+    /// One gate per untrusted source with a handshake between the delay check
+    /// and its result.
+    gates: Mutex<HashMap<u128, Arc<tokio::sync::Mutex<()>>>>,
+    trusted: Vec<Source>,
     epoch: Instant,
     active: AtomicUsize,
     next_id: AtomicU64,
@@ -82,6 +88,51 @@ impl Shared {
 
     pub(crate) fn tracker(&self) -> MutexGuard<'_, FailureTracker> {
         self.tracker.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn gates(&self) -> MutexGuard<'_, HashMap<u128, Arc<tokio::sync::Mutex<()>>>> {
+        self.gates.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until no other handshake of `source` is between the delay check
+    /// and its result, and holds that place until the returned value is
+    /// dropped. So one source gets one guess per delay, however many
+    /// connections it opens at once. Trusted sources are not recorded, so
+    /// they have no delay to enforce and get `None` at once.
+    pub(crate) async fn enter_gate(self: &Arc<Self>, source: Source) -> Option<Gate> {
+        if self.trusted.contains(&source) {
+            return None;
+        }
+        let gate = Arc::clone(self.gates().entry(source.0).or_default());
+        let guard = gate.lock_owned().await;
+        Some(Gate {
+            shared: Arc::clone(self),
+            source,
+            guard: Some(guard),
+        })
+    }
+}
+
+/// A source's place between the delay check and the result of its handshake.
+pub(crate) struct Gate {
+    shared: Arc<Shared>,
+    source: Source,
+    guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        let Some(guard) = self.guard.take() else {
+            return;
+        };
+        let gate = Arc::clone(OwnedMutexGuard::mutex(&guard));
+        drop(guard);
+        // Forget the gate when nobody else holds or waits for it: one
+        // reference in the map, one here.
+        let mut gates = self.shared.gates();
+        if Arc::strong_count(&gate) == 2 {
+            gates.remove(&self.source.0);
+        }
     }
 }
 
@@ -116,7 +167,7 @@ pub async fn serve(
             "--log-keys is set: this log contains typed text, including passwords typed into the remote desktop"
         );
     }
-    let trusted = config
+    let trusted: Vec<Source> = config
         .trusted_sources
         .iter()
         .map(|ip| source_of(*ip))
@@ -125,7 +176,9 @@ pub async fn serve(
         config,
         frames,
         input,
-        tracker: Mutex::new(FailureTracker::new(trusted)),
+        tracker: Mutex::new(FailureTracker::new(trusted.clone())),
+        gates: Mutex::new(HashMap::new()),
+        trusted,
         epoch: Instant::now(),
         active: AtomicUsize::new(0),
         next_id: AtomicU64::new(1),
