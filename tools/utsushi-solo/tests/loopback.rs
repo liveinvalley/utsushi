@@ -1,8 +1,9 @@
 //! CI check of P1 instruction 5.5: start `utsushi-solo` on the machine, connect
 //! with the stage 4 test client over loopback, check that a frame arrives and
 //! that pointer events move the cursor. Needs an interactive desktop (the
-//! GitHub Windows runners have one). The log is written to
-//! `target/tmp/utsushi-solo-ci/`, which CI keeps.
+//! GitHub Windows runners have one). The log is written to `utsushi-solo-ci/`
+//! in Cargo's temporary directory for tests (`CARGO_TARGET_TMPDIR`), which CI
+//! keeps.
 
 #![cfg(windows)]
 

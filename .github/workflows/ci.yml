@@ -101,7 +101,9 @@ jobs:
         if: always()
         with:
           name: utsushi-solo-log-x64
-          path: target/tmp/utsushi-solo-ci/*.log
+          # CARGO_TARGET_TMPDIR of the test; where it lies depends on --target.
+          path: target/**/utsushi-solo-ci/*.log
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: utsushi-solo-x64
@@ -140,7 +142,9 @@ jobs:
         if: always()
         with:
           name: utsushi-solo-log-arm64
-          path: target/tmp/utsushi-solo-ci/*.log
+          # CARGO_TARGET_TMPDIR of the test; where it lies depends on --target.
+          path: target/**/utsushi-solo-ci/*.log
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: utsushi-solo-arm64
