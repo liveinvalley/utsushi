@@ -10,35 +10,38 @@
 
 use vstd::prelude::*;
 
-verus! {
-
 /// Width and height of a frame in pixels.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FrameSize {
     pub width: u32,
     pub height: u32,
 }
 
+#[verus_verify]
 impl FrameSize {
-    pub const fn new(width: u32, height: u32) -> (r: Self)
+    #[verus_spec(r =>
         ensures
             r.width == width,
             r.height == height,
-    {
+    )]
+    pub const fn new(width: u32, height: u32) -> Self {
         Self { width, height }
     }
 
     /// The rectangle covering the whole frame.
-    pub const fn full(self) -> (r: Rect)
+    #[verus_spec(r =>
         ensures
             r == frame_rect(self),
-    {
+    )]
+    pub const fn full(self) -> Rect {
         Rect::new(0, 0, self.width, self.height)
     }
 }
 
 /// A rectangle. Any `u32` values are allowed, including ones whose right or
 /// bottom edge lies beyond `u32::MAX`.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x: u32,
@@ -46,6 +49,8 @@ pub struct Rect {
     pub w: u32,
     pub h: u32,
 }
+
+verus! {
 
 // ---- Predicates (fixed by approval) ------------------------------------------
 //
@@ -121,90 +126,115 @@ pub open spec fn bounding_box_fits(a: Rect, b: Rect) -> bool {
     }
 }
 
+} // verus!
+
 // ---- Operations (F-1) ---------------------------------------------------------
 
+#[verus_verify]
 impl Rect {
-    pub const fn new(x: u32, y: u32, w: u32, h: u32) -> (r: Self)
+    #[verus_spec(r =>
         ensures
             r == (Rect { x, y, w, h }),
-    {
+    )]
+    pub const fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
         Self { x, y, w, h }
     }
 
     /// The right edge (exclusive).
-    pub fn right(&self) -> (r: u64)
+    #[verus_spec(r =>
         ensures
             r == right(*self),
-    {
+    )]
+    pub fn right(&self) -> u64 {
         self.x as u64 + self.w as u64
     }
 
     /// The bottom edge (exclusive).
-    pub fn bottom(&self) -> (r: u64)
+    #[verus_spec(r =>
         ensures
             r == bottom(*self),
-    {
+    )]
+    pub fn bottom(&self) -> u64 {
         self.y as u64 + self.h as u64
     }
 
     /// True if every pixel of `self` lies in a frame of the given size.
-    pub fn is_inside(&self, size: FrameSize) -> (r: bool)
+    #[verus_spec(r =>
         ensures
             r == inside_frame(*self, size),
-    {
-        self.is_empty() || (self.right() <= size.width as u64 && self.bottom() <= size.height as u64)
+    )]
+    pub fn is_inside(&self, size: FrameSize) -> bool {
+        self.is_empty()
+            || (self.right() <= size.width as u64 && self.bottom() <= size.height as u64)
     }
 
     /// True if every pixel of `other` is a pixel of `self`.
-    pub fn contains(&self, other: &Rect) -> (r: bool)
+    #[verus_spec(r =>
         ensures
             r == inside(*other, *self),
-    {
-        other.is_empty() || (self.x <= other.x && other.right() <= self.right() && self.y <= other.y
-            && other.bottom() <= self.bottom())
+    )]
+    pub fn contains(&self, other: &Rect) -> bool {
+        other.is_empty()
+            || (self.x <= other.x
+                && other.right() <= self.right()
+                && self.y <= other.y
+                && other.bottom() <= self.bottom())
     }
 
     /// True if the rectangle covers no pixel.
-    pub fn is_empty(&self) -> (r: bool)
+    #[verus_spec(r =>
         ensures
             r == empty(*self),
-    {
+    )]
+    pub fn is_empty(&self) -> bool {
         self.w == 0 || self.h == 0
     }
 
     /// The pixels covered by both rectangles, or `None` if there are none.
-    pub fn intersect(&self, other: &Rect) -> (r: Option<Rect>)
+    #[verus_spec(r =>
         ensures
             is_intersection(*self, *other, r),
-    {
+    )]
+    pub fn intersect(&self, other: &Rect) -> Option<Rect> {
         if self.is_empty() || other.is_empty() {
-            assert(!overlap(*self, *other));
+            proof! { assert(!overlap(*self, *other)); }
             return None;
         }
         let left = if self.x >= other.x { self.x } else { other.x };
         let top = if self.y >= other.y { self.y } else { other.y };
-        let right = if self.right() <= other.right() { self.right() } else { other.right() };
-        let bottom = if self.bottom() <= other.bottom() { self.bottom() } else { other.bottom() };
+        let right = if self.right() <= other.right() {
+            self.right()
+        } else {
+            other.right()
+        };
+        let bottom = if self.bottom() <= other.bottom() {
+            self.bottom()
+        } else {
+            other.bottom()
+        };
         if left as u64 >= right || top as u64 >= bottom {
-            assert(!overlap(*self, *other));
+            proof! { assert(!overlap(*self, *other)); }
             return None;
         }
         // Each side is at most the operand's, so it fits in `u32`.
         let w = (right - left as u64) as u32;
         let h = (bottom - top as u64) as u32;
         let i = Rect::new(left, top, w, h);
-        assert forall|px: int, py: int| #[trigger]
-            covers(i, px, py) <==> (covers(*self, px, py) && covers(*other, px, py)) by {}
+        proof! {
+            assert forall|px: int, py: int| #[trigger]
+                covers(i, px, py) <==> (covers(*self, px, py) && covers(*other, px, py)) by {}
+        }
         Some(i)
     }
 
     /// True if the rectangles have a pixel in common.
-    pub fn intersects(&self, other: &Rect) -> (r: bool)
+    #[verus_spec(r =>
         ensures
             r == overlap(*self, *other),
-    {
+    )]
+    pub fn intersects(&self, other: &Rect) -> bool {
         let i = self.intersect(other);
-        proof {
+        proof! {
             if let Some(i) = i {
                 assert(covers(i, i.x as int, i.y as int));
             }
@@ -214,21 +244,23 @@ impl Rect {
 
     /// The part of the rectangle inside a frame of the given size, or `None`
     /// if no pixel of it is inside.
-    pub fn clip(&self, size: FrameSize) -> (r: Option<Rect>)
+    #[verus_spec(r =>
         ensures
             is_intersection(*self, frame_rect(size), r),
-    {
+    )]
+    pub fn clip(&self, size: FrameSize) -> Option<Rect> {
         self.intersect(&size.full())
     }
 
     /// The smallest rectangle covering both. An empty operand is ignored; if
     /// both are empty the result is empty. If the result would be wider or
     /// taller than `u32::MAX`, its width or height is `u32::MAX`.
-    pub fn bounding_box(&self, other: &Rect) -> (r: Rect)
+    #[verus_spec(r =>
         ensures
             empty(*self) && empty(*other) ==> empty(r),
             bounding_box_fits(*self, *other) ==> inside(*self, r) && inside(*other, r),
-    {
+    )]
+    pub fn bounding_box(&self, other: &Rect) -> Rect {
         if self.is_empty() {
             return if other.is_empty() {
                 Rect::new(0, 0, 0, 0)
@@ -241,23 +273,35 @@ impl Rect {
         }
         let left = if self.x <= other.x { self.x } else { other.x };
         let top = if self.y <= other.y { self.y } else { other.y };
-        let far_right = if self.right() >= other.right() { self.right() } else { other.right() };
-        let far_bottom = if self.bottom() >= other.bottom() { self.bottom() } else { other.bottom() };
-        Rect::new(left, top, saturate(far_right - left as u64), saturate(far_bottom - top as u64))
+        let far_right = if self.right() >= other.right() {
+            self.right()
+        } else {
+            other.right()
+        };
+        let far_bottom = if self.bottom() >= other.bottom() {
+            self.bottom()
+        } else {
+            other.bottom()
+        };
+        Rect::new(
+            left,
+            top,
+            saturate(far_right - left as u64),
+            saturate(far_bottom - top as u64),
+        )
     }
 }
 
 /// `v`, or `u32::MAX` if it does not fit.
-fn saturate(v: u64) -> (r: u32)
+#[verus_spec(r =>
     ensures
         v <= u32::MAX ==> r == v,
         v > u32::MAX ==> r == u32::MAX,
-{
+)]
+fn saturate(v: u64) -> u32 {
     if v <= u32::MAX as u64 {
         v as u32
     } else {
         u32::MAX
     }
 }
-
-} // verus!

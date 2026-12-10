@@ -30,6 +30,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
+      - run: scripts/check-verus-coverage.sh
       - run: cargo deny check
       - name: cargo deny check, fuzz targets
         run: cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check
