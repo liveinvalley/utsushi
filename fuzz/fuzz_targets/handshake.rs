@@ -32,7 +32,12 @@ fuzz_target!(|data: &[u8]| {
         assert!(sent.starts_with(b"RFB 003.008\n"));
         match step.status {
             Status::Continue if available < input.len() => {}
-            Status::Continue | Status::Close => break,
+            Status::Continue => break,
+            Status::Close { failed_authentication } => {
+                // H-4: a failure is reported exactly when a response was read.
+                assert_eq!(failed_authentication, consumed == 28 || consumed == 29);
+                break;
+            }
             Status::Success { auth, .. } => {
                 // Only now may the rest reach the parser.
                 let config = ParserConfig::new(&auth);

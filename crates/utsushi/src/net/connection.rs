@@ -14,18 +14,16 @@ use utsushi_rfb::messages::{
     ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
     ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
 };
-use utsushi_rfb::parse::{ParseResult, ParserConfig, parse_client_message};
+use utsushi_rfb::parse::ParserConfig;
 use utsushi_rfb::server::{
     Rectangle, SERVER_PIXEL_FORMAT, write_copy_rect, write_framebuffer_update,
     write_rectangle_header, write_server_init,
 };
+use utsushi_rfb::stream::{MAX_READ, receive};
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
 use super::server::Shared;
-
-/// Bytes read from the socket at a time.
-const READ_CHUNK: usize = 64 * 1024;
 
 /// The client's format as `utsushi-fb` checks it.
 fn validate(format: &PixelFormat) -> Option<ValidPixelFormat> {
@@ -110,14 +108,14 @@ impl Drop for Registration<'_> {
     }
 }
 
-/// Sends ServerInit and serves the connection until it closes. `input` holds
+/// Sends ServerInit and serves the connection until it closes. `leftover` holds
 /// client bytes that followed ClientInit.
 pub(crate) async fn run(
     shared: &Arc<Shared>,
     id: ConnectionId,
     stream: TcpStream,
     auth: Authenticated,
-    mut input: Vec<u8>,
+    leftover: Vec<u8>,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     let (size, notify) = shared.frames.register(id);
@@ -144,10 +142,14 @@ pub(crate) async fn run(
         ack_due: false,
         requested: false,
     };
-    let mut chunk = vec![0u8; READ_CHUNK];
+    // P-6: between reads the buffer holds fewer than `MAX_CLIENT_MESSAGE`
+    // bytes, so it never holds more than that plus one read (`MAX_READ`).
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; MAX_READ];
     let result: Result<(), Close> = async {
+        // At most 60 bytes (the handshake's read size), so within `MAX_READ`.
+        connection.handle_input(&mut buffer, &leftover)?;
         loop {
-            connection.handle_input(&mut input)?;
             if connection.requested
                 && let Some(update) = connection.update()?
             {
@@ -161,7 +163,7 @@ pub(crate) async fn run(
                     if n == 0 {
                         return Ok(());
                     }
-                    input.extend_from_slice(&chunk[..n]);
+                    connection.handle_input(&mut buffer, &chunk[..n])?;
                 }
                 () = notify.notified(), if connection.requested => {}
             }
@@ -179,29 +181,18 @@ pub(crate) async fn run(
 }
 
 impl Connection<'_> {
-    /// Handles every complete message at the start of `input` and removes it.
-    /// The parser never asks for more than `MAX_CLIENT_MESSAGE` bytes (P-3),
-    /// so `input` stays bounded.
-    fn handle_input(&mut self, input: &mut Vec<u8>) -> Result<(), Close> {
-        let mut at = 0;
-        let result = loop {
-            match parse_client_message(&input[at..], &self.parser) {
-                ParseResult::Message(message, n) => {
-                    at += n;
-                    if let Err(e) = self.handle_message(message) {
-                        break Err(e);
-                    }
-                }
-                ParseResult::NeedMore(_) => break Ok(()),
-                ParseResult::Invalid(reason) => {
-                    break Err(Close::Protocol(format!(
-                        "invalid client message: {reason:?}"
-                    )));
-                }
-            }
-        };
-        input.drain(..at);
-        result
+    /// Adds one read to the buffer and handles every complete message.
+    fn handle_input(&mut self, buffer: &mut Vec<u8>, data: &[u8]) -> Result<(), Close> {
+        let received = receive(buffer, data, &self.parser);
+        for message in received.messages {
+            self.handle_message(message)?;
+        }
+        match received.invalid {
+            None => Ok(()),
+            Some(reason) => Err(Close::Protocol(format!(
+                "invalid client message: {reason:?}"
+            ))),
+        }
     }
 
     fn handle_message(&mut self, message: ClientMessage) -> Result<(), Close> {

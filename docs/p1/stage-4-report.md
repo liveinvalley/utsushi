@@ -4,9 +4,12 @@ Date: 2026-12-10. Branch: `p1/stage-4-net`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. Both hold: in the container 18 integration tests pass (about 3 s, five runs in a row without a failure), and in CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request, so the tests also pass on Windows x64 and arm64.
+Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. In the container the 18 integration tests pass (about 3 s, five runs in a row without a failure), and `scripts/verify.sh` and the fuzz targets pass. CI result for the latest commit: see the pull request (earlier commits passed every job, `windows-x64` and `windows-arm64` included).
 
-Open question 1 of the first version of this report (parallel guessing) was answered by the Owner: fix it in P1. It is fixed (see "Handshake" below and choice 10).
+Decisions of the Owner during the stage:
+- Parallel guessing (open question 1 of the first version of this report): fix it in P1. Fixed (see "Handshake" below and choice 10).
+- Release input from a guard, so that a panicking connection task still releases its keys. Done (see "Releasing input").
+- The three verification proposals of the previous version of this report: carry them out. Done: H-4, P-6 and F-8, proved with Verus (see "Formal verification in this stage"; specifications version 1.4, instruction version 1.6).
 
 ## Done
 
@@ -23,10 +26,10 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 
 - **`FrameSource`**: `frame()` returns the current frame (`FrameRef`, BGRA32, so its size too) and `next_event()` blocks until the next event: frame (moves, dirty rectangles), size change, cursor shape, cursor position. A blocking call suits desktop duplication (`AcquireNextFrame` blocks), which stage 5 implements. `FrameHub::spawn` calls it from a thread of its own.
 - **`InputSink`**: key, extended key (keysym, scancode, down), pointer, connection closed. Every call carries the `ConnectionId`, so stage 5 can release what a closing connection held.
-- **`FrameHub`** keeps, under one lock, a copy-on-write copy of the frame (`Arc`) and, per connection, its `ConnectionDamage`, a size-changed flag and a cursor-changed flag. The thread applies each event to the copy (move destinations and dirty rectangles) and to every connection's damage in the same critical section; a connection takes its update and a reference to the frame in one critical section too. So the pixels a connection sends belong to exactly the frames its damage and moves describe. Without this, a connection could send damage from a newer frame than its queued moves refer to, and a later CopyRect would copy the wrong pixels (F-4 assumes the frame matches the events). A connection that is still converting an older frame keeps that copy alive; the thread then copies before it writes.
+- **`FrameHub`** keeps, under one lock, a copy-on-write copy of the frame (`Arc<FrameCopy>`, F-8) and, per connection, its `ConnectionDamage`, a size-changed flag and a cursor-changed flag. The thread applies each event to the copy (move destinations and dirty rectangles) and to every connection's damage in the same critical section; a connection takes its update and a reference to the frame in one critical section too. So the pixels a connection sends belong to exactly the frames its damage and moves describe. Without this, a connection could send damage from a newer frame than its queued moves refer to, and a later CopyRect would copy the wrong pixels (F-4 assumes the frame matches the events). A connection that is still converting an older frame keeps that copy alive; the thread then copies before it writes.
 - **Listener**: accepts up to `max_clients` connections (default 8) at once, counting those still in the handshake; one more is closed at once, before ProtocolVersion. Each connection is a tokio task.
-- **Handshake**: 16-byte challenge from `getrandom`; the `utsushi-rfb` state machine does the rest. `FailureTracker` is keyed by the source address (IPv4 mapped into IPv6), its clock is milliseconds since the server started, and `--trusted-source` addresses are passed to it as trusted. One connection at a time per untrusted source may be between the delay check and its result (a per-source gate, held from just before the delay until the handshake ends), so a source gets one guess per delay however many connections it opens at once.
-- **Connection loop** (pull model): a FramebufferUpdateRequest is answered as soon as there are moves, damage, a size change, a cursor change the client can receive, or the Extended Key Event acknowledgement; otherwise the task waits for the hub to wake it. Incremental = 0 calls `on_full`; so does SetPixelFormat. A size change sends DesktopSize if the client listed it, else closes the connection. A cursor change sends a Cursor rectangle if the client listed Cursor, else nothing. Order inside an update: acknowledgement, DesktopSize, Cursor, CopyRect, Raw.
+- **Handshake**: 16-byte challenge from `getrandom`; the `utsushi-rfb` state machine does the rest, and says when a close is a failed authentication (H-4). `FailureTracker` is keyed by the source address (IPv4 mapped into IPv6), its clock is milliseconds since the server started, and `--trusted-source` addresses are passed to it as trusted. One connection at a time per untrusted source may be between the delay check and its result (a per-source gate, held from just before the delay until the handshake ends), so a source gets one guess per delay however many connections it opens at once.
+- **Connection loop** (pull model): each read goes to `utsushi_rfb::stream::receive` (P-6), which keeps the bytes of an unfinished message and returns the complete ones. a FramebufferUpdateRequest is answered as soon as there are moves, damage, a size change, a cursor change the client can receive, or the Extended Key Event acknowledgement; otherwise the task waits for the hub to wake it. Incremental = 0 calls `on_full`; so does SetPixelFormat. A size change sends DesktopSize if the client listed it, else closes the connection. A cursor change sends a Cursor rectangle if the client listed Cursor, else nothing. Order inside an update: acknowledgement, DesktopSize, Cursor, CopyRect, Raw.
 - **Releasing input**: `connection_closed` is called from the `Drop` of a guard created after the handshake, so it runs however the connection loop ends, also when its task panics.
 - **Logging** (`tracing`): with `log_keys` every KeyEvent and Extended Key Event at info level (down, keysym in hex, scancode in hex), and a warning at start that the log contains typed text. Without it, keys are never logged. Every frame logs its move and dirty rectangle counts at debug level; a summary line every 10 s gives frames, dirty and move rectangles, and clients.
 
@@ -60,7 +63,7 @@ To check that the tests can fail, five deliberate errors were tried and then rem
 ## Choices the instruction left open
 
 1. **Where the delay goes.** ProtocolVersion is sent at once; the delay comes before the next server bytes (the security types in 3.7 and 3.8, the type and challenge in 3.3). That is "the server must not send a challenge before `not_before`" (3.4) while clients see the server answer at once and do not time out on the TCP connection. Stage 6 check 1 can see the wait.
-2. **What counts as a failed authentication.** `utsushi-rfb`'s `Status::Close` does not say why. A close after the client's bytes up to the response were read (at least 28 bytes: ProtocolVersion and response; 29 in 3.7 and 3.8) is a wrong response; a close before (unknown version, other security type) is not recorded. No change to `utsushi-rfb` was needed.
+2. **What counts as a failed authentication.** A wrong response; an unknown version or another security type is not recorded. The first version of this report inferred it from the number of bytes consumed, because `Status::Close` did not say why it closed. Now `Status::Close { failed_authentication }` says it, proved as H-4.
 3. **Handshake read timeout**, 30 s per read, not counting the delay. Not in the instruction; without it a client that connects and sends nothing would hold one of the `max_clients` places for ever.
 4. **The area of a FramebufferUpdateRequest is ignored**: the connection's damage covers the whole frame. This is right for clients that ask for the whole frame, as VNC viewers usually do; stage 6 will show whether Guacamole, noVNC and TigerVNC do.
 5. **Cursor position** is only used for visibility in P1: a hidden pointer is sent as a 0×0 Cursor rectangle, and shown again with the last shape. The position itself would need the pointer-position pseudo-encoding, which is not in P1.
@@ -72,45 +75,46 @@ To check that the tests can fail, five deliberate errors were tried and then rem
 
 ## Formal verification in this stage
 
-Stage 4 adds no proofs. P1 instruction §4 lists no property for it, and design §4.1 gives integration tests as the verification of the `utsushi` crate. `scripts/verify.sh` runs as before (Kani builds the new crate; it has no harness), and the crate is not marked for Verus.
+The `utsushi` crate is not verified: design §4.1 gives integration tests as its verification, and it is not marked for Verus. Instead, three facts that it relied on are now properties of the core crates, proved with Verus (the Owner approved the proposals of the previous version of this report under rule 5), and the networking code calls the proved functions.
+
+### Added: H-4, P-6, F-8
+
+| Id | Crate, file | What is proved | Replaces |
+|---|---|---|---|
+| H-4 | `utsushi-rfb`, `handshake/mod.rs` | `Status::Close { failed_authentication }` is true exactly when the client's response was read and is wrong, at most once per handshake | The 28-byte rule of the first version |
+| P-6 | `utsushi-rfb`, `stream.rs` | `receive` appends one read (at most `MAX_READ`, 64 KiB) and takes every complete message; afterwards the buffer holds fewer than `MAX_CLIENT_MESSAGE` bytes unless something was refused, and the bytes taken are exactly the encodings of the returned messages, in order | The connection's own parse loop and buffer |
+| F-8 | `utsushi-fb`, `copy.rs` | `FrameCopy`: after `apply`, every pixel under a move's destination or a dirty rectangle equals the source's, every other pixel is unchanged; `new`, `cropped` and `as_frame_ref` keep the bytes equal to the source's; `lemma_copy_follows_source` gives the premise of F-4 | The hub's own `Frame` and its copying |
+
+The formal text, the words and the reasoning are in [specifications](specifications.md) §3.3, version 1.4; the instruction's §4 has the three rows (version 1.6). Results: Verus proves `utsushi-rfb` (122 items) and `utsushi-fb` (131 items) with no errors, no raised `rlimit`, and no new proof escape. For each property a deliberate error was tried and refused by Verus, then removed: reporting a wrong response as not a failure (H-4), keeping one byte too many (P-6), leaving out the last column of each rectangle (F-8). The fuzz target `handshake` asserts H-4 at run time too; 3.4 million runs in 20 s found nothing.
+
+Other changes this brought: `Status::Close` has a field, so the unit tests and the fuzz target match on it; `Handshake::is_done` is a new `closed spec fn`; `step` also ensures that `Continue` is returned exactly when the handshake has not ended. The hub's `expect` when making a `FrameRef` from its copy is gone: `as_frame_ref` is proved not to fail.
 
 ### What stage 4 relies on
 
-The networking code mostly calls code that is proved in stages 2 and 3:
-
 | Called | Proved |
 |---|---|
-| Handshake | H-1, H-2 (success only for the correct response), H-3 |
-| Client-message parser | P-1 to P-5 (no panic, bounded buffering, and so on) |
-| `ConnectionDamage` | F-3, F-4 (damage and CopyRect reproduce the frame) |
+| Handshake | H-1, H-2 (success only for the correct response), H-3, H-4 |
+| Client-message parser and stream | P-1 to P-6 |
+| `ConnectionDamage`, `FrameCopy` | F-3, F-4 (damage and CopyRect reproduce the frame), F-8 (the copy follows the events) |
 | Pixel and cursor conversion | F-5, F-7 |
 | `FailureTracker` | D-1 to D-3 |
 
 The types still hold in stage 4: a `ParserConfig`, ServerInit and every framebuffer message need an `Authenticated` value, so the compiler guarantees that no client byte reaches the parser, and no screen data is sent, before authentication.
 
-### What is not proved (tested only)
+### What is still not proved (tested only)
 
-1. **The hub keeps pixels and damage consistent.** F-4 assumes that the server frame changes as the events say. That `FrameHub` keeps this true is not proved; the reconstruction tests in six formats and the deliberate errors above check it.
-2. **Failed authentications are recorded correctly**: the rule that a close after at least 28 consumed bytes is a failure, where the delay goes, and the per-source gate. D-1 to D-3 are properties of the tracker, not of how it is called. The 28-byte rule works around `Status::Close` not saying why it closes, so it is the part that most deserves more than tests.
-3. **Connection handling**: the number of clients, releasing input on close, a slow client not holding up the others, bounded memory. These span tokio tasks, which neither Verus nor Kani can model; progress ("a slow client does not stop the others") is a liveness property that would need a model checker such as TLA+ or loom. Memory bounds follow from proved properties (P-3: the parser never asks for more than `MAX_CLIENT_MESSAGE`; F-2: at most 64 damage rectangles; at most 16 queued moves) and from reading the code, not from a machine-checked argument about the whole.
+1. **How the hub uses the proved parts**: that it applies each frame event to its `FrameCopy` and to every connection's `ConnectionDamage` under the same lock, and that a connection takes its update and the copy in one critical section. The reconstruction tests in six formats and the deliberate errors above check it.
+2. **How failures are recorded**: that the connection records a failure exactly when H-4 reports one, where the delay goes, and the per-source gate. Tests: delay, trusted source, protocol errors, parallel connections.
+3. **Connection handling**: the number of clients, releasing input on close, a slow client not holding up the others, and that the connection meets the preconditions of `receive` (the buffer starts empty, each read is at most `MAX_READ`, and a refused message closes the connection). These span tokio tasks, which neither Verus nor Kani can model; progress ("a slow client does not stop the others") is a liveness property that would need a model checker such as TLA+ or loom, which is outside P1's tools.
 
-   While writing this, a gap was found: `connection_closed` was called after `connection::run` returned. A connection task that panics is ended by tokio on its own, so `connection_closed` was not called and keys could stay pressed. The workspace keeps the default panic strategy (unwind), so this path existed. The code can panic only at three `expect` calls: converting a rectangle to `u16`, making a `FrameRef` from the frame copy, and converting the rectangle count. None of them is expected to fire, but none is proved. Fixed in this pull request: `connection_closed` is now called from the `Drop` of a guard instead of after the return value, so input is released even after a panic (test `a_panicking_connection_still_releases_its_input_and_place`).
-
-### Proposals (rule 5: each needs the Owner's approval)
-
-Each would add formal text outside what P1 instruction §4 lists, so none is started:
-
-1. **Say why the handshake closes.** Add to `utsushi-rfb`'s `Status::Close` whether the response was wrong, with a Verus `ensures` saying so, and drop the 28-byte rule of stage 4.
-2. **Prove the hub's frame copy.** Move the application of one event to the frame copy into a pure function outside the lock, written in Verus, and prove that the copy after it is the frame the event describes: the premise of F-4.
-3. **Prove the input-buffer bound.** Move reading, parsing and discarding consumed bytes into a pure function, and prove with Verus that the buffer never holds more than `MAX_CLIENT_MESSAGE` plus one read (64 KiB).
-
-The number of clients and progress are left to the tests: a concurrency model checker is outside P1's tools, and the tests cover them.
+   While writing this, a gap was found: `connection_closed` was called after `connection::run` returned. A connection task that panics is ended by tokio on its own, so `connection_closed` was not called and keys could stay pressed. The workspace keeps the default panic strategy (unwind), so this path existed. At the time the code could panic only at three `expect` calls: converting a rectangle to `u16`, making a `FrameRef` from the frame copy, and converting the rectangle count. None of them is expected to fire, but none was proved; the second is gone since F-8. Fixed in this pull request: `connection_closed` is now called from the `Drop` of a guard instead of after the return value, so input is released even after a panic (test `a_panicking_connection_still_releases_its_input_and_place`).
 
 ## Notes
 
 - `getrandom` failing to deliver a challenge closes that connection; it is not retried.
 - A slow client delays only itself: its task blocks in `write_all`, while the hub keeps updating its damage, which is bounded (64 rectangles, 16 moves). Its memory is at most one update.
-- Input buffering after the handshake is bounded by `MAX_CLIENT_MESSAGE` plus one read (64 KiB), because the parser never asks for more (P-3). Before authentication, at most 60 bytes plus an unfinished phase.
+- Input buffering after the handshake is bounded by `MAX_CLIENT_MESSAGE - 1` plus one read (`MAX_READ`, 64 KiB), by P-6. Before authentication, at most 60 bytes plus an unfinished phase.
+- `FrameCopy` copies byte by byte, as the proof does. In the debug build of the tests a 1280×720 frame is copied without trouble; stage 5 will show whether the release build keeps up with desktop duplication. The pinned `vstd` specifies `copy_from_slice`, so a copy per row can replace it, under the same contract, if it is too slow.
 
 ## Dependencies
 
@@ -129,7 +133,10 @@ Arm64 devcontainer.
 | What | Time |
 |---|---|
 | `cargo test -p utsushi` (after build) | 3.0 s; the delay tests take most of it |
-| `scripts/verify.sh`, whole workspace | 70 s; nothing new to prove, Kani builds the new crate without harnesses |
+| `scripts/verify.sh`, whole workspace | 64 s, after adding H-4, P-6 and F-8 (70 s before; the runs vary by a few seconds) |
+| Verus, `utsushi-rfb` (122 items, H-4 and P-6 included) | about 52 s |
+| Verus, `utsushi-fb` (131 items, F-8 included) | about 55 s |
+| `scripts/fuzz.sh 20` | `parser` 0.7 million runs, `handshake` 3.4 million runs, no failure |
 
 ## Reproduce
 

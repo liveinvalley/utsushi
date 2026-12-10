@@ -4,6 +4,7 @@ Version 1.0 (2026-12-10), P1 stage 1. For approval by the Owner (design §14.1, 
 Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under ADR-015 (second amendment) and design §14.3.
 Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by the Owner's decision (§3.1).
 Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by the Owner under ADR-015 (second amendment); the Kani harness is removed.
+Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them.
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -34,11 +35,13 @@ Why the "not fixed" column cannot weaken a property:
 | `utsushi-fb` | `src/frame.rs`, `src/pixel.rs` | `FrameRef::new` and `PixelFormat::validate` with their acceptance rules, `convert` with F-5 |
 | `utsushi-fb` | `src/tile.rs` | `changed_tiles` with F-6 |
 | `utsushi-fb` | `src/cursor.rs` | `convert_cursor` with F-7 |
+| `utsushi-fb` | `src/copy.rs` | `FrameCopy` with F-8 (since version 1.4) |
 | `utsushi-fb` | `src/proofs.rs` | Kani harness for F-1, kept as a cross-check (§3.1) |
 | `utsushi-fb` | `src/properties.rs` | Property tests for F-2, F-5, F-6 |
 | `utsushi-rfb` | `src/messages.rs` | Message types, `spec fn encodes` (the encoding of each client message), limits |
 | `utsushi-rfb` | `src/parse.rs` | `ParserConfig`, `parse_client_message` with P-1 to P-4 |
-| `utsushi-rfb` | `src/handshake/mod.rs` | `Handshake` with H-1 and H-2, transcript and key `spec fn`s |
+| `utsushi-rfb` | `src/handshake/mod.rs` | `Handshake` with H-1, H-2 and H-4 (H-4 since version 1.4), transcript and key `spec fn`s |
+| `utsushi-rfb` | `src/stream.rs` | `receive` with P-6 (since version 1.4) |
 | `utsushi-rfb` | `src/handshake/authenticated.rs` | `Authenticated` (H-3) |
 | `utsushi-rfb` | `src/server.rs` | Server-message writers, each taking `&Authenticated` (H-3) |
 | `utsushi-rfb` | `src/failure.rs` | `FailureTracker` with D-1 to D-3 |
@@ -233,6 +236,26 @@ Version 1.0 had the Kani harness `p5_round_trip`. It does not fit the limits of 
 
 `within_limits` is a new `requires` of `serialize`. Every input of the version 1.0 harness satisfies it, and a message outside the limits has no round trip (reading 8).
 
+### 3.3 Added in stage 4 (version 1.4)
+
+Stage 4 connects the proved core crates to sockets and a frame source in `crates/utsushi`, which is not verified (design §4.1: integration tests). Three facts that the networking code relied on were only tested there. Each is now a property of a core crate, proved with Verus, and the networking code calls it instead of doing the work itself. They are new properties, not changes to approved ones, so nothing of versions 1.0 to 1.3 gets weaker.
+
+**H-4** (`Handshake::step`, `ensures` marked H-4; `client_transcript_failed`, `Handshake::is_done`). `Status::Close` now carries `failed_authentication`. Words: *the handshake reports a failed authentication exactly when the client's response was read and differs from the correct response.* Formal text: if the step closes and the handshake had not already ended, `failed_authentication == client_transcript_failed(received, password, challenge)`; `client_transcript_failed` is `client_transcript_authenticated` (H-2) with the response *not* equal to `expected_response` and without ClientInit: a ProtocolVersion that maps to 3.3 and 16 response bytes (28 bytes), or one that maps to 3.7 or 3.8, type 2 and 16 response bytes (29 bytes). If the handshake had already ended, `failed_authentication` is false, so one handshake reports at most one failure. In addition `step` ensures `(status is Continue) == !is_done()`. Why: the failure tracker (D-1 to D-3) must record exactly the wrong responses; in the first version of stage 4 the networking code guessed it from the number of bytes consumed. The fuzz target `handshake` also asserts H-4 at run time.
+
+**P-6** (`stream::receive`; `split_into`, `piece_ok`). Words: *after each read, a connection buffers fewer than `MAX_CLIENT_MESSAGE` client bytes, and the bytes it takes from the buffer are exactly the encodings of the messages it handles, in order.* Formal text: `receive(buffer, data, config)` requires `buffer.len() < MAX_CLIENT_MESSAGE` and `data.len() <= MAX_READ` (64 KiB), and ensures, for `all = old(buffer) + data`: `split_into(all, messages, ends, config)` (message `i` is `all[ends[i]..ends[i + 1]]`, non-empty, `encodes` it and is `message_allowed`, and `ends` starts at 0); the buffer afterwards is `all[ends.last()..]`; and if nothing was refused, the buffer holds fewer than `MAX_CLIENT_MESSAGE` bytes. So a connection never holds more than `MAX_CLIENT_MESSAGE - 1 + MAX_READ` bytes. It builds on P-2 and P-3 and is about the loop and the buffer around them, which P-3 alone does not cover. The preconditions are met by the caller: the buffer starts empty, each read is at most `MAX_READ` bytes, and the connection closes when something is refused. The caller is not verified.
+
+**F-8** (`FrameCopy::new`, `cropped`, `apply`, `as_frame_ref`; `lemma_copy_follows_source`; `copy_index`, `source_byte`, `event_covers`). The hub's copy of the source frame. Words: *after the hub takes a frame event, every pixel the event covers (a move's destination or a dirty rectangle) equals the source's pixel, and every other pixel is unchanged.* Formal text: `apply(source, moves, dirty)` returns whether the copy fits in the source, and ensures for every pixel `(x, y)` of the copy and every byte `c < 4`: `byte(x, y, c)` is `source_byte(source, x, y, c)` if it applied and `event_covers(moves, dirty, x, y)`, else the old byte. `new` and `cropped` ensure that every byte equals the source's; `as_frame_ref` that the frame it returns has exactly those bytes. `lemma_copy_follows_source` states the consequence: if the copy equalled the source before the event and the source changed only where the event covers, the copy equals the source after it. That is the premise of F-4 (the frame a connection sends from changes exactly as the events it was given describe). Whether a real source keeps to its events is the source's matter (stage 5); that the hub calls `apply` with each event, under the same lock in which it updates every connection's `ConnectionDamage`, is in unverified code and is covered by the stage 4 tests.
+
+#### Evidence (version 1.4)
+
+| Property | Result | Deliberate error tried, refused by Verus |
+|---|---|---|
+| H-4 | Proved; `utsushi-rfb` 122 items, about 52 s | Reporting a wrong response as not a failure |
+| P-6 | Proved, same run | Keeping one byte too many in the buffer |
+| F-8 | Proved; `utsushi-fb` 131 items, about 55 s | Leaving out the last column of each rectangle |
+
+No `rlimit` was raised, and no new proof escape: `verification-allowlist.txt` is unchanged.
+
 ## 4. Readings where the words left a choice
 
 1. **Rectangles beyond `u32`.** A `Rect` may have `x + w` above `u32::MAX`. All predicates compute edges in mathematical integers (version 1.0: `u64`). `bounding_box` saturates its width and height at `u32::MAX`; F-1 checks that it covers both operands only when the true box fits.
@@ -253,5 +276,6 @@ Version 1.0 had the Kani harness `p5_round_trip`. It does not fit the limits of 
 ## 5. Not stated formally
 
 - The version mapping and security-type handling of instruction 3.1 beyond what H-2 needs. They are covered by unit tests in stage 3 and by the client tests in stage 6.
-- That the connection code applies `not_before` before starting the handshake (stage 4 tests).
+- That the connection code applies `not_before` before the challenge, and lets one connection per untrusted source at a time between the delay check and its result (stage 4 tests).
+- How the networking code calls the proved functions (stage 4 tests): that the hub applies each frame event to its `FrameCopy` and to every `ConnectionDamage` under one lock, that a connection meets the preconditions of `receive`, and that it records a failure exactly when H-4 reports one.
 - The behaviour of cursor conversion (which colours and mask bits it produces): unit tests in stage 2, client tests in stage 6.

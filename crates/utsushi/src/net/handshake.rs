@@ -15,12 +15,6 @@ use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Stat
 
 use super::server::{HANDSHAKE_READ_TIMEOUT, Shared, source_of};
 
-/// The fewest client bytes a handshake has consumed once the response has been
-/// read: ProtocolVersion (12) and the response (16) in 3.3; in 3.7 and 3.8 one
-/// byte more for the security type. A close before that is a protocol error,
-/// not a failed authentication: the client never answered the challenge.
-const RESPONSE_READ: usize = 12 + 16;
-
 /// Runs the handshake. `Some` with the proof of authentication and the client
 /// bytes that followed ClientInit, or `None` if the connection is to be closed.
 pub(crate) async fn run(
@@ -38,7 +32,6 @@ pub(crate) async fn run(
     // authentication (design §11).
     let mut chunk = [0u8; 2 * MAX_HANDSHAKE_INPUT];
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_HANDSHAKE_INPUT);
-    let mut consumed = 0;
     // Held from the delay check until the handshake ends, so that the result
     // of one guess is recorded before the next connection of the same source
     // checks its delay.
@@ -58,7 +51,6 @@ pub(crate) async fn run(
         input.extend_from_slice(&chunk[..n]);
         let step = handshake.step(&input);
         input.drain(..step.consumed);
-        consumed += step.consumed;
         if !step.output.is_empty() {
             // Everything after ProtocolVersion leads to the challenge, so the
             // delay comes before the first of it.
@@ -71,8 +63,12 @@ pub(crate) async fn run(
         }
         match step.status {
             Status::Continue => {}
-            Status::Close => {
-                if consumed >= RESPONSE_READ {
+            Status::Close {
+                failed_authentication,
+            } => {
+                // H-4: true exactly when the client's response was read and
+                // was wrong.
+                if failed_authentication {
                     shared.tracker().record_failure(source, shared.now_ms());
                     warn!("authentication failed");
                 } else {

@@ -16,19 +16,18 @@ use std::thread;
 
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
+use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::damage::{ConnectionDamage, Update};
-use utsushi_fb::frame::{FRAME_BYTES_PER_PIXEL, FrameRef};
-use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_fb::frame::FrameRef;
+use utsushi_fb::rect::FrameSize;
 
 use super::input::ConnectionId;
 use super::source::{CursorShape, FrameSource, MAX_FRAME_DIMENSION, SourceEvent};
 
-/// A copy of a frame: BGRA32, rows `4 * width` bytes apart.
-#[derive(Clone, Debug)]
-pub(crate) struct Frame {
-    size: FrameSize,
-    pixels: Vec<u8>,
-}
+/// The hub's copy of the frame, cropped to what RFB can describe. F-8
+/// (`utsushi-fb`): after a frame event it equals the source wherever the event
+/// covers and is unchanged elsewhere.
+pub(crate) type Frame = FrameCopy;
 
 /// The source size cropped to what RFB can describe.
 fn cropped(size: FrameSize) -> FrameSize {
@@ -38,47 +37,8 @@ fn cropped(size: FrameSize) -> FrameSize {
     )
 }
 
-impl Frame {
-    fn copy_of(source: &FrameRef<'_>) -> Self {
-        let size = cropped(source.size());
-        let mut frame = Self {
-            size,
-            pixels: vec![0; size.width as usize * size.height as usize * FRAME_BYTES_PER_PIXEL],
-        };
-        frame.copy_rect(source, size.full());
-        frame
-    }
-
-    /// Copies the pixels of `rect`, clipped to the frame, from a source of the
-    /// same (cropped) size.
-    fn copy_rect(&mut self, source: &FrameRef<'_>, rect: Rect) {
-        let Some(r) = rect.clip(self.size) else {
-            return;
-        };
-        let (x, w) = (r.x as usize, r.w as usize);
-        let row = self.size.width as usize * FRAME_BYTES_PER_PIXEL;
-        let stride = source.stride();
-        let src = source.pixels();
-        for y in r.y as usize..r.y as usize + r.h as usize {
-            let from = y * stride + x * FRAME_BYTES_PER_PIXEL;
-            let to = y * row + x * FRAME_BYTES_PER_PIXEL;
-            let len = w * FRAME_BYTES_PER_PIXEL;
-            self.pixels[to..to + len].copy_from_slice(&src[from..from + len]);
-        }
-    }
-
-    pub(crate) fn size(&self) -> FrameSize {
-        self.size
-    }
-
-    pub(crate) fn as_frame_ref(&self) -> FrameRef<'_> {
-        FrameRef::new(
-            &self.pixels,
-            self.size,
-            self.size.width as usize * FRAME_BYTES_PER_PIXEL,
-        )
-        .expect("a frame copy holds every row")
-    }
+fn copy_of(source: &FrameRef<'_>) -> Frame {
+    FrameCopy::cropped(source, MAX_FRAME_DIMENSION)
 }
 
 /// The cursor change a connection sends.
@@ -139,7 +99,7 @@ impl FrameHub {
     fn new(frame: &FrameRef<'_>) -> Self {
         Self {
             state: Mutex::new(State {
-                frame: Arc::new(Frame::copy_of(frame)),
+                frame: Arc::new(copy_of(frame)),
                 cursor: None,
                 cursor_visible: true,
                 clients: HashMap::new(),
@@ -166,7 +126,11 @@ impl FrameHub {
         let mut state = self.lock();
         match event {
             SourceEvent::Frame { moves, dirty } => {
-                if cropped(frame.size()) != state.frame.size() {
+                // A copy of another size than the source's would mean that
+                // the source changed its size without saying so.
+                if cropped(frame.size()) != state.frame.size()
+                    || !Arc::make_mut(&mut state.frame).apply(frame, &moves, &dirty)
+                {
                     warn!(
                         width = frame.size().width,
                         height = frame.size().height,
@@ -183,13 +147,6 @@ impl FrameHub {
                 self.stats
                     .move_rects
                     .fetch_add(moves.len() as u64, Ordering::Relaxed);
-                let copy = Arc::make_mut(&mut state.frame);
-                for m in &moves {
-                    copy.copy_rect(frame, m.dst());
-                }
-                for r in &dirty {
-                    copy.copy_rect(frame, *r);
-                }
                 for client in state.clients.values_mut() {
                     client.damage.on_frame(&moves, &dirty);
                     client.notify.notify_one();
@@ -215,7 +172,7 @@ impl FrameHub {
     }
 
     fn resize(state: &mut State, frame: &FrameRef<'_>) {
-        let copy = Frame::copy_of(frame);
+        let copy = copy_of(frame);
         let size = copy.size();
         info!(
             width = size.width,
