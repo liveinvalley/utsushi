@@ -1,0 +1,31 @@
+# Guacamole for the P1 client tests (docs/p1/client-test-procedure.md, stage 6).
+# Runs on the client device, not on the tested machine. No database: one user
+# and one VNC connection from home/user-mapping.xml (copy it from
+# home/user-mapping.example.xml first). The web application listens on
+# loopback only, because that file holds passwords in plain text.
+#
+#   docker compose up -d       then open http://localhost:8080/guacamole/
+#   docker compose logs        if it does not start
+#   docker compose down        when done
+#
+# Images pinned by tag and digest (Docker Hub, 1.6.0, amd64 and arm64).
+name: utsushi-p1-guacamole
+
+services:
+  guacd:
+    image: guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+    restart: unless-stopped
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+    restart: unless-stopped
+    depends_on:
+      - guacd
+    environment:
+      GUACD_HOSTNAME: guacd
+      # Used as a template; the image does not write to it.
+      GUACAMOLE_HOME: /etc/guacamole-home
+    volumes:
+      - ./home:/etc/guacamole-home:ro
+    ports:
+      - "127.0.0.1:8080:8080"

@@ -15,6 +15,7 @@ Exit criterion met: the CI jobs `windows-x64` and `windows-arm64` are green on p
 | `tools/utsushi-solo/tests/loopback.rs` | The CI check of 5.5 |
 | `.github/workflows/ci.yml` | Both Windows jobs keep the `utsushi-solo` log and the release binary as artefacts |
 | `docs/p1/client-test-procedure.md` | Steps and result table for stage 6 |
+| `tools/guacamole/` | Docker Compose file for Guacamole 1.6.0 on the client device, for stage 6 (Owner's request, 2026-12-10): guacd and the web application pinned by tag and digest, no database, one user and one VNC connection from `user-mapping.xml`, which git ignores because it holds passwords; the web application listens on loopback only. Not run yet: the container has no Docker. The Guacamole manual says that the image needs an authentication mechanism and names only databases and LDAP, while file authentication is always on, so the procedure says what to do if it refuses to start |
 
 ### Capture (5.1)
 
@@ -110,5 +111,4 @@ The loopback test needs Windows with an interactive desktop: `cargo test -p utsu
 
 ## Open questions (Owner)
 
-1. Guacamole for stage 6: the procedure assumes an existing installation or one from the Guacamole manual; it gives only the connection parameters. Should the Implementer add a ready Docker Compose file for it?
-2. The commits of this branch are unsigned, because the container has no GPG secret key.
+1. The commits of this branch are unsigned, because the container has no GPG secret key.

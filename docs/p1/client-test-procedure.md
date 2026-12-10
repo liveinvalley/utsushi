@@ -72,7 +72,22 @@ Record each version in the results (section 9).
   ```
 
   The first start downloads websockify. Open `http://localhost:6080/vnc.html` in a browser on the same device, choose *Connect*, enter the password. Record the browser and its version too.
-- **Guacamole**: use your existing installation, or install one following the Guacamole manual (*Installing Guacamole with Docker*). Add a connection: protocol **VNC**, hostname `<ip>`, port `5900`, password the test password, everything else at the default. Record the version of `guacd` (the Docker image tag, or `guacd -v`) and of the web application (shown in its *Settings*), and the browser.
+- **Guacamole**: `tools/guacamole/` has a Docker Compose file for the client device: guacd and the web application 1.6.0, no database, one user and one connection. You need Docker (Docker Desktop on Windows or macOS, Docker Engine on Linux) and a copy of the repository (or just the folder `tools/guacamole`) on the client device.
+
+  ```
+  cd tools/guacamole
+  cp home/user-mapping.example.xml home/user-mapping.xml
+  ```
+
+  Edit `home/user-mapping.xml` and replace `GUAC_PASSWORD` (your choice, for logging in to Guacamole), `TESTED_IP` (`<ip>`) and `VNC_PASSWORD` (the test password). Then:
+
+  ```
+  docker compose up -d
+  ```
+
+  Open `http://localhost:8080/guacamole/` in a browser on the client device, log in as `owner`, and choose the connection `utsushi-solo`. The versions to record are guacd 1.6.0 and web application 1.6.0, and the browser with its version. If the page does not appear, `docker compose logs guacamole` shows why; note the last lines. The setup has not been tried yet: the Guacamole manual says that the image refuses to start without an authentication mechanism and names only databases and LDAP, while file authentication (`user-mapping.xml`) is always on. If it refuses, note the message and use another installation. Afterwards: `docker compose down`, and delete `home/user-mapping.xml`.
+
+  If you use an existing Guacamole instead, add a connection: protocol **VNC**, hostname `<ip>`, port `5900`, password the test password, everything else at the default. Record the versions of guacd and the web application (shown in its *Settings*).
 
 ## 4. Checks 1 to 5, one client at a time
 
