@@ -4,7 +4,7 @@ Date: 2026-12-10. Branch: `p1/stage-4-net`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. In the container the 18 integration tests pass (about 3 s, five runs in a row without a failure), and `scripts/verify.sh` and the fuzz targets pass. CI result for the latest commit: see the pull request (earlier commits passed every job, `windows-x64` and `windows-arm64` included).
+Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. In the container the 18 integration tests pass (about 3 s, five runs in a row without a failure), and `scripts/verify.sh` and the fuzz targets pass. In CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request for commit `35590c5`, which adds H-4, P-6 and F-8, so the proofs pass in CI and the tests pass on Windows x64 and arm64 too.
 
 Decisions of the Owner during the stage:
 - Parallel guessing (open question 1 of the first version of this report): fix it in P1. Fixed (see "Handshake" below and choice 10).
