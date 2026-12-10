@@ -41,8 +41,12 @@ usage: utsushi-probe <subcommand> [options]
   dup [--output <n>] [--duration <s>] [--snap <s>]
   gdi [--duration <s>] [--snap <s>]
   input-test
-  desktop-check [--escape]   exit code 10: input desktop Default, 11: Winlogon
-  launch --session <id|console|rdp> [--delay <s>] -- <subcommand...>   (LocalSystem only)
+  desktop-check [--escape] [--delay <s>]   exit code 10: input desktop Default, 11: Winlogon
+  lock [--delay <s>]         locks the session
+  uac-prompt [--delay <s>]   asks for elevation and waits for the answer; writes no log
+  launch --session <id|console|rdp> [--delay <s>] [--as-user] [--detach] -- <subcommand...>
+                             (LocalSystem only; --as-user: as the signed-in user;
+                             --detach: do not wait for the end)
   service-install | service-uninstall                                  (administrator)
 
 Start arguments of the service UtsushiProbe:
@@ -71,6 +75,8 @@ struct Options {
     exit_now: bool,
     escape: bool,
     pipe: Option<String>,
+    as_user: bool,
+    detach: bool,
     /// Everything after `--`.
     child: Vec<String>,
 }
@@ -83,9 +89,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "sessions" => &["--watch", "--duration"],
         "dup" => &["--output", "--duration", "--snap"],
         "gdi" => &["--duration", "--snap"],
-        "launch" => &["--session", "--delay", "--"],
+        "launch" => &["--session", "--delay", "--as-user", "--detach", "--"],
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
-        "desktop-check" => &["--escape"],
+        "desktop-check" => &["--escape", "--delay"],
+        "lock" | "uac-prompt" => &["--delay"],
         "pipe-client" => &["--pipe"],
         "send-sas" => &[],
         _ => return Err(format!("unknown subcommand: {command}")),
@@ -103,6 +110,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         exit_now: false,
         escape: false,
         pipe: None,
+        as_user: false,
+        detach: false,
         child: Vec::new(),
     };
     while let Some(option) = args.next() {
@@ -129,6 +138,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--exit-now" => options.exit_now = true,
             "--escape" => options.escape = true,
             "--pipe" => options.pipe = Some(value()?),
+            "--as-user" => options.as_user = true,
+            "--detach" => options.detach = true,
             _ => options.child = args.by_ref().collect(),
         }
     }
@@ -171,6 +182,10 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         // Before the log: a user without rights may not be able to create one.
+        Ok(options) if options.command == "uac-prompt" => {
+            std::thread::sleep(options.delay);
+            return ExitCode::from(launch::uac_prompt());
+        }
         Ok(options) if options.command == "send-sas" => {
             return ExitCode::from(launch::send_sas_as_user());
         }
@@ -207,7 +222,12 @@ pub fn main() -> ExitCode {
             Ok(())
         }
         "input-test" => input::run(&log),
+        "lock" => {
+            std::thread::sleep(options.delay);
+            launch::lock()
+        }
         "desktop-check" => {
+            std::thread::sleep(options.delay);
             let code = input::desktop_check(&log, options.escape);
             log.write("end", json!({ "ok": true }));
             return ExitCode::from(code);
@@ -288,7 +308,17 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
     let result = if options.command == "sas" {
         launch::sas(log, session, &options.token, options.exit_now)
     } else {
-        launch::launch(log, session, &options.child, stop, false, false).map(|_| ())
+        let user = options.as_user;
+        launch::launch(
+            log,
+            session,
+            &options.child,
+            stop,
+            user,
+            false,
+            options.detach,
+        )
+        .map(|_| ())
     };
     log.check(result).is_some()
 }
