@@ -1,0 +1,11 @@
+# Files of Verus-checked crates whose functions may be outside `verus!` without
+# #[verus_spec] or #[verus_verify] (scripts/check-verus-coverage.sh). Verus does
+# not verify them. One repository-relative path per line, each with a comment
+# giving the reason.
+
+# Server-to-client messages: only append bytes; outside `verus!` as approved in
+# P1 stage 1 (P1 stage 3 report).
+crates/utsushi-rfb/src/server.rs
+
+# P0 probe: the plain-Rust copy that the Kani harness compares with.
+tools/verif-probe/src/plain.rs

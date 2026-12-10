@@ -546,6 +546,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "verus-coverage"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "verus_builtin"
 version = "0.0.0-2026-11-22-0344"
 source = "registry+https://github.com/rust-lang/crates.io-index"
