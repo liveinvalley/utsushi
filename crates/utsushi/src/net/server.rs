@@ -145,6 +145,17 @@ impl Drop for Slot {
     }
 }
 
+/// Calls `InputSink::connection_closed` when dropped, so the keys and buttons
+/// of a connection are released however it ends, also when its task panics
+/// and unwinds.
+struct Release<'a>(&'a Shared, ConnectionId);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.input.connection_closed(self.1);
+    }
+}
+
 /// Stops the summary task when `serve` returns or is dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -245,8 +256,10 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
             return;
         }
     };
+    // Created before the loop runs, so that its `Drop` tells the input sink
+    // however the loop ends, also by a panic in the connection task.
+    let _release = Release(shared, id);
     let result = connection::run(shared, id, stream, auth, leftover).await;
-    shared.input.connection_closed(id);
     match result {
         Ok(()) => info!("closed"),
         Err(e) => info!(error = %e, "closed"),

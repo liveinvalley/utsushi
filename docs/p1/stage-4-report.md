@@ -4,7 +4,7 @@ Date: 2026-12-10. Branch: `p1/stage-4-net`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. Both hold: in the container 17 integration tests pass (about 3 s, five runs in a row without a failure), and in CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request, so the tests also pass on Windows x64 and arm64.
+Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. Both hold: in the container 18 integration tests pass (about 3 s, five runs in a row without a failure), and in CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request, so the tests also pass on Windows x64 and arm64.
 
 Open question 1 of the first version of this report (parallel guessing) was answered by the Owner: fix it in P1. It is fixed (see "Handshake" below and choice 10).
 
@@ -27,6 +27,7 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 - **Listener**: accepts up to `max_clients` connections (default 8) at once, counting those still in the handshake; one more is closed at once, before ProtocolVersion. Each connection is a tokio task.
 - **Handshake**: 16-byte challenge from `getrandom`; the `utsushi-rfb` state machine does the rest. `FailureTracker` is keyed by the source address (IPv4 mapped into IPv6), its clock is milliseconds since the server started, and `--trusted-source` addresses are passed to it as trusted. One connection at a time per untrusted source may be between the delay check and its result (a per-source gate, held from just before the delay until the handshake ends), so a source gets one guess per delay however many connections it opens at once.
 - **Connection loop** (pull model): a FramebufferUpdateRequest is answered as soon as there are moves, damage, a size change, a cursor change the client can receive, or the Extended Key Event acknowledgement; otherwise the task waits for the hub to wake it. Incremental = 0 calls `on_full`; so does SetPixelFormat. A size change sends DesktopSize if the client listed it, else closes the connection. A cursor change sends a Cursor rectangle if the client listed Cursor, else nothing. Order inside an update: acknowledgement, DesktopSize, Cursor, CopyRect, Raw.
+- **Releasing input**: `connection_closed` is called from the `Drop` of a guard created after the handshake, so it runs however the connection loop ends, also when its task panics.
 - **Logging** (`tracing`): with `log_keys` every KeyEvent and Extended Key Event at info level (down, keysym in hex, scancode in hex), and a warning at start that the log contains typed text. Without it, keys are never logged. Every frame logs its move and dirty rectangle counts at debug level; a summary line every 10 s gives frames, dirty and move rectangles, and clients.
 
 ### Tests (`crates/utsushi/tests/`)
@@ -46,6 +47,7 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 | `one_failure_delays_about_one_second` | 0.9 to 1.9 s |
 | `parallel_connections_of_one_source_get_one_guess_per_delay` | Two connections from one address at once: only one gets a challenge; the other gets its challenge 0.9 to 1.9 s after the first one's failure |
 | `parallel_connections_of_a_trusted_source_are_not_serialised` | Two connections from a trusted address both get their challenges at once |
+| `a_panicking_connection_still_releases_its_input_and_place` | A sink that panics on a key: the connection closes, `connection_closed` is still called once, and the only place of `max_clients = 1` is free again |
 | `trusted_source_is_not_delayed` | Three failures from a trusted address, then no delay |
 | `protocol_errors_in_the_handshake_are_not_failures` | Unknown version, other security type: closed, no delay afterwards |
 | `early_disconnects_free_their_places` | Disconnect before reading, inside ProtocolVersion, inside a message after the handshake; both places of `max_clients = 2` usable again |
@@ -53,7 +55,7 @@ New crate `crates/utsushi` (library only for now; `#![forbid(unsafe_code)]`), mo
 | `invalid_messages_close_the_connection` | Colour-map pixel format, EnableContinuousUpdates, SetEncodings over the limit, extended-form cut text |
 | `a_client_that_never_reads_does_not_hold_up_the_others` | 1280×720; one client asks 50 times for the whole frame and reads nothing; another, in RGB565, still gets every frame right, and the source is never held up |
 
-To check that the tests can fail, four deliberate errors were tried and then removed: not copying move destinations into the hub's frame (2 tests fail), no delay (2 fail), moves not passed to the connections' damage (4 fail), no per-source gate (1 fails).
+To check that the tests can fail, five deliberate errors were tried and then removed: not copying move destinations into the hub's frame (2 tests fail), no delay (2 fail), moves not passed to the connections' damage (4 fail), no per-source gate (1 fails), `connection_closed` called after the loop returns instead of from a guard (1 fails).
 
 ## Choices the instruction left open
 
@@ -67,6 +69,42 @@ To check that the tests can fail, four deliberate errors were tried and then rem
 8. **Refused pixel format** (anything `PixelFormat::validate` refuses, including colour maps): the connection is closed (design §11: colour-map formats are refused).
 9. **Extended Key Event** is accepted from the update after the one that carried the acknowledgement; a type 255 message that arrives before is invalid and closes, as 3.2 says.
 10. **Parallel connections of one source** (Owner's decision: fix in P1). A connection takes its source's gate just before the delay check and keeps it until its handshake ends, so the failure of one guess is recorded before the next connection checks its delay. Trusted sources take no gate: they are never recorded, so there is no delay to enforce, and a gateway such as guacd may log several users in at once. The gate is held while the client answers, so a client of the same address that is slow to answer (up to the 30 s read timeout) holds up the others of that address; that is the price of one guess at a time. Gates are forgotten when nobody holds or waits for them, so their number is bounded by the open connections.
+
+## Formal verification in this stage
+
+Stage 4 adds no proofs. P1 instruction §4 lists no property for it, and design §4.1 gives integration tests as the verification of the `utsushi` crate. `scripts/verify.sh` runs as before (Kani builds the new crate; it has no harness), and the crate is not marked for Verus.
+
+### What stage 4 relies on
+
+The networking code mostly calls code that is proved in stages 2 and 3:
+
+| Called | Proved |
+|---|---|
+| Handshake | H-1, H-2 (success only for the correct response), H-3 |
+| Client-message parser | P-1 to P-5 (no panic, bounded buffering, and so on) |
+| `ConnectionDamage` | F-3, F-4 (damage and CopyRect reproduce the frame) |
+| Pixel and cursor conversion | F-5, F-7 |
+| `FailureTracker` | D-1 to D-3 |
+
+The types still hold in stage 4: a `ParserConfig`, ServerInit and every framebuffer message need an `Authenticated` value, so the compiler guarantees that no client byte reaches the parser, and no screen data is sent, before authentication.
+
+### What is not proved (tested only)
+
+1. **The hub keeps pixels and damage consistent.** F-4 assumes that the server frame changes as the events say. That `FrameHub` keeps this true is not proved; the reconstruction tests in six formats and the deliberate errors above check it.
+2. **Failed authentications are recorded correctly**: the rule that a close after at least 28 consumed bytes is a failure, where the delay goes, and the per-source gate. D-1 to D-3 are properties of the tracker, not of how it is called. The 28-byte rule works around `Status::Close` not saying why it closes, so it is the part that most deserves more than tests.
+3. **Connection handling**: the number of clients, releasing input on close, a slow client not holding up the others, bounded memory. These span tokio tasks, which neither Verus nor Kani can model; progress ("a slow client does not stop the others") is a liveness property that would need a model checker such as TLA+ or loom. Memory bounds follow from proved properties (P-3: the parser never asks for more than `MAX_CLIENT_MESSAGE`; F-2: at most 64 damage rectangles; at most 16 queued moves) and from reading the code, not from a machine-checked argument about the whole.
+
+   While writing this, a gap was found: `connection_closed` was called after `connection::run` returned. A connection task that panics is ended by tokio on its own, so `connection_closed` was not called and keys could stay pressed. The workspace keeps the default panic strategy (unwind), so this path existed. The code can panic only at three `expect` calls: converting a rectangle to `u16`, making a `FrameRef` from the frame copy, and converting the rectangle count. None of them is expected to fire, but none is proved. Fixed in this pull request: `connection_closed` is now called from the `Drop` of a guard instead of after the return value, so input is released even after a panic (test `a_panicking_connection_still_releases_its_input_and_place`).
+
+### Proposals (rule 5: each needs the Owner's approval)
+
+Each would add formal text outside what P1 instruction §4 lists, so none is started:
+
+1. **Say why the handshake closes.** Add to `utsushi-rfb`'s `Status::Close` whether the response was wrong, with a Verus `ensures` saying so, and drop the 28-byte rule of stage 4.
+2. **Prove the hub's frame copy.** Move the application of one event to the frame copy into a pure function outside the lock, written in Verus, and prove that the copy after it is the frame the event describes: the premise of F-4.
+3. **Prove the input-buffer bound.** Move reading, parsing and discarding consumed bytes into a pure function, and prove with Verus that the buffer never holds more than `MAX_CLIENT_MESSAGE` plus one read (64 KiB).
+
+The number of clients and progress are left to the tests: a concurrency model checker is outside P1's tools, and the tests cover them.
 
 ## Notes
 

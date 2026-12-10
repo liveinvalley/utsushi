@@ -525,3 +525,58 @@ async fn parallel_connections_of_a_trusted_source_are_not_serialised() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(has_data(&a).await && has_data(&b).await);
 }
+
+/// Panics on every key, as a stand-in for any panic in a connection task.
+#[derive(Default)]
+struct PanickingSink(std::sync::Mutex<Vec<ConnectionId>>);
+
+impl utsushi::net::InputSink for PanickingSink {
+    fn key(&self, _: ConnectionId, _: u32, _: bool) {
+        panic!("deliberate panic in a connection task");
+    }
+    fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
+    fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
+    fn connection_closed(&self, conn: ConnectionId) {
+        self.0.lock().unwrap().push(conn);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panicking_connection_still_releases_its_input_and_place() {
+    let (ctl, source) = Controller::new(8, 8, 19);
+    let mut cfg = config();
+    cfg.max_clients = 1;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let sink = std::sync::Arc::new(PanickingSink::default());
+    let input: std::sync::Arc<dyn utsushi::net::InputSink> = sink.clone();
+    let frames = FrameHub::spawn(source).unwrap();
+    tokio::spawn(async move { utsushi::net::serve(listener, cfg, frames, input).await });
+
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &[RAW]).await;
+    c.key(0x61, true).await;
+    assert!(c.closed().await, "the panicking task closed the socket");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while sink.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        sink.0.lock().unwrap().len(),
+        1,
+        "connection_closed called once"
+    );
+
+    // The only place is free again, and the server still serves.
+    let mut again = None;
+    for _ in 0..50 {
+        if let Ok(c) = Client::connect(addr, PASSWORD).await {
+            again = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut again = again.expect("place freed");
+    again.request(false).await;
+    again.read_update().await.unwrap();
+    again.check(&ctl.model);
+}
