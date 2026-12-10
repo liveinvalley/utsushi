@@ -332,7 +332,7 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 ### 14.1 Rules for implementers (human or AI)
 
 - Specifications (`requires`, `ensures`, `spec fn`, Kani harness bounds) are fixed by the implementation instruction. The instruction states each property in words; the first stage of the phase writes them as formal text, and the Owner approves that text before any proof work starts (ADR-015). After approval, changing one requires approval; proofs and lemmas are free.
-- What a property claims is fixed; the tool and the formal text may change, never to a weaker claim, through a pull request with evidence and a strength comparison that the Owner approves before the implementation is rewritten (ADR-015, second amendment). The tools in the table above are recommendations (ADR-011).
+- What a property claims is fixed; the tool and the formal text may change, never to a weaker claim, through a pull request with evidence and a strength comparison that the Owner approves before the implementation is rewritten (ADR-015, second amendment). The tools in the table above are starting points; §14.3 decides (ADR-011).
 - `assume`, `admit`, `#[verifier::external_body]`, `#[verifier::external]` and similar escapes are allowed only in listed modules; CI fails otherwise.
 - Verified crates follow a restricted style that Verus supports (documented per phase).
 
@@ -341,7 +341,33 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 - Product build: stable Rust.
 - Verus and Kani: versions pinned in the devcontainer definition and in CI.
 - Verification runs in the arm64 Linux devcontainer and on x86_64 Linux in CI.
-- Limits: `scripts/verify.sh` caps each process at 8 GB of virtual memory (`VERIFY_MEMORY_LIMIT_GB`), because an unbounded CBMC run can take down the whole devcontainer VM. A harness that needs more, or more than 30 minutes, does not fit its tool (ADR-015, second amendment).
+- Limits: `scripts/verify.sh` caps each process at 8 GB of virtual memory (`VERIFY_MEMORY_LIMIT_GB`), because an unbounded CBMC run can take down the whole devcontainer VM. A Kani harness, or the Verus run of one crate, that needs more, or more than 30 minutes, does not fit its tool (ADR-015, second amendment).
+
+### 14.3 Choosing the tool for a property
+
+The tool is chosen per property, not per area (ADR-011, second amendment). The table at the top of §14 is a starting point; the criteria below decide.
+
+**Gates.** A tool and its formal text may be the evidence for a claim only if all three hold:
+
+| Gate | Condition | How it is shown |
+|---|---|---|
+| G1 Claim | The formal text is at least as strong as the claim (the words and the coverage they name), assertion by assertion. | The approved formal text, or a strength comparison table (ADR-015, second amendment). |
+| G2 Limits | It runs within the limits of §14.2 in the devcontainer and in CI. | Measured peak memory and time, recorded in the stage report. |
+| G3 Trust | Nothing is assumed beyond the claim's premises. | `scripts/check-proof-escapes.sh` passes (escapes only in listed files, each with a reason). In review: every `kani::assume` and every `requires` of a top-level Verus function restates a premise in the words; every `closed` or `uninterp spec fn` in an `ensures` gets its meaning from other `ensures`. |
+
+**Which tool first.** For a new property the instruction recommends:
+
+- **Kani** when the property is mainly bit-level or non-linear arithmetic (overflow, shifts, `u32`/`u64` boundaries, `(v * max + 127) / 255`) with few loops; when its inputs are small enough that the bound covers them all; or when the code relies on standard-library functions that `vstd` does not specify (iterator chains, slice methods).
+- **Verus** when the property is about loops or sequences of operations on state (regions, queues, frames updated over time), and in general whenever an unbounded proof is in reach. An unbounded proof covers every bound and so keeps any bounded claim.
+- **Both**, when a property has parts of both kinds. Each part is proved with its tool; the strength comparison shows that the parts together give the claim.
+
+When Verus proves a property, a Kani harness for it may stay as a smaller cross-check, marked as not being the evidence.
+
+**Not criteria.** The effort of writing proofs (invariants, lemmas, `decreases`): the tools check them, so a wrong proof fails instead of passing, and an AI implementer writes them. What remains for a human to read is the specification and the escapes (G1, G3).
+
+**Stability.** SMT proofs can stop passing after unrelated changes or a Verus update. A raised `rlimit` is listed in the stage report with the reason.
+
+**Early estimate.** The stage that writes formal text runs each Kani harness at a reduced size (for example one operation, small loop bounds) and records memory and time. If growth to the stated bound would leave the limits of §14.2, it writes that property for Verus instead.
 
 ## 15. Build, CI, distribution
 

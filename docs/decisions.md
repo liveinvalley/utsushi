@@ -129,6 +129,8 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Amended (2026-12-10, P1 stage 2).** The tool named for each area is the recommended one. A property may be proved with another tool, or with both, under the rule of ADR-015 (second amendment). Typical case: a Kani harness whose loops or state space make it too large, proved instead in Verus for all inputs.
 
+**Amended again (2026-12-10, P1 stage 2).** The tool is chosen per property by the gates and criteria of design §14.3: Kani for arithmetic-heavy properties with few loops or small inputs, Verus for loops and sequences of operations on state, both when a property has parts of both kinds. The areas listed in the decision are starting points, not assignments. Reason: in P1 stage 2, Kani proved the rectangle operations in seconds but did not fit in 8 GB for the damage tracker, whose properties are about sequences of operations; Verus proves those for all lengths. With proofs written by an AI implementer and checked by the tool, proof effort no longer outweighs a stronger claim.
+
 ---
 
 ## ADR-012: VNC authentication only
@@ -176,6 +178,7 @@ Each record can be split into its own file under `docs/adr/` later.
   The implementation is rewritten only after the Owner approves that pull request. Other properties continue meanwhile.
 - **Weakening is not covered.** Narrowing a bound, dropping an assertion, moving from an unbounded proof to a bounded one, or changing the words needs a new instruction from the Architect and the Owner's approval.
 - **The replaced text** is removed, or kept as a smaller cross-check that is marked as not being the evidence for the claim. The approval decides which.
+- **Fitting better** (ADR-011, second amendment): a property that falls under a design §14.3 criterion for another tool may move to it on that ground, without first measuring the approved text to failure, if the new text passes the gates G1 to G3. The pull request names the criterion; G2 is shown by measuring the new text.
 
 Reason: in P1 stage 2 the approved Kani harness for F-3 did not fit in 10 GB of memory, although the property itself is simple. Which tool fits a property is often known only once the code exists.
 
