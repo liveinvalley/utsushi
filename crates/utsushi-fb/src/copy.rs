@@ -72,6 +72,7 @@ proof fn lemma_copy_index(size: FrameSize, x: int, y: int, c: int, row: int, j: 
         0 <= copy_index(size, x, y, c) < copy_len(size),
         y * row_bytes(size) <= copy_index(size, x, y, c) < y * row_bytes(size) + row_bytes(size),
         y < row ==> copy_index(size, x, y, c) < row * row_bytes(size),
+        row < y ==> row * row_bytes(size) + row_bytes(size) <= copy_index(size, x, y, c),
         row * row_bytes(size) + row_bytes(size) <= copy_len(size),
         (copy_index(size, x, y, c) == row * row_bytes(size) + j) <==> (y == row && 4 * x + c == j),
 {
@@ -172,30 +173,24 @@ impl FrameCopy {
             proof {
                 vstd::arithmetic::mul::lemma_mul_nonnegative(y as int, stride as int);
             }
-            let mut j: usize = 0;
-            while j < row
-                invariant
-                    fits(size, source.size_spec()),
-                    crate::frame::frame_is_valid(src@.len() as int, source.size_spec(), stride as int),
-                    src@.len() <= usize::MAX,
-                    src@ == source.pixels_spec(),
-                    stride == source.stride_spec(),
-                    row == row_bytes(size),
-                    y < size.height,
-                    j <= row,
-                    pixels@.len() == y * row_bytes(size) + j,
-                    pixels@.subrange(0, y * row_bytes(size)) == before,
-                    forall|k: int| 0 <= k < j ==> #[trigger] pixels@[y * row_bytes(size) + k]
-                        == src@[y * stride + k],
-                decreases row - j,
-            {
+            // One row at a time: the bytes of row `y` of the source are
+            // contiguous.
+            if row > 0 {
                 proof {
-                    lemma_source_index(*source, size, y as int, j as int);
+                    lemma_source_index(*source, size, y as int, row - 1);
                 }
-                let i = y * stride + j;
-                pixels.push(src[i]);
-                assert(pixels@.subrange(0, y * row_bytes(size)) =~= before);
-                j += 1;
+                let start = y * stride;
+                pixels.extend_from_slice(&src[start..start + row]);
+                proof {
+                    assert(pixels@.subrange(0, y * row_bytes(size)) =~= before);
+                    assert forall|k: int| 0 <= k < row implies #[trigger] pixels@[y * row_bytes(size) + k]
+                        == src@[y * stride + k] by {
+                        assert(pixels@[before.len() + k] == src@.subrange(
+                            start as int,
+                            start + row,
+                        )[k]);
+                    }
+                }
             }
             proof {
                 vstd::arithmetic::mul::lemma_mul_is_distributive_add_other_way(
@@ -363,81 +358,45 @@ impl FrameCopy {
             let base = y * row;
             let src_base = y * stride;
 
-            let mut j = FRAME_BYTES_PER_PIXEL * x0 as usize;
+            // One row at a time: the covered bytes of row `y` are contiguous
+            // in both the copy and the source.
+            let start = FRAME_BYTES_PER_PIXEL * x0 as usize;
             let end = FRAME_BYTES_PER_PIXEL * x1 as usize;
-            while j < end
-                invariant
-                    self.wf(),
-                    self.size == size,
-                        fits(size, source.size_spec()),
-                    crate::frame::frame_is_valid(src@.len() as int, source.size_spec(), stride as int),
-                    src@ == source.pixels_spec(),
-                    stride == source.stride_spec(),
-                    row == row_bytes(size),
-                    base == y * row_bytes(size),
-                    src_base == y * stride,
-                    end == 4 * x1,
-                    4 * x0 <= j <= end,
-                    src@.len() <= usize::MAX,
-                    self.pixels@.len() <= usize::MAX,
-                    x0 == rect.x,
-                    y0 == rect.y,
-                    x0 < x1 <= size.width,
-                    x1 <= right(rect),
-                    x1 == right(rect) || x1 == size.width,
-                    y0 <= y < y1,
-                    y1 <= size.height,
-                    y1 <= bottom(rect),
-                    forall|x: int, yy: int, c: int|
-                        in_frame(size, x, yy) && 0 <= c < 4 ==> #[trigger] self.byte(x, yy, c) == if covers(
-                            rect,
-                            x,
-                            yy,
-                        ) && (yy < y || (yy == y && 4 * x + c < j)) {
-                            source_byte(*source, x, yy, c)
-                        } else {
-                            old(self).byte(x, yy, c)
-                        },
-                decreases end - j,
-            {
-                proof {
-                    lemma_copy_index(size, 0, y as int, 0, y as int, j as int);
-                    lemma_source_index(*source, size, y as int, j as int);
-                }
-                let ghost head = *self;
-                let ghost before = self.pixels@;
-                let v = src[src_base + j];
-                self.pixels.set(base + j, v);
-                proof {
-                    assert forall|x: int, yy: int, c: int|
-                        in_frame(size, x, yy) && 0 <= c < 4 implies #[trigger] self.byte(x, yy, c)
-                        == if covers(rect, x, yy) && (yy < y || (yy == y && 4 * x + c < j + 1)) {
+            proof {
+                lemma_copy_index(size, 0, y as int, 0, y as int, end - 1);
+                lemma_source_index(*source, size, y as int, end - 1);
+            }
+            let ghost head = *self;
+            let ghost before = self.pixels@;
+            self.pixels.as_mut_slice()[base + start..base + end].copy_from_slice(
+                &src[src_base + start..src_base + end],
+            );
+            proof {
+                assert(self.pixels@.len() == before.len());
+                assert forall|x: int, yy: int, c: int|
+                    in_frame(size, x, yy) && 0 <= c < 4 implies #[trigger] self.byte(x, yy, c)
+                    == if covers(rect, x, yy) && yy <= y {
+                    source_byte(*source, x, yy, c)
+                } else {
+                    old(self).byte(x, yy, c)
+                } by {
+                    lemma_copy_index(size, x, yy, c, y as int, 4 * x + c);
+                    let i = copy_index(size, x, yy, c);
+                    assert(head.byte(x, yy, c) == if covers(rect, x, yy) && yy < y {
                         source_byte(*source, x, yy, c)
                     } else {
                         old(self).byte(x, yy, c)
-                    } by {
-                        lemma_copy_index(size, x, yy, c, y as int, j as int);
-                        let i = copy_index(size, x, yy, c);
-                        assert(head.byte(x, yy, c) == if covers(rect, x, yy) && (yy < y || (yy == y && 4
-                            * x + c < j)) {
-                            source_byte(*source, x, yy, c)
-                        } else {
-                            old(self).byte(x, yy, c)
-                        });
-                        assert(head.byte(x, yy, c) == before[i]);
-                        assert(self.byte(x, yy, c) == self.pixels@[i]);
-                        if yy == y && 4 * x + c == j {
-                            assert(covers(rect, x, yy));
-                            assert(self.pixels@[i] == v);
-                            assert(source_byte(*source, x, yy, c) == src@[src_base + j]);
-                        } else {
-                            assert(self.pixels@[i] == before[i]);
-                        }
+                    });
+                    assert(head.byte(x, yy, c) == before[i]);
+                    assert(self.byte(x, yy, c) == self.pixels@[i]);
+                    if yy == y && start <= 4 * x + c < end {
+                        assert(covers(rect, x, yy));
+                        assert(self.pixels@[i] == src@[src_base + 4 * x + c]);
+                    } else {
+                        assert(self.pixels@[i] == before[i]);
                     }
                 }
-                j += 1;
             }
-
             y += 1;
         }
     }

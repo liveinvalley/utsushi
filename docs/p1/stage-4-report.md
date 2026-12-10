@@ -85,7 +85,7 @@ The `utsushi` crate is not verified: design §4.1 gives integration tests as its
 | P-6 | `utsushi-rfb`, `stream.rs` | `receive` appends one read (at most `MAX_READ`, 64 KiB) and takes every complete message; afterwards the buffer holds fewer than `MAX_CLIENT_MESSAGE` bytes unless something was refused, and the bytes taken are exactly the encodings of the returned messages, in order | The connection's own parse loop and buffer |
 | F-8 | `utsushi-fb`, `copy.rs` | `FrameCopy`: after `apply`, every pixel under a move's destination or a dirty rectangle equals the source's, every other pixel is unchanged; `new`, `cropped` and `as_frame_ref` keep the bytes equal to the source's; `lemma_copy_follows_source` gives the premise of F-4 | The hub's own `Frame` and its copying |
 
-The formal text, the words and the reasoning are in [specifications](specifications.md) §3.3, version 1.4; the instruction's §4 has the three rows (version 1.6). Results: Verus proves `utsushi-rfb` (122 items) and `utsushi-fb` (131 items) with no errors, no raised `rlimit`, and no new proof escape. For each property a deliberate error was tried and refused by Verus, then removed: reporting a wrong response as not a failure (H-4), keeping one byte too many (P-6), leaving out the last column of each rectangle (F-8). The fuzz target `handshake` asserts H-4 at run time too; 3.4 million runs in 20 s found nothing.
+The formal text, the words and the reasoning are in [specifications](specifications.md) §3.3, version 1.4; the instruction's §4 has the three rows (version 1.6). Results: Verus proves `utsushi-rfb` (122 items) and `utsushi-fb` (129 items) with no errors, no raised `rlimit`, and no new proof escape. For each property a deliberate error was tried and refused by Verus, then removed: reporting a wrong response as not a failure (H-4), keeping one byte too many (P-6), leaving out the last column of each rectangle (F-8), and, after the copy became one per row, leaving out the first pixel of each row. The fuzz target `handshake` asserts H-4 at run time too; 3.4 million runs in 20 s found nothing.
 
 Other changes this brought: `Status::Close` has a field, so the unit tests and the fuzz target match on it; `Handshake::is_done` is a new `closed spec fn`; `step` also ensures that `Continue` is returned exactly when the handshake has not ended. The hub's `expect` when making a `FrameRef` from its copy is gone: `as_frame_ref` is proved not to fail.
 
@@ -114,7 +114,7 @@ The types still hold in stage 4: a `ParserConfig`, ServerInit and every framebuf
 - `getrandom` failing to deliver a challenge closes that connection; it is not retried.
 - A slow client delays only itself: its task blocks in `write_all`, while the hub keeps updating its damage, which is bounded (64 rectangles, 16 moves). Its memory is at most one update.
 - Input buffering after the handshake is bounded by `MAX_CLIENT_MESSAGE - 1` plus one read (`MAX_READ`, 64 KiB), by P-6. Before authentication, at most 60 bytes plus an unfinished phase.
-- `FrameCopy` copies byte by byte, as the proof does. In the debug build of the tests a 1280×720 frame is copied without trouble; stage 5 will show whether the release build keeps up with desktop duplication. The pinned `vstd` specifies `copy_from_slice`, so a copy per row can replace it, under the same contract, if it is too slow.
+- `FrameCopy` copies one row at a time: `extend_from_slice` when it is made and `copy_from_slice` for each row of a rectangle, both specified by the pinned `vstd`. The first version copied byte by byte, as the first proof did; the contract (F-8) did not change. Stage 5 will show whether the release build keeps up with desktop duplication.
 
 ## Dependencies
 
@@ -133,9 +133,9 @@ Arm64 devcontainer.
 | What | Time |
 |---|---|
 | `cargo test -p utsushi` (after build) | 3.0 s; the delay tests take most of it |
-| `scripts/verify.sh`, whole workspace | 64 s, after adding H-4, P-6 and F-8 (70 s before; the runs vary by a few seconds) |
+| `scripts/verify.sh`, whole workspace | 69 s with the copy per row; 64 s after adding H-4, P-6 and F-8 (70 s before; the runs vary by a few seconds) |
 | Verus, `utsushi-rfb` (122 items, H-4 and P-6 included) | about 52 s |
-| Verus, `utsushi-fb` (131 items, F-8 included) | about 55 s |
+| Verus, `utsushi-fb` (129 items, F-8 included, copy per row) | about 55 s |
 | `scripts/fuzz.sh 20` | `parser` 0.7 million runs, `handshake` 3.4 million runs, no failure |
 
 ## Reproduce

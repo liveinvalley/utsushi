@@ -252,7 +252,7 @@ Stage 4 connects the proved core crates to sockets and a frame source in `crates
 |---|---|---|
 | H-4 | Proved; `utsushi-rfb` 122 items, about 52 s | Reporting a wrong response as not a failure |
 | P-6 | Proved, same run | Keeping one byte too many in the buffer |
-| F-8 | Proved; `utsushi-fb` 131 items, about 55 s | Leaving out the last column of each rectangle |
+| F-8 | Proved; `utsushi-fb` 129 items, about 55 s | Leaving out the last column of each rectangle; leaving out the first pixel of each row |
 
 No `rlimit` was raised, and no new proof escape: `verification-allowlist.txt` is unchanged.
 
