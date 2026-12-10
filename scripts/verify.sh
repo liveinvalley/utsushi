@@ -16,6 +16,16 @@ cd "$(dirname "$0")/.."
 # with an out-of-memory message instead (design §14.2).
 ulimit -v $(( ${VERIFY_MEMORY_LIMIT_GB:-8} * 1024 * 1024 ))
 
+# The Verus driver sets VERUS_Z3_PATH to "<verus dir>/./z3" when it is unset
+# and records it as an environment dependency of every crate it checks. Cargo
+# itself sees the variable unset, so without this export it marks vstd dirty
+# on every run and Verus re-verifies all of vstd (about 50 s) even when nothing
+# changed. Exporting the same value keeps vstd fresh between runs.
+if [ -z "${VERUS_Z3_PATH:-}" ]; then
+  VERUS_Z3_PATH="$(dirname "$(readlink -f "$(command -v cargo-verus)")")/./z3"
+  export VERUS_Z3_PATH
+fi
+
 # Workspace packages as "<name> <verus> <pending>" lines.
 packages="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c '
 import json, sys
