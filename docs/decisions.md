@@ -1,6 +1,6 @@
 # utsushi: architecture decision records
 
-Status of all records: Accepted (2026-12-06) unless noted. Records amended after the P0 review carry an "Amended" paragraph dated 2026-12-10.
+Status of all records: Accepted (2026-12-06) unless noted. Records amended later carry an "Amended" paragraph with its date.
 Each record can be split into its own file under `docs/adr/` later.
 
 ---
@@ -127,6 +127,8 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Consequences.** Core crates must be I/O-free, platform-independent and written in a Verus-compatible style. Three pinned toolchains.
 
+**Amended (2026-12-10, P1 stage 2).** The tool named for each area is the recommended one. A property may be proved with another tool, or with both, under the rule of ADR-015 (second amendment). Typical case: a Kani harness whose loops or state space make it too large, proved instead in Verus for all inputs.
+
 ---
 
 ## ADR-012: VNC authentication only
@@ -162,6 +164,20 @@ Each record can be split into its own file under `docs/adr/` later.
 **Decision.** Architecture and implementation instructions are written per phase; an AI coding assistant implements them in the devcontainer and opens one pull request per stage. Hardware verification is done by the owner. Defects found outside the instruction's scope are reported, not fixed silently.
 
 **Amended (2026-12-10, P0 review).** The instruction states each verified property in words. The first stage of a phase turns them into formal text (Verus specifications, Kani harnesses with their bounds) without proofs; the Owner approves that text in its pull request, and only then is it fixed. Reason: exact Verus and Kani text depends on type and function shapes that the Architect cannot fix in advance without writing the code.
+
+**Amended (2026-12-10, P1 stage 2).** What a property claims is fixed; how it is proved may change.
+
+- **The claim** is the property's words in the instruction together with the coverage they name. A bound ("Kani bound: 8×8") is a minimum: a proof that covers more, for example a Verus proof for all inputs, keeps the claim.
+- **Tool and formal text.** The instruction recommends a tool for each property. If implementing shows that the approved formal text or its tool cannot prove the claim within the limits of design §14.2, or that another tool fits it better, the implementer stops work on that property and opens a pull request with:
+  1. the evidence, as facts that can be recorded: measurements (memory, time, formula size) or a stated limitation of the tool; "easier to write" is not evidence;
+  2. the new formal text;
+  3. a comparison with the approved text showing, assertion by assertion, that the new text is at least as strong.
+
+  The implementation is rewritten only after the Owner approves that pull request. Other properties continue meanwhile.
+- **Weakening is not covered.** Narrowing a bound, dropping an assertion, moving from an unbounded proof to a bounded one, or changing the words needs a new instruction from the Architect and the Owner's approval.
+- **The replaced text** is removed, or kept as a smaller cross-check that is marked as not being the evidence for the claim. The approval decides which.
+
+Reason: in P1 stage 2 the approved Kani harness for F-3 did not fit in 10 GB of memory, although the property itself is simple. Which tool fits a property is often known only once the code exists.
 
 ---
 

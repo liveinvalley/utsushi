@@ -10,6 +10,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# CBMC and Z3 can use all memory on a large harness. In the devcontainer
+# (WSL 2, no cgroup limit) that takes down the whole VM, so cap the virtual
+# memory of every process this script starts; a harness over the cap fails
+# with an out-of-memory message instead (design §14.2).
+ulimit -v $(( ${VERIFY_MEMORY_LIMIT_GB:-8} * 1024 * 1024 ))
+
 # Workspace packages as "<name> <verus> <pending>" lines.
 packages="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c '
 import json, sys
