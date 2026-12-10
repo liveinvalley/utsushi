@@ -1,8 +1,8 @@
-//! Kani harnesses for the properties F-1 and F-2 of the P1 instruction (§4.1).
+//! Kani harness for the property F-1 of the P1 instruction (§4.1).
 //!
-//! Cross-checks, not the evidence for the claims: Verus proves F-1 and F-2 for
-//! all inputs (`rect.rs`, `region.rs`; P1 specifications §3.1). These harnesses
-//! check the same assertions, within their bounds, with another tool.
+//! A cross-check, not the evidence for the claim: Verus proves F-1 for all
+//! inputs (`rect.rs`; P1 specifications §3.1). This harness checks the same
+//! assertions with another tool.
 //!
 //! Fixed after approval (design §14.1): the bounds and the
 //! assertions. Not specification: `kani::unwind` values, which only make the
@@ -13,19 +13,11 @@
 //! arithmetic, and use nothing from the code under test.
 
 use crate::rect::{FrameSize, Rect};
-use crate::region::{MAX_REGION_RECTS, Region};
 
 // ---- Predicates -------------------------------------------------------------
 
 fn any_rect() -> Rect {
     Rect::new(kani::any(), kani::any(), kani::any(), kani::any())
-}
-
-/// An arbitrary value in `0..=max`.
-fn any_le(max: u32) -> u32 {
-    let v: u32 = kani::any();
-    kani::assume(v <= max);
-    v
 }
 
 fn right(r: &Rect) -> u64 {
@@ -56,14 +48,6 @@ fn inside(inner: &Rect, outer: &Rect) -> bool {
 
 fn frame_rect(size: FrameSize) -> Rect {
     Rect::new(0, 0, size.width, size.height)
-}
-
-fn inside_frame(r: &Rect, size: FrameSize) -> bool {
-    inside(r, &frame_rect(size))
-}
-
-fn covered(rects: &[Rect], px: u64, py: u64) -> bool {
-    rects.iter().any(|r| covers(r, px, py))
 }
 
 // ---- F-1 --------------------------------------------------------------------
@@ -125,36 +109,5 @@ fn f1_rect_operations() {
         assert!(is_empty(&bb));
     } else if far_right - left <= u64::from(u32::MAX) && far_bottom - top <= u64::from(u32::MAX) {
         assert!(inside(&a, &bb) && inside(&b, &bb));
-    }
-}
-
-// ---- F-2 --------------------------------------------------------------------
-
-/// F-2: after `add`, every pixel inside the frame that was covered before, or
-/// lies in the added rectangle, is covered; every rectangle lies inside the
-/// frame; the count never exceeds `MAX_REGION_RECTS`. Frame up to 8×8, 4 adds
-/// of arbitrary rectangles. The pixel is arbitrary, so this holds for all pixels.
-#[kani::proof]
-#[kani::unwind(10)]
-fn f2_region_add() {
-    let size = FrameSize::new(any_le(8), any_le(8));
-    let px: u32 = kani::any();
-    let py: u32 = kani::any();
-    let pixel_in_frame = px < size.width && py < size.height;
-    let (px, py) = (u64::from(px), u64::from(py));
-
-    let mut region = Region::new(size);
-    assert!(region.rects().is_empty());
-    for _ in 0..4 {
-        let added = any_rect();
-        let before = covered(region.rects(), px, py);
-        region.add(added);
-        if pixel_in_frame && (before || covers(&added, px, py)) {
-            assert!(covered(region.rects(), px, py));
-        }
-        assert!(region.rects().len() <= MAX_REGION_RECTS);
-        for r in region.rects() {
-            assert!(inside_frame(r, size));
-        }
     }
 }

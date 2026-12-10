@@ -3,9 +3,6 @@
 //! Specification text, fixed after approval (design §14.1): the properties and
 //! the generator ranges. Not specification: the number of cases. Every
 //! reference function here is written independently of the code under test.
-//!
-//! The tests are ignored until the code under test exists (stage 2 removes the
-//! `ignore` attributes).
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -49,7 +46,6 @@ proptest! {
     /// in 0..=80 (some arbitrary `u32`). More than `MAX_REGION_RECTS` adds, so
     /// the bounding-box case is reached.
     #[test]
-    #[ignore = "P1 stage 2: the code under test is a stub"]
     fn f2_region_add(
         width in 0u32..=64,
         height in 0u32..=64,
@@ -209,7 +205,6 @@ proptest! {
     /// coordinates and sizes in 0..=20 (some arbitrary). The output is
     /// appended after 0..=3 existing bytes, which stay unchanged.
     #[test]
-    #[ignore = "P1 stage 2: the code under test is a stub"]
     fn f5_pixels_match_reference(
         format in valid_format(),
         (size, stride, pixels) in any_frame(),
@@ -235,14 +230,12 @@ proptest! {
 
     /// The acceptance rule of `validate`, on formats near its edges.
     #[test]
-    #[ignore = "P1 stage 2: the code under test is a stub"]
     fn f5_validate_follows_the_rule(format in any_format()) {
         prop_assert_eq!(format.validate().is_some(), format_is_valid(&format));
     }
 
     /// The acceptance rule of `validate`, on valid formats.
     #[test]
-    #[ignore = "P1 stage 2: the code under test is a stub"]
     fn f5_validate_accepts_valid_formats(format in valid_format()) {
         prop_assert!(format.validate().is_some());
     }
@@ -284,7 +277,6 @@ proptest! {
     /// tile lies inside the frame. Also: the result is exactly the set of
     /// 64×64 grid tiles, clipped at the edges, that contain a difference.
     #[test]
-    #[ignore = "P1 stage 2: the code under test is a stub"]
     fn f6_changed_tiles(
         (size, stride, old_pixels, new_pixels) in any_frame_pair(),
     ) {
