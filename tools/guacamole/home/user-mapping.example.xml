@@ -1,0 +1,17 @@
+<!--
+  Copy to user-mapping.xml (ignored by git) and replace the four values:
+  GUAC_PASSWORD  the password for logging in to Guacamole as "owner"
+  TESTED_IP      the IPv4 address of the tested machine (ipconfig)
+  VNC_PASSWORD   the test password in password.txt of utsushi-solo
+  Guacamole rereads this file when it changes.
+-->
+<user-mapping>
+    <authorize username="owner" password="GUAC_PASSWORD">
+        <connection name="utsushi-solo">
+            <protocol>vnc</protocol>
+            <param name="hostname">TESTED_IP</param>
+            <param name="port">5900</param>
+            <param name="password">VNC_PASSWORD</param>
+        </connection>
+    </authorize>
+</user-mapping>
