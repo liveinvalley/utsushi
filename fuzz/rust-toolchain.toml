@@ -1,0 +1,5 @@
+# cargo-fuzz needs a nightly compiler (sanitizers, coverage instrumentation).
+# Pinned; the same nightly as Kani 0.68.0, so the devcontainer already has it.
+[toolchain]
+channel = "nightly-2026-08-21"
+profile = "minimal"

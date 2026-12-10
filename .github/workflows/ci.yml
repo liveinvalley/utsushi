@@ -31,6 +31,8 @@ jobs:
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
       - run: cargo deny check
+      - name: cargo deny check, fuzz targets
+        run: cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check
 
   verify:
     runs-on: ubuntu-latest
@@ -44,6 +46,27 @@ jobs:
       - name: Install Kani and Verus
         run: .devcontainer/install-verification-tools.sh
       - run: time scripts/verify.sh
+
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with .devcontainer/Dockerfile.
+      CARGO_FUZZ_VERSION: 0.13.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the nightly pinned in fuzz/rust-toolchain.toml
+        working-directory: fuzz
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - name: Install cargo-fuzz
+        run: cargo install --locked "cargo-fuzz@${CARGO_FUZZ_VERSION}"
+      - run: scripts/fuzz.sh 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
 
   windows-x64:
     runs-on: windows-latest

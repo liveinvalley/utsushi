@@ -26,6 +26,9 @@ allow = [
 ]
 # The list is policy, not an inventory: unused entries are expected.
 unused-allowed-license = "allow"
+# libFuzzer (part of LLVM) is under NCSA, a permissive licence. It is used only
+# by the fuzz targets in fuzz/, which are never shipped (P1 instruction 3.5).
+exceptions = [{ name = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [sources]
 unknown-registry = "deny"
