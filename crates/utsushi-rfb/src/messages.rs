@@ -151,6 +151,40 @@ pub open spec fn encodes(m: ClientMessage, b: Seq<u8>) -> bool {
     }
 }
 
+/// `b` is the canonical encoding of `m`, the one the serialiser writes:
+/// padding bytes are 0, and flags are 0 or 1.
+pub open spec fn canonical(m: ClientMessage, b: Seq<u8>) -> bool {
+    match m {
+        ClientMessage::SetPixelFormat(_) => {
+            &&& b[1] == 0 && b[2] == 0 && b[3] == 0
+            &&& b[6] == 0 || b[6] == 1
+            &&& b[7] == 0 || b[7] == 1
+            &&& b[17] == 0 && b[18] == 0 && b[19] == 0
+        },
+        ClientMessage::SetEncodings(_) => b[1] == 0,
+        ClientMessage::FramebufferUpdateRequest { .. } => b[1] == 0 || b[1] == 1,
+        ClientMessage::KeyEvent { .. } => {
+            &&& b[1] == 0 || b[1] == 1
+            &&& b[2] == 0 && b[3] == 0
+        },
+        ClientMessage::PointerEvent { .. } => true,
+        ClientMessage::ClientCutText(_) => b[1] == 0 && b[2] == 0 && b[3] == 0,
+        ClientMessage::ExtendedKeyEvent { .. } => b[2] == 0 && (b[3] == 0 || b[3] == 1),
+    }
+}
+
+/// `a` and `b` are the same message: equal fields, and equal contents of
+/// their vectors. This is what the derived `PartialEq` compares.
+pub open spec fn same_message(a: ClientMessage, b: ClientMessage) -> bool {
+    match (a, b) {
+        (ClientMessage::SetEncodings(x), ClientMessage::SetEncodings(y)) => x@ == y@,
+        (ClientMessage::ClientCutText(x), ClientMessage::ClientCutText(y)) => x@ == y@,
+        (ClientMessage::SetEncodings(_), _) => false,
+        (ClientMessage::ClientCutText(_), _) => false,
+        _ => a == b,
+    }
+}
+
 /// `m` is within the limits of P1 instruction 3.2.
 pub open spec fn within_limits(m: ClientMessage) -> bool {
     match m {
@@ -158,6 +192,25 @@ pub open spec fn within_limits(m: ClientMessage) -> bool {
         ClientMessage::ClientCutText(text) => text@.len() <= MAX_CUT_TEXT,
         _ => true,
     }
+}
+
+/// Appends `bytes` to `out`.
+pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8])
+    ensures
+        final(out)@ == old(out)@ + bytes@,
+{
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant
+            i <= bytes.len(),
+            out@ == old(out)@ + bytes@.subrange(0, i as int),
+        decreases bytes.len() - i,
+    {
+        out.push(bytes[i]);
+        i += 1;
+        assert(out@ =~= old(out)@ + bytes@.subrange(0, i as int));
+    }
+    assert(bytes@ =~= bytes@.subrange(0, i as int));
 }
 
 } // verus!

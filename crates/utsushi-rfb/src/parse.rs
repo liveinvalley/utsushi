@@ -109,6 +109,137 @@ pub fn parse_client_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResul
         buf.len() >= 2 && buf[0] == 255 && buf[1] != 0 ==> r is Invalid,
         buf.len() >= 4 && buf[0] == 2 && be_u16(buf@, 2) > MAX_ENCODINGS ==> r is Invalid,
         buf.len() >= 8 && buf[0] == 6 && be_u32(buf@, 4) > MAX_CUT_TEXT ==> r is Invalid,
+        // P-5: a whole message at the start of the buffer, allowed under
+        // `config`, is returned, with its length.
+        forall|m: ClientMessage, n: int|
+            1 <= n <= buf.len() && #[trigger] encodes(m, buf@.subrange(0, n)) && message_allowed(
+                m,
+                *config,
+            ) ==> match r {
+                ParseResult::Message(m2, n2) => same_message(m2, m) && n2 == n,
+                _ => false,
+            },
+{
+    let r = parse_message(buf, config);
+    proof {
+        assert forall|m: ClientMessage, n: int|
+            1 <= n <= buf.len() && #[trigger] encodes(m, buf@.subrange(0, n)) && message_allowed(
+                m,
+                *config,
+            ) implies match r {
+            ParseResult::Message(m2, n2) => same_message(m2, m) && n2 == n,
+            _ => false,
+        } by {
+            lemma_encodes_shape(m, buf@, n, *config);
+            if let ParseResult::Message(m2, n2) = r {
+                lemma_encodes_shape(m2, buf@, n2 as int, *config);
+                lemma_encodes_unique(m, m2, buf@.subrange(0, n));
+            }
+        }
+    }
+    r
+}
+
+/// The length of the message that starts `b`, as far as its first bytes
+/// tell.
+spec fn needed(b: Seq<u8>) -> int {
+    if b.len() == 0 {
+        1
+    } else if b[0] == 0 {
+        20
+    } else if b[0] == 2 {
+        if b.len() < 4 {
+            4
+        } else {
+            4 + 4 * be_u16(b, 2)
+        }
+    } else if b[0] == 3 {
+        10
+    } else if b[0] == 4 {
+        8
+    } else if b[0] == 5 {
+        6
+    } else if b[0] == 6 {
+        if b.len() < 8 {
+            8
+        } else {
+            8 + be_u32(b, 4)
+        }
+    } else if b.len() < 2 {
+        2
+    } else {
+        12
+    }
+}
+
+/// The first bytes of `b` show a message that is refused (P-4).
+spec fn refused(b: Seq<u8>, config: ParserConfig) -> bool {
+    ||| b.len() >= 1 && !type_enabled(b[0], config)
+    ||| b.len() >= 2 && b[0] == 255 && b[1] != 0
+    ||| b.len() >= 4 && b[0] == 2 && be_u16(b, 2) > MAX_ENCODINGS
+    ||| b.len() >= 8 && b[0] == 6 && be_u32(b, 4) > MAX_CUT_TEXT
+}
+
+/// A message encoded at the start of `b` has the length its first bytes
+/// give, and if it is allowed, its first bytes are not refused.
+proof fn lemma_encodes_shape(m: ClientMessage, b: Seq<u8>, n: int, config: ParserConfig)
+    requires
+        1 <= n <= b.len(),
+        encodes(m, b.subrange(0, n)),
+    ensures
+        n == needed(b),
+        message_allowed(m, config) ==> !refused(b, config),
+{
+    lemma_prefix_bytes(b, n);
+    assert(b.subrange(0, n)[0] == b[0]);
+}
+
+/// Two messages encoded by the same bytes are the same message.
+proof fn lemma_encodes_unique(m: ClientMessage, m2: ClientMessage, b: Seq<u8>)
+    requires
+        encodes(m, b),
+        encodes(m2, b),
+    ensures
+        same_message(m2, m),
+{
+    match (m, m2) {
+        (ClientMessage::SetEncodings(x), ClientMessage::SetEncodings(y)) => {
+            assert forall|i: int| 0 <= i < x@.len() implies x@[i] == y@[i] by {
+                assert(x@[i] as int == be_i32(b, 4 + 4 * i));
+                assert(y@[i] as int == be_i32(b, 4 + 4 * i));
+            }
+            assert(x@ =~= y@);
+        },
+        (ClientMessage::ClientCutText(x), ClientMessage::ClientCutText(y)) => {
+            assert(x@ =~= y@);
+        },
+        _ => {},
+    }
+}
+
+/// The parser proper; [`parse_client_message`] adds the proof of P-5.
+fn parse_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResult)
+    ensures
+        match r {
+            // P-2, and P-4 for messages that are returned.
+            ParseResult::Message(m, n) => {
+                &&& 1 <= n <= buf.len()
+                &&& encodes(m, buf@.subrange(0, n as int))
+                &&& message_allowed(m, *config)
+            },
+            // P-3
+            ParseResult::NeedMore(k) => buf.len() < k <= MAX_CLIENT_MESSAGE,
+            ParseResult::Invalid(_) => true,
+        },
+        // P-4: types not enabled, unknown QEMU sub-types and lengths over the
+        // limits give Invalid as soon as the bytes that show them are present.
+        buf.len() >= 1 && !type_enabled(buf[0], *config) ==> r is Invalid,
+        buf.len() >= 2 && buf[0] == 255 && buf[1] != 0 ==> r is Invalid,
+        buf.len() >= 4 && buf[0] == 2 && be_u16(buf@, 2) > MAX_ENCODINGS ==> r is Invalid,
+        buf.len() >= 8 && buf[0] == 6 && be_u32(buf@, 4) > MAX_CUT_TEXT ==> r is Invalid,
+        // What a result says about the first bytes, for the proof of P-5.
+        r is NeedMore ==> r->NeedMore_0 == needed(buf@),
+        r is Invalid ==> refused(buf@, *config),
 {
     if buf.is_empty() {
         return ParseResult::NeedMore(1);

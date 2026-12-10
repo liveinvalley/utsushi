@@ -11,6 +11,8 @@ mod authenticated;
 
 use vstd::prelude::*;
 
+use crate::messages::append;
+
 pub use authenticated::Authenticated;
 
 verus! {
@@ -298,25 +300,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> (r: bool)
         }
     }
     diff == 0
-}
-
-/// Appends `bytes` to `out`.
-fn append(out: &mut Vec<u8>, bytes: &[u8])
-    ensures
-        final(out)@ == old(out)@ + bytes@,
-{
-    let mut i: usize = 0;
-    while i < bytes.len()
-        invariant
-            i <= bytes.len(),
-            out@ == old(out)@ + bytes@.subrange(0, i as int),
-        decreases bytes.len() - i,
-    {
-        out.push(bytes[i]);
-        i += 1;
-        assert(out@ =~= old(out)@ + bytes@.subrange(0, i as int));
-    }
-    assert(bytes@ =~= bytes@.subrange(0, i as int));
 }
 
 fn reverse_bits_exec(b: u8) -> (r: u8)

@@ -10,9 +10,6 @@ pub mod parse;
 pub mod serialize;
 pub mod server;
 
-#[cfg(kani)]
-mod proofs;
-
 #[cfg(test)]
 mod properties;
 

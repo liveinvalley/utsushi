@@ -3,6 +3,7 @@
 Version 1.0 (2026-12-10), P1 stage 1. For approval by the Owner (design §14.1, ADR-015).
 Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under ADR-015 (second amendment) and design §14.3.
 Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by the Owner's decision (§3.1).
+Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by the Owner under ADR-015 (second amendment); the Kani harness is removed.
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -42,7 +43,7 @@ Why the "not fixed" column cannot weaken a property:
 | `utsushi-rfb` | `src/server.rs` | Server-message writers, each taking `&Authenticated` (H-3) |
 | `utsushi-rfb` | `src/failure.rs` | `FailureTracker` with D-1 to D-3 |
 | `utsushi-rfb` | `src/des.rs` | The trusted DES wrapper (§4.3) |
-| `utsushi-rfb` | `src/proofs.rs`, `src/properties.rs` | P-5 (Kani, property test); `src/serialize.rs` has the serialiser it uses |
+| `utsushi-rfb` | `src/serialize.rs`, `src/parse.rs`, `src/properties.rs` | P-5: the `ensures` of `ClientMessage::serialize` and the P-5 `ensures` of `parse_client_message` (Verus); the property test |
 
 Until stages 2 and 3 prove them, both crates carry `[package.metadata.utsushi] proofs-pending = true`. For such a crate `scripts/verify.sh` runs Verus with `--no-verify` (types, modes and visibility of the specifications are checked; nothing is proved) and compiles the Kani harnesses with `--only-codegen`; it ends with a line naming the crates for which nothing was proved. Stage 2 removes the table from `utsushi-fb`, stage 3 from `utsushi-rfb`.
 
@@ -194,7 +195,11 @@ Formats and frames reach `convert` only through `validate` and `FrameRef::new`; 
 
 **P-4** (`ensures` of `parse_client_message`; `parse::type_enabled`, `message_allowed`). Four implications give `Invalid` as soon as the bytes that show the problem are in the buffer: a type that is unknown or not enabled (255 without the QEMU acknowledgement); type 255 with a sub-type other than 0; SetEncodings with more than `MAX_ENCODINGS` entries; ClientCutText longer than `MAX_CUT_TEXT`. In addition, every returned message satisfies `message_allowed`.
 
-**P-5** (`p5_round_trip` in `proofs.rs` and in `properties.rs`). For every message within the limits, with the configuration that enables type 255: serialise, parse, and get back the same message and the full length. Kani: up to 4 encodings, up to 8 bytes of cut text, all other fields arbitrary. Property test: up to `MAX_ENCODINGS` encodings, up to 4096 bytes of cut text. *Added in the property test:* the same result with up to 16 more bytes after the message, as in a stream.
+**P-5** (since version 1.3; `ClientMessage::serialize` in `serialize.rs`, the `ensures` marked P-5 of `parse_client_message`, `messages::same_message` and `canonical`; the property test in `properties.rs`). Two contracts together:
+- `serialize` requires `within_limits(m)` and ensures that it appends bytes `e`, at least one, with `encodes(m, e)` and `canonical(m, e)` (zero padding, flags 0 or 1).
+- `parse_client_message` ensures: for every `m` and `n` with `1 <= n <= buf.len()`, `encodes(m, buf[0..n])` and `message_allowed(m, config)`, the result is `Message(m2, n)` with `same_message(m2, m)`: equal fields and equal contents of the vectors, which is what the derived `PartialEq` compares.
+
+With `buf = serialize(m)` and the configuration that enables type 255, the two give `parse(serialize(m)) == Message(m, serialize(m).len())` for every message within the limits, and the same with any bytes after the message. *Kept from version 1.0:* the property test (up to `MAX_ENCODINGS` encodings, up to 4096 bytes of cut text, up to 16 bytes after the message).
 
 **H-1** (`Handshake::step`, `ensures` marked H-1; `ParserConfig::new`).
 - Server side: `server_output_allowed(sent, challenge)`. `sent` is everything the handshake has emitted (`new` and every `step`); it must be the start of one of the six complete transcripts (3.3, 3.7 or 3.8; success or failure). Each transcript is spelt out byte by byte as ProtocolVersion, security types, the challenge, and SecurityResult with the failure reason in 3.8. So every byte belongs to one of the five message kinds of the words, and they come in protocol order.
@@ -212,6 +217,21 @@ Formats and frames reach `convert` only through `validate` and `FrameRef::new`; 
 **D-3** (`ensures` marked D-3 on `record_failure`, `record_success`; `new` ensures 0). `source_count()`, the number of entries the tracker keeps in memory, never exceeds `MAX_SOURCES` (4096). Reading-only operations take `&self`.
 
 **§4.3** (`des.rs`). `des_encrypt_spec` is an uninterpreted `spec fn`: the proofs know only that it is a function of key and block. The wrapper `des_encrypt` has `#[verifier::external_body]` and ensures that its result equals `des_encrypt_spec(key, block)`. `des.rs` is the only file in `verification-allowlist.txt`.
+
+#### P-5: evidence and strength comparison (version 1.3)
+
+Version 1.0 had the Kani harness `p5_round_trip`. It does not fit the limits of design §14.2: CBMC runs out of memory while converting the problem for the solver, with the approved `unwind(40)` under the 8 GB cap, with `unwind(17)` (the smallest that clears the unwinding checks) under the 8 GB cap and under a 14 GB cap (13.7 GB peak), and with CaDiCaL. Scratch harnesses showed that the fixed-length messages alone already run out of memory: the parser's loops over input-dependent lengths are unrolled on every path (design §14.3). The measurements are in the [stage 3 report](stage-3-report.md).
+
+| Version 1.0 (`p5_round_trip`) | Version 1.3 | Strength |
+|---|---|---|
+| Any message kind; up to 4 encodings; up to 8 bytes of cut text; other fields arbitrary | Every message within the limits (up to `MAX_ENCODINGS` encodings, up to `MAX_CUT_TEXT` bytes) | Wider |
+| Configuration enabling type 255 | Any configuration under which the message is allowed, so also the one enabling 255 | Wider |
+| `serialize` and `parse` do not panic (Kani's checks) | Verus checks every function | Same |
+| Parsed as `Message`, `parsed == m` | `Message(m2, n)` with `same_message(m2, m)` | Same |
+| `n == bytes.len()` | `n` is the length of the appended encoding | Same |
+| Buffer is exactly the encoding | Buffer starts with the encoding, anything may follow | Wider |
+
+`within_limits` is a new `requires` of `serialize`. Every input of the version 1.0 harness satisfies it, and a message outside the limits has no round trip (reading 8).
 
 ## 4. Readings where the words left a choice
 
@@ -232,7 +252,6 @@ Formats and frames reach `convert` only through `validate` and `FrameRef::new`; 
 
 ## 5. Not stated formally
 
-- That a full, valid client message in the buffer is parsed (the converse of P-2). P-5 covers it for serialised messages; the fuzz targets of stage 3 add coverage.
 - The version mapping and security-type handling of instruction 3.1 beyond what H-2 needs. They are covered by unit tests in stage 3 and by the client tests in stage 6.
 - That the connection code applies `not_before` before starting the handshake (stage 4 tests).
 - The behaviour of cursor conversion (which colours and mask bits it produces): unit tests in stage 2, client tests in stage 6.
