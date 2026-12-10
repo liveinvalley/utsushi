@@ -1,0 +1,459 @@
+//! A VNC client for the tests, written from RFC 6143. It keeps its own copy of
+//! the frame in its pixel format, built only from what the server sends.
+
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+use super::source::Model;
+
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A true-colour pixel format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    pub bpp: u8,
+    pub depth: u8,
+    pub big_endian: bool,
+    pub max: [u16; 3],
+    pub shift: [u8; 3],
+}
+
+/// The server's format (P1 instruction 3.1).
+pub const SERVER_FORMAT: Format = Format {
+    bpp: 32,
+    depth: 24,
+    big_endian: false,
+    max: [255, 255, 255],
+    shift: [16, 8, 0],
+};
+
+/// Formats the tests use, red first in `max` and `shift`.
+pub const FORMATS: [Format; 6] = [
+    SERVER_FORMAT,
+    // 32 bits, big-endian, BGR order.
+    Format {
+        bpp: 32,
+        depth: 24,
+        big_endian: true,
+        max: [255, 255, 255],
+        shift: [0, 8, 16],
+    },
+    // RGB565, little-endian.
+    Format {
+        bpp: 16,
+        depth: 16,
+        big_endian: false,
+        max: [31, 63, 31],
+        shift: [11, 5, 0],
+    },
+    // RGB555, big-endian.
+    Format {
+        bpp: 16,
+        depth: 15,
+        big_endian: true,
+        max: [31, 31, 31],
+        shift: [10, 5, 0],
+    },
+    // BGR233.
+    Format {
+        bpp: 8,
+        depth: 8,
+        big_endian: false,
+        max: [7, 7, 3],
+        shift: [0, 3, 6],
+    },
+    // RGB332.
+    Format {
+        bpp: 8,
+        depth: 8,
+        big_endian: true,
+        max: [7, 7, 3],
+        shift: [5, 2, 0],
+    },
+];
+
+impl Format {
+    pub fn bytes(&self) -> usize {
+        usize::from(self.bpp / 8)
+    }
+
+    /// One BGRA pixel in this format, by the rule of P1 instruction 2.1.
+    pub fn pixel(&self, bgra: &[u8]) -> Vec<u8> {
+        let channel = |v: u8, i: usize| -> u32 {
+            let max = u32::from(self.max[i]);
+            ((u32::from(v) * max + 127) / 255) << self.shift[i]
+        };
+        let value = channel(bgra[2], 0) | channel(bgra[1], 1) | channel(bgra[0], 2);
+        let be = value.to_be_bytes();
+        let le = value.to_le_bytes();
+        match (self.bytes(), self.big_endian) {
+            (1, _) => vec![value as u8],
+            (2, false) => le[..2].to_vec(),
+            (2, true) => be[2..].to_vec(),
+            (4, false) => le.to_vec(),
+            (4, true) => be.to_vec(),
+            _ => unreachable!(),
+        }
+    }
+
+    /// The whole model in this format.
+    pub fn convert(&self, model: &Model) -> Vec<u8> {
+        model.pixels.chunks(4).flat_map(|p| self.pixel(p)).collect()
+    }
+
+    fn encode(&self) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[0] = self.bpp;
+        b[1] = self.depth;
+        b[2] = u8::from(self.big_endian);
+        b[3] = 1;
+        for i in 0..3 {
+            b[4 + 2 * i..6 + 2 * i].copy_from_slice(&self.max[i].to_be_bytes());
+            b[10 + i] = self.shift[i];
+        }
+        b
+    }
+}
+
+/// The client's protocol version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    V3_3,
+    V3_7,
+    V3_8,
+}
+
+/// How a handshake ended other than in success.
+#[derive(Debug)]
+pub enum Refused {
+    /// The server closed the connection before sending anything, or during
+    /// the handshake without a SecurityResult.
+    Closed,
+    /// SecurityResult failed, with the reason in 3.8.
+    Failed(Vec<u8>),
+}
+
+/// Timings of a handshake.
+#[derive(Debug, Default)]
+pub struct Timing {
+    /// From receiving ProtocolVersion to receiving the challenge.
+    pub challenge_wait: Duration,
+}
+
+pub struct Client {
+    stream: TcpStream,
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
+    pub name: Vec<u8>,
+    pub frame: Vec<u8>,
+    pub cursor: Option<Cursor>,
+    /// Totals over every update.
+    pub copy_rects: usize,
+    pub raw_rects: usize,
+    pub updates: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub hot_x: u16,
+    pub hot_y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub pixels: Vec<u8>,
+    pub mask: Vec<u8>,
+}
+
+/// What one FramebufferUpdate held.
+#[derive(Debug, Default)]
+pub struct UpdateInfo {
+    pub raw: usize,
+    pub copy: usize,
+    pub desktop_size: Option<(u16, u16)>,
+    pub cursor: bool,
+    pub ext_key_ack: bool,
+}
+
+async fn read_exact(stream: &mut TcpStream, n: usize) -> std::io::Result<Vec<u8>> {
+    let mut b = vec![0u8; n];
+    timeout(TIMEOUT, stream.read_exact(&mut b))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read timed out"))??;
+    Ok(b)
+}
+
+fn u16_at(b: &[u8], i: usize) -> u16 {
+    u16::from_be_bytes([b[i], b[i + 1]])
+}
+
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// The VNC Authentication response, from RFC 6143 §7.2.2 and the key rule of
+/// P1 instruction 3.1.
+pub fn response(password: &[u8], challenge: &[u8]) -> Vec<u8> {
+    let mut key = [0u8; 8];
+    for (k, p) in key.iter_mut().zip(password) {
+        *k = p.reverse_bits();
+    }
+    challenge
+        .chunks(8)
+        .flat_map(|block| utsushi_rfb::des::des_encrypt(&key, block.try_into().unwrap()))
+        .collect()
+}
+
+impl Client {
+    pub async fn connect(addr: SocketAddr, password: &[u8]) -> Result<Self, Refused> {
+        Self::connect_with(addr, password, Version::V3_8)
+            .await
+            .map(|(c, _)| c)
+    }
+
+    pub async fn connect_with(
+        addr: SocketAddr,
+        password: &[u8],
+        version: Version,
+    ) -> Result<(Self, Timing), Refused> {
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        stream.set_nodelay(true).unwrap();
+        let mut timing = Timing::default();
+        let closed = |_| Refused::Closed;
+        let server_version = read_exact(&mut stream, 12).await.map_err(closed)?;
+        assert_eq!(server_version, b"RFB 003.008\n");
+        let start = Instant::now();
+        let ours: &[u8] = match version {
+            Version::V3_3 => b"RFB 003.003\n",
+            Version::V3_7 => b"RFB 003.007\n",
+            Version::V3_8 => b"RFB 003.008\n",
+        };
+        stream.write_all(ours).await.unwrap();
+        if version == Version::V3_3 {
+            let t = read_exact(&mut stream, 4).await.map_err(closed)?;
+            assert_eq!(t, [0, 0, 0, 2]);
+        } else {
+            let types = read_exact(&mut stream, 2).await.map_err(closed)?;
+            assert_eq!(types, [1, 2]);
+            stream.write_all(&[2]).await.unwrap();
+        }
+        let challenge = read_exact(&mut stream, 16).await.map_err(closed)?;
+        timing.challenge_wait = start.elapsed();
+        stream
+            .write_all(&response(password, &challenge))
+            .await
+            .unwrap();
+        let result = read_exact(&mut stream, 4).await.map_err(closed)?;
+        if result != [0, 0, 0, 0] {
+            assert_eq!(result, [0, 0, 0, 1]);
+            let reason = if version == Version::V3_8 {
+                let len = read_exact(&mut stream, 4).await.map_err(closed)?;
+                read_exact(&mut stream, u32_at(&len, 0) as usize)
+                    .await
+                    .map_err(closed)?
+            } else {
+                Vec::new()
+            };
+            // The server closes after a failure.
+            let mut rest = [0u8; 1];
+            let n = timeout(TIMEOUT, stream.read(&mut rest)).await.unwrap();
+            assert!(matches!(n, Ok(0) | Err(_)), "closed after failure");
+            return Err(Refused::Failed(reason));
+        }
+        stream.write_all(&[1]).await.unwrap();
+        let init = read_exact(&mut stream, 24).await.map_err(closed)?;
+        let width = u32::from(u16_at(&init, 0));
+        let height = u32::from(u16_at(&init, 2));
+        assert_eq!(&init[4..20], &SERVER_FORMAT.encode(), "server pixel format");
+        let name = read_exact(&mut stream, u32_at(&init, 20) as usize)
+            .await
+            .map_err(closed)?;
+        let client = Self {
+            stream,
+            format: SERVER_FORMAT,
+            width,
+            height,
+            name,
+            frame: vec![0; width as usize * height as usize * 4],
+            cursor: None,
+            copy_rects: 0,
+            raw_rects: 0,
+            updates: 0,
+        };
+        Ok((client, timing))
+    }
+
+    pub async fn send(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).await.expect("send");
+    }
+
+    pub async fn set_pixel_format(&mut self, format: Format) {
+        let mut m = vec![0, 0, 0, 0];
+        m.extend_from_slice(&format.encode());
+        self.send(&m).await;
+        self.format = format;
+        self.frame = vec![0; self.width as usize * self.height as usize * format.bytes()];
+    }
+
+    pub async fn set_encodings(&mut self, encodings: &[i32]) {
+        let mut m = vec![2, 0];
+        m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+        for e in encodings {
+            m.extend_from_slice(&e.to_be_bytes());
+        }
+        self.send(&m).await;
+    }
+
+    pub async fn request(&mut self, incremental: bool) {
+        let mut m = vec![3, u8::from(incremental)];
+        for v in [0u16, 0, self.width as u16, self.height as u16] {
+            m.extend_from_slice(&v.to_be_bytes());
+        }
+        self.send(&m).await;
+    }
+
+    pub async fn key(&mut self, keysym: u32, down: bool) {
+        let mut m = vec![4, u8::from(down), 0, 0];
+        m.extend_from_slice(&keysym.to_be_bytes());
+        self.send(&m).await;
+    }
+
+    pub async fn extended_key(&mut self, keysym: u32, keycode: u32, down: bool) {
+        let mut m = vec![255, 0];
+        m.extend_from_slice(&u16::from(down).to_be_bytes());
+        m.extend_from_slice(&keysym.to_be_bytes());
+        m.extend_from_slice(&keycode.to_be_bytes());
+        self.send(&m).await;
+    }
+
+    pub async fn pointer(&mut self, x: u16, y: u16, buttons: u8) {
+        let mut m = vec![5, buttons];
+        m.extend_from_slice(&x.to_be_bytes());
+        m.extend_from_slice(&y.to_be_bytes());
+        self.send(&m).await;
+    }
+
+    pub async fn cut_text(&mut self, text: &[u8]) {
+        let mut m = vec![6, 0, 0, 0];
+        m.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        m.extend_from_slice(text);
+        self.send(&m).await;
+    }
+
+    /// Reads one FramebufferUpdate and applies it.
+    pub async fn read_update(&mut self) -> std::io::Result<UpdateInfo> {
+        let header = read_exact(&mut self.stream, 4).await?;
+        assert_eq!(header[0], 0, "FramebufferUpdate");
+        let count = u16_at(&header, 2);
+        let mut info = UpdateInfo::default();
+        let bpp = self.format.bytes();
+        for _ in 0..count {
+            let r = read_exact(&mut self.stream, 12).await?;
+            let (x, y, w, h) = (
+                u16_at(&r, 0) as usize,
+                u16_at(&r, 2) as usize,
+                u16_at(&r, 4) as usize,
+                u16_at(&r, 6) as usize,
+            );
+            let encoding = u32_at(&r, 8) as i32;
+            match encoding {
+                0 => {
+                    assert!(x + w <= self.width as usize && y + h <= self.height as usize);
+                    let data = read_exact(&mut self.stream, w * h * bpp).await?;
+                    for row in 0..h {
+                        let to = ((y + row) * self.width as usize + x) * bpp;
+                        self.frame[to..to + w * bpp]
+                            .copy_from_slice(&data[row * w * bpp..(row + 1) * w * bpp]);
+                    }
+                    info.raw += 1;
+                }
+                1 => {
+                    let s = read_exact(&mut self.stream, 4).await?;
+                    let (sx, sy) = (u16_at(&s, 0) as usize, u16_at(&s, 2) as usize);
+                    assert!(sx + w <= self.width as usize && sy + h <= self.height as usize);
+                    assert!(x + w <= self.width as usize && y + h <= self.height as usize);
+                    let old = self.frame.clone();
+                    for row in 0..h {
+                        let from = ((sy + row) * self.width as usize + sx) * bpp;
+                        let to = ((y + row) * self.width as usize + x) * bpp;
+                        self.frame[to..to + w * bpp].copy_from_slice(&old[from..from + w * bpp]);
+                    }
+                    info.copy += 1;
+                }
+                -223 => {
+                    assert_eq!((x, y), (0, 0));
+                    self.width = w as u32;
+                    self.height = h as u32;
+                    self.frame = vec![0; w * h * bpp];
+                    info.desktop_size = Some((w as u16, h as u16));
+                }
+                -239 => {
+                    let pixels = read_exact(&mut self.stream, w * h * bpp).await?;
+                    let mask = read_exact(&mut self.stream, w.div_ceil(8) * h).await?;
+                    self.cursor = Some(Cursor {
+                        hot_x: x as u16,
+                        hot_y: y as u16,
+                        width: w as u16,
+                        height: h as u16,
+                        pixels,
+                        mask,
+                    });
+                    info.cursor = true;
+                }
+                -258 => {
+                    assert_eq!((x, y, w, h), (0, 0, 0, 0));
+                    info.ext_key_ack = true;
+                }
+                other => panic!("unexpected encoding {other}"),
+            }
+        }
+        self.copy_rects += info.copy;
+        self.raw_rects += info.raw;
+        self.updates += 1;
+        Ok(info)
+    }
+
+    /// Asks for an incremental update, applies it and checks the frame.
+    pub async fn update_and_check(&mut self, model: &Model) -> UpdateInfo {
+        self.request(true).await;
+        let info = self.read_update().await.expect("update");
+        self.check(model);
+        info
+    }
+
+    pub fn check(&self, model: &Model) {
+        assert_eq!(
+            (self.width, self.height),
+            (model.width, model.height),
+            "size"
+        );
+        assert!(
+            self.frame == self.format.convert(model),
+            "frame differs from the source in {:?}",
+            self.format
+        );
+    }
+
+    /// True if nothing arrives within `wait`.
+    pub async fn nothing_within(&mut self, wait: Duration) -> bool {
+        let mut b = [0u8; 1];
+        timeout(wait, self.stream.peek(&mut b)).await.is_err()
+    }
+
+    /// Waits until the server closes the connection.
+    pub async fn closed(&mut self) -> bool {
+        let mut b = vec![0u8; 1 << 16];
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            match timeout(TIMEOUT, self.stream.read(&mut b)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => return true,
+                Ok(Ok(_)) => continue,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}

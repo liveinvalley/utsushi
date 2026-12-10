@@ -9,6 +9,7 @@ pub mod messages;
 pub mod parse;
 pub mod serialize;
 pub mod server;
+pub mod stream;
 
 #[cfg(test)]
 mod properties;

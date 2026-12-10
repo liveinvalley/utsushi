@@ -158,6 +158,28 @@ pub open spec fn client_transcript_authenticated(
     }
 }
 
+/// H-4: `received` is the client's handshake up to and including a wrong
+/// response: ProtocolVersion, (security type 2 in 3.7 and 3.8), then 16 bytes
+/// that are not the correct response.
+pub open spec fn client_transcript_failed(
+    received: Seq<u8>,
+    password: Seq<u8>,
+    challenge: Seq<u8>,
+) -> bool {
+    ||| {
+        &&& received.len() == 28
+        &&& client_version(received.subrange(0, 12)) == Some(Version::V3_3)
+        &&& received.subrange(12, 28) != expected_response(password, challenge)
+    }
+    ||| {
+        &&& received.len() == 29
+        &&& client_version(received.subrange(0, 12)) is Some
+        &&& client_version(received.subrange(0, 12)) != Some(Version::V3_3)
+        &&& received[12] == 2
+        &&& received.subrange(13, 29) != expected_response(password, challenge)
+    }
+}
+
 /// The most client bytes a handshake consumes: ProtocolVersion (12), security
 /// type (1), response (16), ClientInit (1).
 pub const MAX_HANDSHAKE_INPUT: usize = 30;
@@ -167,8 +189,11 @@ pub const MAX_HANDSHAKE_INPUT: usize = 30;
 pub enum Status {
     /// Waiting for more client bytes.
     Continue,
-    /// Close the connection after sending `output`.
-    Close,
+    /// Close the connection after sending `output`. `failed_authentication`
+    /// is true exactly when the client's response was read and was wrong
+    /// (H-4); otherwise the client sent a version or security type the server
+    /// refuses, or the handshake had already ended.
+    Close { failed_authentication: bool },
     /// The handshake succeeded; ServerInit comes next. `shared` is the
     /// ClientInit flag.
     Success { auth: Authenticated, shared: bool },
@@ -405,6 +430,12 @@ impl Handshake {
         self.sent@
     }
 
+    /// The handshake has closed or succeeded; it consumes and sends nothing
+    /// more.
+    pub closed spec fn is_done(&self) -> bool {
+        self.phase is Done
+    }
+
     /// Internal consistency; not part of the specification.
     pub closed spec fn wf(&self) -> bool {
         &&& self.key@ == vnc_key(self.password@)
@@ -528,7 +559,11 @@ impl Handshake {
             None => {
                 self.phase = Phase::Done;
                 assert(self.sent@ =~= old(self).sent@ + output@);
-                Advance { consumed: 12, output, status: Some(Status::Close) }
+                Advance {
+                    consumed: 12,
+                    output,
+                    status: Some(Status::Close { failed_authentication: false }),
+                }
             },
             Some(Version::V3_3) => {
                 let types: [u8; 4] = [0, 0, 0, 2];
@@ -579,7 +614,11 @@ impl Handshake {
         if choice != 2 {
             self.phase = Phase::Done;
             assert(self.sent@ =~= old(self).sent@ + output@);
-            return Advance { consumed: 1, output, status: Some(Status::Close) };
+            return Advance {
+                consumed: 1,
+                output,
+                status: Some(Status::Close { failed_authentication: false }),
+            };
         }
         append(&mut output, &self.challenge);
         self.sent = Ghost(self.sent@ + ch);
@@ -640,8 +679,18 @@ impl Handshake {
             self.phase = Phase::Done;
             proof {
                 lemma_transcript_prefixes(v, ch, false);
+                // H-4: the response just read is wrong.
+                assert(self.received@.subrange(n, n + 16) =~= input@.subrange(at as int, at + 16));
+                assert(self.received@.subrange(0, 12) =~= old(self).received@.subrange(0, 12));
+                if n == 13 {
+                    assert(self.received@[12] == old(self).received@[12]);
+                }
             }
-            Advance { consumed: 16, output, status: Some(Status::Close) }
+            Advance {
+                consumed: 16,
+                output,
+                status: Some(Status::Close { failed_authentication: true }),
+            }
         }
     }
 
@@ -696,7 +745,11 @@ impl Handshake {
                 assert(input@.subrange(at as int, at as int) =~= Seq::<u8>::empty());
                 assert(self.received@ =~= self.received@ + Seq::<u8>::empty());
                 assert(self.sent@ =~= self.sent@ + output@);
-                Advance { consumed: 0, output, status: Some(Status::Close) }
+                Advance {
+                    consumed: 0,
+                    output,
+                    status: Some(Status::Close { failed_authentication: false }),
+                }
             },
         }
     }
@@ -728,6 +781,19 @@ impl Handshake {
                 },
                 _ => true,
             },
+            // H-4
+            match r.status {
+                Status::Close { failed_authentication } => {
+                    &&& old(self).is_done() ==> !failed_authentication
+                    &&& !old(self).is_done() ==> failed_authentication == client_transcript_failed(
+                        final(self).received(),
+                        final(self).password(),
+                        final(self).challenge(),
+                    )
+                },
+                _ => true,
+            },
+            (r.status is Continue) == !final(self).is_done(),
     {
         let mut consumed: usize = 0;
         let mut output: Vec<u8> = Vec::new();
@@ -744,6 +810,10 @@ impl Handshake {
                 consumed <= input.len(),
                 self.received@ == old(self).received@ + input@.subrange(0, consumed as int),
                 self.sent@ == old(self).sent@ + output@,
+                (self.phase is Done) == (old(self).phase is Done),
+                round > 0 ==> !(self.phase is Done),
+            ensures
+                !(self.phase is Done),
             decreases 4 - round,
         {
             let ghost received = self.received@;
@@ -793,8 +863,19 @@ spec fn advanced(before: Handshake, after: Handshake, input: Seq<u8>, at: int, r
             &&& auth.password() == after.password@
             &&& auth.challenge() == after.challenge@
         },
-        _ => true,
+        Some(Status::Close { failed_authentication }) => {
+            &&& before.phase is Done ==> !failed_authentication
+            &&& !(before.phase is Done) ==> failed_authentication == client_transcript_failed(
+                after.received@,
+                after.password@,
+                after.challenge@,
+            )
+        },
+        Some(Status::Continue) => false,
+        None => true,
     }
+    &&& (r.status is Some) == (after.phase is Done)
+    &&& before.phase is Done ==> r.status is Some && r.consumed == 0
 }
 
 } // verus!
@@ -923,7 +1004,15 @@ pub(crate) mod tests {
         ] {
             let (mut h, _) = Handshake::new(b"pw", CHALLENGE);
             let step = h.step(&bad);
-            assert!(matches!(step.status, Status::Close), "{bad:?}");
+            assert!(
+                matches!(
+                    step.status,
+                    Status::Close {
+                        failed_authentication: false
+                    }
+                ),
+                "{bad:?}"
+            );
             assert!(step.output.is_empty());
         }
     }
@@ -947,7 +1036,12 @@ pub(crate) mod tests {
         input.extend(response(b"wrong", &CHALLENGE));
         input.push(1);
         let (sent, consumed, status) = run(b"secret", &input, 100);
-        assert!(matches!(status, Status::Close));
+        assert!(matches!(
+            status,
+            Status::Close {
+                failed_authentication: true
+            }
+        ));
         assert_eq!(consumed, 29, "ClientInit is not consumed");
         let mut tail = vec![0, 0, 0, 1, 0, 0, 0, 21];
         tail.extend_from_slice(b"authentication failed");
@@ -956,7 +1050,12 @@ pub(crate) mod tests {
         let mut input = version(b"003");
         input.extend(response(b"wrong", &CHALLENGE));
         let (sent, _, status) = run(b"secret", &input, 100);
-        assert!(matches!(status, Status::Close));
+        assert!(matches!(
+            status,
+            Status::Close {
+                failed_authentication: true
+            }
+        ));
         assert!(
             sent.ends_with(
                 &CHALLENGE
@@ -981,7 +1080,12 @@ pub(crate) mod tests {
             let mut input = version(b"008");
             input.push(t);
             let (sent, consumed, status) = run(b"pw", &input, 100);
-            assert!(matches!(status, Status::Close));
+            assert!(matches!(
+                status,
+                Status::Close {
+                    failed_authentication: false
+                }
+            ));
             assert_eq!(consumed, 13);
             assert_eq!(sent.len(), 14, "no challenge after type {t}");
         }
@@ -990,9 +1094,19 @@ pub(crate) mod tests {
     #[test]
     fn done_stays_closed() {
         let (mut h, _) = Handshake::new(b"pw", CHALLENGE);
-        assert!(matches!(h.step(&version(b"001")).status, Status::Close));
+        assert!(matches!(
+            h.step(&version(b"001")).status,
+            Status::Close {
+                failed_authentication: false
+            }
+        ));
         let step = h.step(&version(b"008"));
-        assert!(matches!(step.status, Status::Close));
+        assert!(matches!(
+            step.status,
+            Status::Close {
+                failed_authentication: false
+            }
+        ));
         assert_eq!(step.consumed, 0);
         assert!(step.output.is_empty());
     }

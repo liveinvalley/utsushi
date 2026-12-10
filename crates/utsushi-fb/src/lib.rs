@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod copy;
 pub mod cursor;
 pub mod damage;
 pub mod frame;
