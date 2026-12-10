@@ -15,17 +15,18 @@ use crate::messages::append;
 
 pub use authenticated::Authenticated;
 
-verus! {
-
 // ---- Protocol versions ------------------------------------------------------
 
 /// A protocol version the server speaks.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
     V3_3,
     V3_7,
     V3_8,
 }
+
+verus! {
 
 /// `RFB 003.008\n`, the server's ProtocolVersion message.
 pub open spec fn server_version() -> Seq<u8> {
@@ -180,9 +181,14 @@ pub open spec fn client_transcript_failed(
     }
 }
 
+} // verus!
+
 /// The most client bytes a handshake consumes: ProtocolVersion (12), security
 /// type (1), response (16), ClientInit (1).
+#[verus_verify]
 pub const MAX_HANDSHAKE_INPUT: usize = 30;
+
+verus! {
 
 // ---- The state machine ------------------------------------------------------
 
@@ -199,6 +205,9 @@ pub enum Status {
     Success { auth: Authenticated, shared: bool },
 }
 
+} // verus!
+
+#[verus_verify]
 pub struct Step {
     /// Bytes taken from the start of the input.
     pub consumed: usize,
@@ -206,6 +215,8 @@ pub struct Step {
     pub output: Vec<u8>,
     pub status: Status,
 }
+
+verus! {
 
 /// Where the handshake is; private.
 enum Phase {
@@ -221,6 +232,9 @@ enum Phase {
     Done,
 }
 
+} // verus!
+
+#[verus_verify]
 pub struct Handshake {
     key: [u8; 8],
     challenge: [u8; 16],
@@ -231,6 +245,8 @@ pub struct Handshake {
     received: Ghost<Seq<u8>>,
     sent: Ghost<Seq<u8>>,
 }
+
+verus! {
 
 /// The client bytes before the response: ProtocolVersion, and in 3.7 and 3.8
 /// the security type.
@@ -327,13 +343,24 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> (r: bool)
     diff == 0
 }
 
-fn reverse_bits_exec(b: u8) -> (r: u8)
+} // verus!
+
+#[verus_spec(r =>
     ensures
         r == reverse_bits(b),
-{
-    ((b & 0x01) << 7u8) | ((b & 0x02) << 5u8) | ((b & 0x04) << 3u8) | ((b & 0x08) << 1u8) | ((b
-        & 0x10) >> 1u8) | ((b & 0x20) >> 3u8) | ((b & 0x40) >> 5u8) | ((b & 0x80) >> 7u8)
+)]
+fn reverse_bits_exec(b: u8) -> u8 {
+    ((b & 0x01) << 7u8)
+        | ((b & 0x02) << 5u8)
+        | ((b & 0x04) << 3u8)
+        | ((b & 0x08) << 1u8)
+        | ((b & 0x10) >> 1u8)
+        | ((b & 0x20) >> 3u8)
+        | ((b & 0x40) >> 5u8)
+        | ((b & 0x80) >> 7u8)
 }
+
+verus! {
 
 fn vnc_key_exec(password: &[u8]) -> (k: [u8; 8])
     ensures
@@ -496,25 +523,6 @@ impl Handshake {
             sent: Ghost(out@),
         };
         (h, out)
-    }
-
-    /// The correct response to the challenge.
-    fn expected(&self) -> (r: Vec<u8>)
-        requires
-            self.wf(),
-        ensures
-            r@ == expected_response(self.password(), self.challenge()),
-            r@.len() == 16,
-    {
-        let c = &self.challenge;
-        let first: [u8; 8] = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
-        let second: [u8; 8] = [c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]];
-        assert(first@ =~= self.challenge@.subrange(0, 8));
-        assert(second@ =~= self.challenge@.subrange(8, 16));
-        let mut r: Vec<u8> = Vec::new();
-        append(&mut r, &crate::des::des_encrypt(&self.key, &first));
-        append(&mut r, &crate::des::des_encrypt(&self.key, &second));
-        r
     }
 
     /// Takes `n` bytes of `input` from `at` into the received transcript.
@@ -842,12 +850,40 @@ impl Handshake {
     }
 }
 
+} // verus!
+
+#[verus_verify]
+impl Handshake {
+    /// The correct response to the challenge.
+    #[verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r@ == expected_response(self.password(), self.challenge()),
+            r@.len() == 16,
+    )]
+    fn expected(&self) -> Vec<u8> {
+        let c = &self.challenge;
+        let first: [u8; 8] = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
+        let second: [u8; 8] = [c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]];
+        proof! { assert(first@ =~= self.challenge@.subrange(0, 8)); }
+        proof! { assert(second@ =~= self.challenge@.subrange(8, 16)); }
+        let mut r: Vec<u8> = Vec::new();
+        append(&mut r, &crate::des::des_encrypt(&self.key, &first));
+        append(&mut r, &crate::des::des_encrypt(&self.key, &second));
+        r
+    }
+}
+
 /// The result of one phase.
+#[verus_verify]
 struct Advance {
     consumed: usize,
     output: Vec<u8>,
     status: Option<Status>,
 }
+
+verus! {
 
 /// The contract of every phase: as `Handshake::step`, for the input from `at`.
 spec fn advanced(before: Handshake, after: Handshake, input: Seq<u8>, at: int, r: Advance) -> bool {

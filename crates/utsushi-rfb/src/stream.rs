@@ -12,10 +12,11 @@ use vstd::prelude::*;
 use crate::messages::*;
 use crate::parse::*;
 
-verus! {
-
 /// The most bytes one read may add.
+#[verus_verify]
 pub const MAX_READ: usize = 65536;
+
+verus! {
 
 /// Message `i` of `messages` is `all[ends[i]..ends[i + 1]]`, non-empty, and
 /// allowed under `config`.
@@ -81,7 +82,10 @@ proof fn lemma_split_push(
     }
 }
 
+} // verus!
+
 /// What [`receive`] took from the buffer.
+#[verus_verify]
 pub struct Received {
     /// Every complete message, in order.
     pub messages: Vec<ClientMessage>,
@@ -90,6 +94,8 @@ pub struct Received {
     /// Set if the bytes after the messages are refused: close the connection.
     pub invalid: Option<InvalidReason>,
 }
+
+verus! {
 
 /// Appends `data` to `buffer`, then takes every complete message from its
 /// start, until the rest is an unfinished message or is refused.

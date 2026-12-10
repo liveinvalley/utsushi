@@ -2,8 +2,6 @@
 
 use vstd::prelude::*;
 
-verus! {
-
 /// Exists only after a successful VNC authentication. Server messages that
 /// carry screen data or the server name need a reference to one
 /// (`crate::server`). It holds no data at run time.
@@ -11,11 +9,14 @@ verus! {
 /// H-3: the only constructor is [`Authenticated::new`], visible only in the
 /// `handshake` module; the fields are private, so no other code can make one.
 // The fields are read by the proofs only.
+#[verus_verify]
 #[allow(dead_code)]
 pub struct Authenticated {
     password: Ghost<Seq<u8>>,
     challenge: Ghost<Seq<u8>>,
 }
+
+verus! {
 
 impl Authenticated {
     /// The password the server checked against.

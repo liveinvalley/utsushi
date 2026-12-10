@@ -10,14 +10,15 @@ use vstd::prelude::*;
 use crate::handshake::Authenticated;
 use crate::messages::*;
 
-verus! {
-
 /// Which optional messages the parser accepts. Outside tests it can only be
 /// made from an [`Authenticated`] value, so no client byte reaches the parser
 /// before the handshake has succeeded (H-1).
+#[verus_verify]
 pub struct ParserConfig {
     extended_key_event: bool,
 }
+
+verus! {
 
 impl ParserConfig {
     /// True if the server has acknowledged the QEMU Extended Key Event
@@ -25,31 +26,43 @@ impl ParserConfig {
     pub closed spec fn extended_key_event(&self) -> bool {
         self.extended_key_event
     }
+}
 
+} // verus!
+
+#[verus_verify]
+impl ParserConfig {
     /// The configuration after the handshake: type 255 is not accepted yet.
-    pub fn new(auth: &Authenticated) -> (config: Self)
+    #[verus_spec(config =>
         ensures
             !config.extended_key_event(),
-    {
+    )]
+    pub fn new(auth: &Authenticated) -> Self {
         let _ = auth;
-        Self { extended_key_event: false }
+        Self {
+            extended_key_event: false,
+        }
     }
 
     /// Accept type 255 from now on.
-    pub fn enable_extended_key_event(&mut self)
+    #[verus_spec(
         ensures
             final(self).extended_key_event(),
-    {
+    )]
+    pub fn enable_extended_key_event(&mut self) {
         self.extended_key_event = true;
     }
 
-    pub fn extended_key_event_enabled(&self) -> (enabled: bool)
+    #[verus_spec(enabled =>
         ensures
             enabled == self.extended_key_event(),
-    {
+    )]
+    pub fn extended_key_event_enabled(&self) -> bool {
         self.extended_key_event
     }
 }
+
+verus! {
 
 /// Message types the configuration accepts.
 pub open spec fn type_enabled(message_type: u8, config: ParserConfig) -> bool {
@@ -69,7 +82,10 @@ pub open spec fn message_allowed(m: ClientMessage, config: ParserConfig) -> bool
     &&& (m is ExtendedKeyEvent ==> config.extended_key_event())
 }
 
+} // verus!
+
 /// Why a message was refused. The connection is closed in every case.
+#[verus_verify]
 #[derive(Debug, PartialEq, Eq)]
 pub enum InvalidReason {
     UnknownType(u8),
@@ -77,6 +93,8 @@ pub enum InvalidReason {
     TooManyEncodings(u16),
     CutTextTooLong(u32),
 }
+
+verus! {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParseResult {
@@ -88,9 +106,11 @@ pub enum ParseResult {
     Invalid(InvalidReason),
 }
 
+} // verus!
+
 /// Parses the message at the start of `buf`. The caller keeps the bytes it
 /// has received and calls again.
-pub fn parse_client_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResult)
+#[verus_spec(r =>
     ensures
         match r {
             // P-2, and P-4 for messages that are returned.
@@ -119,9 +139,10 @@ pub fn parse_client_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResul
                 ParseResult::Message(m2, n2) => same_message(m2, m) && n2 == n,
                 _ => false,
             },
-{
+)]
+pub fn parse_client_message(buf: &[u8], config: &ParserConfig) -> ParseResult {
     let r = parse_message(buf, config);
-    proof {
+    proof! {
         assert forall|m: ClientMessage, n: int|
             1 <= n <= buf.len() && #[trigger] encodes(m, buf@.subrange(0, n)) && message_allowed(
                 m,
@@ -139,6 +160,8 @@ pub fn parse_client_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResul
     }
     r
 }
+
+verus! {
 
 /// The length of the message that starts `b`, as far as its first bytes
 /// tell.
@@ -399,30 +422,35 @@ proof fn lemma_prefix_i32(b: Seq<u8>, n: int, i: int)
     lemma_prefix_bytes(b, n);
 }
 
-fn read_u16(buf: &[u8], i: usize) -> (r: u16)
+} // verus!
+
+#[verus_spec(r =>
     requires
         i + 2 <= buf.len(),
     ensures
         r as int == be_u16(buf@, i as int),
-{
+)]
+fn read_u16(buf: &[u8], i: usize) -> u16 {
     buf[i] as u16 * 0x100 + buf[i + 1] as u16
 }
 
-fn read_u32(buf: &[u8], i: usize) -> (r: u32)
+#[verus_spec(r =>
     requires
         i + 4 <= buf.len(),
     ensures
         r as int == be_u32(buf@, i as int),
-{
+)]
+fn read_u32(buf: &[u8], i: usize) -> u32 {
     read_u16(buf, i) as u32 * 0x1_0000 + read_u16(buf, i + 2) as u32
 }
 
-fn read_i32(buf: &[u8], i: usize) -> (r: i32)
+#[verus_spec(r =>
     requires
         i + 4 <= buf.len(),
     ensures
         r as int == be_i32(buf@, i as int),
-{
+)]
+fn read_i32(buf: &[u8], i: usize) -> i32 {
     let u = read_u32(buf, i);
     if u >= 0x8000_0000 {
         (u - 0x8000_0000) as i32 - 0x7fff_ffff - 1
@@ -431,12 +459,13 @@ fn read_i32(buf: &[u8], i: usize) -> (r: i32)
     }
 }
 
-fn read_pixel_format(buf: &[u8], i: usize) -> (f: PixelFormat)
+#[verus_spec(f =>
     requires
         i + 16 <= buf.len(),
     ensures
         pixel_format_encodes(f, buf@.subrange(i as int, i + 16)),
-{
+)]
+fn read_pixel_format(buf: &[u8], i: usize) -> PixelFormat {
     let f = PixelFormat {
         bits_per_pixel: buf[i],
         depth: buf[i + 1],
@@ -449,12 +478,9 @@ fn read_pixel_format(buf: &[u8], i: usize) -> (f: PixelFormat)
         green_shift: buf[i + 11],
         blue_shift: buf[i + 12],
     };
-    assert(pixel_format_encodes(f, buf@.subrange(i as int, i + 16)));
+    proof! { assert(pixel_format_encodes(f, buf@.subrange(i as int, i + 16))); }
     f
 }
-
-} // verus!
-
 /// For unit tests, property tests, Kani harnesses and fuzz targets only, which
 /// have no handshake to get an [`Authenticated`] value from.
 #[cfg(any(test, kani, fuzzing))]

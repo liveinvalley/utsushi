@@ -6,24 +6,29 @@
 
 use vstd::prelude::*;
 
-verus! {
-
 /// Failures older than this no longer count.
+#[verus_verify]
 pub const FAILURE_WINDOW_MS: u64 = 600_000;
 
 /// The longest delay.
+#[verus_verify]
 pub const MAX_DELAY_MS: u64 = 30_000;
 
 /// The most sources the tracker holds.
+#[verus_verify]
 pub const MAX_SOURCES: usize = 4096;
 
 /// The most failure times kept per source. The delay is constant from 6
 /// failures on, so a longer history changes nothing.
+#[verus_verify]
 pub const MAX_FAILURES_PER_SOURCE: usize = 16;
 
 /// A source address: an IPv6 address, or an IPv4 address mapped into IPv6.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source(pub u128);
+
+verus! {
 
 /// The delay for `n` failures: 0 for none, else `min(1 s × 2^(n−1), 30 s)`.
 pub open spec fn delay_ms(n: nat) -> nat {
@@ -57,12 +62,15 @@ pub proof fn lemma_delay_bounded(n: nat)
 {
 }
 
+} // verus!
+
 /// The delay the server uses.
-pub fn delay_for(n: u32) -> (d: u64)
+#[verus_spec(d =>
     ensures
         d as nat == delay_ms(n as nat),
-{
-    proof {
+)]
+pub fn delay_for(n: u32) -> u64 {
+    proof! {
         vstd::arithmetic::power2::lemma2_to64();
         if n > 6 {
             vstd::arithmetic::power2::lemma_pow2_strictly_increases(5, (n - 1) as nat);
@@ -84,6 +92,8 @@ pub fn delay_for(n: u32) -> (d: u64)
         MAX_DELAY_MS
     }
 }
+
+verus! {
 
 /// A failure at time `t` still counts at time `now`. A failure "in the future"
 /// counts too, so that a clock going backwards cannot shorten a delay.
@@ -314,18 +324,24 @@ proof fn lemma_update_counts(old: Seq<u64>, now: u64, new: Seq<u64>, m: int)
     lemma_count_remove(new, k, now);
 }
 
+} // verus!
+
 // ---- The tracker ------------------------------------------------------------
 
+#[verus_verify]
 struct Entry {
     source: Source,
     times: Vec<u64>,
 }
 
+#[verus_verify]
 pub struct FailureTracker {
     entries: Vec<Entry>,
     trusted: Vec<Source>,
     model: Ghost<Map<Source, Seq<u64>>>,
 }
+
+verus! {
 
 /// The number of failure times in `times` that count at `now`.
 fn count_times(times: &[u64], now: u64) -> (n: u32)
@@ -527,66 +543,6 @@ impl FailureTracker {
             i += 1;
         }
         false
-    }
-
-    /// The failure times of `s` as stored.
-    fn times_of(&self, s: Source) -> (r: Option<&Vec<u64>>)
-        requires
-            self.wf(),
-        ensures
-            match r {
-                Some(v) => v@ == self.times(s) && v@.len() <= MAX_FAILURES_PER_SOURCE,
-                None => self.times(s) == Seq::<u64>::empty(),
-            },
-    {
-        match self.find(s) {
-            Some(i) => Some(&self.entries[i].times),
-            None => None,
-        }
-    }
-
-    /// The number of failures of `s` that count at `now`.
-    pub fn failures(&self, s: Source, now: u64) -> (n: u32)
-        requires
-            self.wf(),
-        ensures
-            n as nat == count_in_window(self.times(s), now),
-    {
-        match self.times_of(s) {
-            Some(times) => count_times(times, now),
-            None => 0,
-        }
-    }
-
-    /// The time before which the server must not send a challenge to a new
-    /// connection from `s`.
-    pub fn not_before(&self, s: Source, now: u64) -> (t: u64)
-        requires
-            self.wf(),
-        ensures
-            t as int == if not_before_spec(self.times(s), now) <= u64::MAX {
-                not_before_spec(self.times(s), now)
-            } else {
-                u64::MAX as int
-            },
-    {
-        match self.times_of(s) {
-            Some(times) => {
-                let n = count_times(times, now);
-                if n == 0 {
-                    0
-                } else {
-                    let last = latest_time(times);
-                    let d = delay_for(n);
-                    if last > u64::MAX - d {
-                        u64::MAX
-                    } else {
-                        last + d
-                    }
-                }
-            },
-            None => 0,
-        }
     }
 
     /// The index of an entry whose latest failure is the oldest.
@@ -854,6 +810,71 @@ impl FailureTracker {
 
 } // verus!
 
+#[verus_verify]
+impl FailureTracker {
+    /// The failure times of `s` as stored.
+    #[verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some(v) => v@ == self.times(s) && v@.len() <= MAX_FAILURES_PER_SOURCE,
+                None => self.times(s) == Seq::<u64>::empty(),
+            },
+    )]
+    fn times_of(&self, s: Source) -> Option<&Vec<u64>> {
+        match self.find(s) {
+            Some(i) => Some(&self.entries[i].times),
+            None => None,
+        }
+    }
+
+    /// The number of failures of `s` that count at `now`.
+    #[verus_spec(n =>
+        requires
+            self.wf(),
+        ensures
+            n as nat == count_in_window(self.times(s), now),
+    )]
+    pub fn failures(&self, s: Source, now: u64) -> u32 {
+        match self.times_of(s) {
+            Some(times) => count_times(times, now),
+            None => 0,
+        }
+    }
+
+    /// The time before which the server must not send a challenge to a new
+    /// connection from `s`.
+    #[verus_spec(t =>
+        requires
+            self.wf(),
+        ensures
+            t as int == if not_before_spec(self.times(s), now) <= u64::MAX {
+                not_before_spec(self.times(s), now)
+            } else {
+                u64::MAX as int
+            },
+    )]
+    pub fn not_before(&self, s: Source, now: u64) -> u64 {
+        match self.times_of(s) {
+            Some(times) => {
+                let n = count_times(times, now);
+                if n == 0 {
+                    0
+                } else {
+                    let last = latest_time(times);
+                    let d = delay_for(n);
+                    if last > u64::MAX - d {
+                        u64::MAX
+                    } else {
+                        last + d
+                    }
+                }
+            }
+            None => 0,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
