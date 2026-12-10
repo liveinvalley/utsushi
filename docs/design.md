@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.1 (2026-12-06)
+Status: Draft 0.2 (2026-12-10), revised after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -92,7 +92,7 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 | `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Kani |
 | `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Kani, property tests |
 | `utsushi-simd` | Optional AVX2/NEON versions of hot loops in `utsushi-fb` | x64/arm64 | Differential tests against scalar code |
-| `utsushi` | Service, tokio networking, wiring | Windows | Integration tests |
+| `utsushi` | Service, tokio networking, wiring. The networking part (listeners, connections, frame source and input sink traits) has no Windows code and is tested on Linux with synthetic frames. | Windows (networking: any) | Integration tests |
 | `utsushi-helper` | Capture (DXGI, GDI), input injection, clipboard | Windows | Integration tests, hardware tests |
 
 Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build and are verified on Linux.
@@ -106,11 +106,17 @@ Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build
 - The helper runs as LocalSystem so that it can open the Winlogon desktop.
 - **Capture runs only while at least one View of that session has a client.** An idle helper holds no desktop duplication. (Windows limits the number of processes per session that may use desktop duplication at once.)
 - Helper exit, pipe closure or an abandoned mutex is treated as helper death; the supervisor restarts it with back-off. Connections stay open and receive a full update afterwards.
+- A helper does not survive the sign-out of its session (P0: exit code `0x40010004` on A, B and C). An exit after a logoff notification for that session is expected: it does not count toward back-off, and the next helper is started for whatever session then exists.
+- Sessions can be short-lived: an RDP reconnect creates a session that is joined to the existing one and ends within about a second (P0, C). A helper that fails to start, or exits, because its session has ended is not an error and does not count toward back-off.
+- The session kind (console / RDP) is recorded while the session is connected. A disconnected session reports the console protocol type (P0, B); it matches no selector anyway (ADR-005).
+- Whether a session is locked comes from the WTS lock and unlock notifications, never from the name of the input desktop: the console lock screen of Windows Server 2025 keeps `Default` as the input desktop (P0, C).
 
 ### 5.1 RDP on client vs server editions
 
 - Server: an RDP logon creates a separate session; the console keeps its own session (normally the logon screen).
 - Client editions: an RDP logon takes the user's session over to the remote connection; the console is attached to a different session showing the logon screen. After disconnect, `console` therefore shows the logon screen, not the user's desktop.
+- Confirmed in P0 (B): an RDP logon of another user disconnects and locks the console user's session, the console shows a new session at the logon screen, and processes in the disconnected session keep running.
+- On client editions the RDP session is drawn by the physical GPU: its output belongs to the GPU's adapter, not to the Basic Render Driver (P0, B).
 
 ## 6. Listeners and binding (ADR-004, ADR-005)
 
@@ -169,15 +175,20 @@ The helper implements a `Capture` trait with two back ends.
 - `IDXGIOutput5::DuplicateOutput1` with BGRA8; fall back to `IDXGIOutput1::DuplicateOutput`. The process is Per-Monitor-V2 DPI aware.
 - One capture thread per output. Dirty rectangles and move rectangles are taken from the frame metadata; pointer shape and position from the pointer metadata.
 - GPU-to-CPU readback uses a small ring of staging textures.
-- Error policy:
+- Before every attempt to create a duplication, the capture thread attaches to the input desktop (`OpenInputDesktop` → `SetThreadDesktop`); otherwise a start on the lock or logon screen never succeeds (P0).
+- **No picture without a present.** A frame whose `LastPresentTime` is 0 carries only pointer data; its image is black. The helper publishes a picture only from a frame with a non-zero `LastPresentTime`. After a recreation the last published picture stays in place until such a frame arrives (P0: the first frame of a new duplication, and the first one after a desktop switch, can be black).
+- Error policy (results in brackets are P0 observations):
 
 | Result | Meaning | Action |
 |---|---|---|
 | `DXGI_ERROR_WAIT_TIMEOUT` | nothing changed | not an error |
-| `DXGI_ERROR_ACCESS_LOST` | desktop switch, mode change, output change, session takeover | `OpenInputDesktop` → `SetThreadDesktop` → re-enumerate outputs → recreate duplication → full damage |
-| `DXGI_ERROR_UNSUPPORTED` | not available in this mode | wait for a desktop-switch or mode-change event and retry; use GDI meanwhile |
-| `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` | too many duplication users | use GDI, retry later |
-| `E_ACCESSDENIED` | no access to the current desktop | re-attach to the input desktop, retry |
+| `DXGI_ERROR_ACCESS_LOST` | desktop switch, mode change, output change, session takeover | re-attach to the input desktop → re-enumerate outputs → recreate duplication → full damage. If it repeats before the first frame, wait 100 ms between attempts. [Recovery 27–360 ms on A, B, C.] |
+| `DXGI_ERROR_NOT_FOUND` | the session has no output: an RDP session without a connected client | keep the last picture; retry enumeration every second and on every session-change notification for this session; no GDI. [B and C, for as long as the client was away.] |
+| `E_ACCESSDENIED` | no access to the current desktop; also returned for the whole time a Microsoft RDP client is minimised | keep the last picture; re-attach to the input desktop and retry, 100 ms apart for the first second, then every second. Not a reason to restart the helper. [B, 28 s while minimised.] |
+| `DXGI_ERROR_UNSUPPORTED` | not available in this mode | wait for a desktop-switch or mode-change event and retry; use GDI meanwhile [not seen in P0] |
+| `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` | too many duplication users in the session | use GDI, retry every 5 s. [A and B: a fifth duplicating process fails while four others run; one screen-sharing application is fine.] |
+
+- Move rectangles were never reported in P0 (0 on every platform and test). P1 measures them with window dragging and scrolling; the value of CopyRect is decided on that data in P5.
 
 ### 7.2 GDI (fallback)
 
@@ -189,8 +200,8 @@ The shared frame is the bounding box of the selected outputs in virtual-desktop 
 
 ### 7.4 Limits that cannot be fixed on the server side
 
-- A disconnected RDP session is not rendered.
-- A minimised Microsoft RDP client stops rendering of its session; frames stop arriving (time-outs, no error). This can only be changed on the client (`RemoteDesktop_SuppressWhenMinimized`).
+- A disconnected RDP session is not rendered; duplication reports `DXGI_ERROR_NOT_FOUND` until a client connects again (P0).
+- A minimised Microsoft RDP client stops rendering of its session; duplication reports `E_ACCESSDENIED` until the window is restored (P0, B; the original assumption was time-outs without an error). Viewers see a frozen picture meanwhile. This can only be changed on the client (`RemoteDesktop_SuppressWhenMinimized`). Whether GDI also freezes was not tested.
 - Protected content is blanked by the OS.
 
 ## 8. Frame transport: shared memory (ADR-007)
@@ -281,7 +292,11 @@ One per session.
 
 - Pointer: `SendInput` with absolute coordinates on the virtual desktop; scaled listeners are view-only, so no inverse scaling is needed.
 - Cursor: sent with the Cursor pseudo-encoding; clients that cannot follow remote pointer movement get the cursor drawn into the frame.
-- Ctrl+Alt+Del: `SendSAS` from the service while impersonating a token of the target session. Requires the `SoftwareSASGeneration` policy.
+- Ctrl+Alt+Del (ADR-016). P0 showed that `SendSAS` from the service with an impersonated token does not reach an RDP session. Two paths:
+  - **A user is signed in to the target session** (`WTSQueryUserToken` succeeds): the service starts a short-lived process `utsushi-helper sas` in that session with the user's token, after setting `TokenUIAccess` on it; the process calls `SendSAS(TRUE)` and exits. Works for the console (also when locked) and for RDP sessions (P0: A, B, C).
+  - **Nobody is signed in** (console logon screen): the service calls `SendSAS(FALSE)` itself, without impersonation. This reaches only the physical console, whatever session is meant (P0: B, C), so the service uses it only when the target is the session attached to the console.
+  - An RDP session with nobody signed in (logon screen without NLA) cannot receive Ctrl+Alt+Del; the request is logged and dropped.
+  - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
 - Clipboard: text only (`ServerCutText` / `ClientCutText`). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
 ## 13. Security (ADR-012)
@@ -316,7 +331,7 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 
 ### 14.1 Rules for implementers (human or AI)
 
-- Specifications (`requires`, `ensures`, `spec fn`, Kani harness bounds) are fixed by the implementation instruction. Changing one requires approval; proofs and lemmas are free.
+- Specifications (`requires`, `ensures`, `spec fn`, Kani harness bounds) are fixed by the implementation instruction. The instruction states each property in words; the first stage of the phase writes them as formal text, and the Owner approves that text before any proof work starts (ADR-015). After approval, changing one requires approval; proofs and lemmas are free.
 - `assume`, `admit`, `#[verifier::external_body]`, `#[verifier::external]` and similar escapes are allowed only in listed modules; CI fails otherwise.
 - Verified crates follow a restricted style that Verus supports (documented per phase).
 
@@ -330,6 +345,7 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 
 - Development in a Linux devcontainer (arm64 host). `cargo-xwin` cross-compiles both Windows targets for compile checks.
 - No C library dependencies; pure-Rust zlib and JPEG.
+- The C runtime is linked statically (`.cargo/config.toml`, ADR-017); no Visual C++ redistributable is installed.
 - CI (GitHub Actions, public repository):
   - Linux: Verus, Kani, unit/property tests, fuzz smoke run, `cargo-deny` (licence allow-list, no GPL).
   - `windows-latest` (x64) and `windows-11-arm`: build, integration tests, release artefacts.
@@ -351,11 +367,24 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 
 Each phase ends with the listed verification targets passing for the crates it touches.
 
+P0 ended on 2026-12-10 with "go" ([stage 6 report](p0/stage-6-report.md)). Entry condition for P3: the RDP part of the P0 procedure (sections 4 and 5) has been run on a Windows 11 Pro x64 machine (platform A) and duplication or GDI gives correct pictures there.
+
 ## 17. Assumptions to confirm in P0
 
-1. Kani and Verus install and run in the arm64 Linux devcontainer (official artefacts, else build from source, else emulated x86_64 container).
-2. Kani can analyse crates that contain `verus!` code, or harnesses must live in separate crates.
-3. Desktop duplication works as LocalSystem on: EC2 Server 2025 console (Basic Display Adapter), RDP sessions on Server 2025 and Windows 11, x64 (Intel/AMD/NVIDIA) and arm64 (Adreno).
-4. Behaviour on lock, UAC, logon screen, RDP connect/disconnect/minimise, resolution change — recorded per platform.
-5. `SendSAS` with an impersonated session token reaches an RDP session.
-6. Keysyms actually sent by Guacamole for Japanese keys and shifted symbols (measured in P1, which has the first RFB endpoint).
+Status after the P0 review (2026-12-10). Evidence: [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), and the [stage 6 report](p0/stage-6-report.md). Platforms: A = Windows 11 Home x64, AMD Radeon 610M; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
+
+| # | Assumption | Status | Result |
+|---|---|---|---|
+| 1 | Kani and Verus install and run in the arm64 Linux devcontainer (official artefacts, else build from source, else emulated x86_64 container). | **Confirmed** | Official arm64 releases of both, after moving the devcontainer to Debian 13 (glibc 2.39 needed). Clean run: Verus 58 s (almost all of it checking `vstd`), Kani 13 s. |
+| 2 | Kani can analyse crates that contain `verus!` code, or harnesses must live in separate crates. | **Confirmed** | Works in the same crate, without a workaround. |
+| 3 | Desktop duplication works as LocalSystem on: EC2 Server 2025 console (Basic Display Adapter), RDP sessions on Server 2025 and Windows 11, x64 (Intel/AMD/NVIDIA) and arm64 (Adreno). | **Confirmed in part; rest open** | Works on the C console and C RDP, the A console (AMD), the B console and B RDP (Adreno). Always `DuplicateOutput1`. **Open:** RDP on Windows 11 x64 (A, Pro machine; P3 entry condition); Intel and NVIDIA GPUs; Windows 11 26H1 (no machine). |
+| 4 | Behaviour on lock, UAC, logon screen, RDP connect/disconnect/minimise, resolution change — recorded per platform. | **Recorded; design changed** | Recovery from lock, UAC, logon screen and resolution change within 360 ms on A, B, C. Changes: §7.1 (`NOT_FOUND` without an RDP client, `E_ACCESSDENIED` while minimised, no picture without a present, duplication limit), §7.4, §5 (sign-out, short-lived sessions, lock state). Gaps listed in each platform's `matrix.md`. |
+| 5 | `SendSAS` with an impersonated session token reaches an RDP session. | **Changed** | No impersonated token reaches an RDP session. A process in the session with the user's token and the UIAccess flag, calling `SendSAS(TRUE)`, does; a call without impersonation reaches only the console. See §12.3 and ADR-016. |
+| 6 | Keysyms actually sent by Guacamole for Japanese keys and shifted symbols (measured in P1, which has the first RFB endpoint). | **Open** | Measured in P1 stage 6. |
+
+New open items from P0:
+
+7. Move rectangles: none were reported in any P0 run. P1 measures them during window dragging and scrolling (§7.1).
+8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC.
+9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016).
+10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested.

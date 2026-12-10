@@ -1,6 +1,6 @@
 # utsushi: architecture decision records
 
-Status of all records: Accepted (2026-12-06) unless noted.
+Status of all records: Accepted (2026-12-06) unless noted. Records amended after the P0 review carry an "Amended" paragraph dated 2026-12-10.
 Each record can be split into its own file under `docs/adr/` later.
 
 ---
@@ -14,6 +14,8 @@ Each record can be split into its own file under `docs/adr/` later.
 **Consequences.** RFB connections survive helper restarts. Two binaries and an IPC boundary. The helper must run as LocalSystem to reach the secure desktop.
 
 **Rejected.** A single process per session that also listens on the network (connections drop on every restart). A kernel or indirect display driver (signing, scope).
+
+**Amended (2026-12-10, P0).** Confirmed on platforms A, B and C: a process launched this way captures the `Winlogon` desktop (lock screen, UAC, logon screen) and injects input there. It ends at the sign-out of its session, so restarts at logoff are the normal case, not a failure (design §5).
 
 ---
 
@@ -34,6 +36,8 @@ Each record can be split into its own file under `docs/adr/` later.
 **Decision.** Use desktop duplication for console and RDP sessions. Fall back to GDI `BitBlt` per the error table in the design. Capture only while a client is watching.
 
 **Consequences.** Two back ends behind one trait. Assumption that duplication works in RDP sessions on supported builds must be confirmed in P0.
+
+**Amended (2026-12-10, P0).** Duplication works as LocalSystem in the console and in RDP sessions on B (Windows 11 arm64) and C (Server 2025); RDP on Windows 11 x64 is still to be tested (P3 entry condition). The error table gains `DXGI_ERROR_NOT_FOUND` (RDP session without a client) and `E_ACCESSDENIED` for a minimised Microsoft client; neither leads to GDI, because nothing is rendered. A picture is published only from a frame with a present time (design §7.1).
 
 **Rejected.** Windows.Graphics.Capture (no secure desktop; unnecessary on the supported builds).
 
@@ -66,6 +70,8 @@ Each record can be split into its own file under `docs/adr/` later.
 **Decision.** Start a helper in every interactive session when the session appears. An idle helper does not capture.
 
 **Consequences.** Fast switching. One small idle process per session.
+
+**Amended (2026-12-10, P0).** An RDP reconnect creates a session that lives for about a second. Starting a helper in it is allowed to fail; failures for sessions that have ended do not count toward back-off.
 
 ---
 
@@ -154,3 +160,42 @@ Each record can be split into its own file under `docs/adr/` later.
 ## ADR-015: Development by instruction documents
 
 **Decision.** Architecture and implementation instructions are written per phase; an AI coding assistant implements them in the devcontainer and opens one pull request per stage. Hardware verification is done by the owner. Defects found outside the instruction's scope are reported, not fixed silently.
+
+**Amended (2026-12-10, P0 review).** The instruction states each verified property in words. The first stage of a phase turns them into formal text (Verus specifications, Kani harnesses with their bounds) without proofs; the Owner approves that text in its pull request, and only then is it fixed. Reason: exact Verus and Kani text depends on type and function shapes that the Architect cannot fix in advance without writing the code.
+
+---
+
+## ADR-016: Ctrl+Alt+Del through a short-lived process in the target session
+
+Status: Accepted (2026-12-10), subject to the security review named below.
+
+**Context.** The design assumed that `SendSAS` called by the service while impersonating a token of the target session reaches that session. P0 tested eleven ways to call it on the console (CI, A, B, C) and three in RDP sessions (B, C):
+
+- No impersonated token works unless it carries the UIAccess flag; an impersonated call counts as an application, not a service.
+- A call without impersonation (`SendSAS(FALSE)`, policy 1 or 3) reaches only the physical console, whatever session is meant.
+- Impersonating a LocalSystem token of the session with the UIAccess flag works on the console but not in an RDP session.
+- A process in the session running with the user's token and the UIAccess flag, calling `SendSAS(TRUE)` (policy 2 or 3), works on the console (also locked) and in RDP sessions.
+- The service can set the UIAccess flag itself with `SetTokenInformation`; no manifest, signature or protected folder was needed. The policy takes effect at once.
+
+**Decision.**
+
+1. Target session with a signed-in user: the service takes the user's token (`WTSQueryUserToken`), sets `TokenUIAccess`, and starts `utsushi-helper sas` in that session with it. That process does nothing but call `SendSAS(TRUE)` and exit; it takes no arguments from outside the service and opens no handles it was not given.
+2. Target session without a user, attached to the console: the service calls `SendSAS(FALSE)` without impersonation.
+3. Anything else (an RDP session at its logon screen): no SAS; logged.
+4. The product requires `SoftwareSASGeneration` = 3. The service checks it at start and warns. Whether the installer sets it is decided in P6 with the Owner.
+
+**Consequences.** One more process start per Ctrl+Alt+Del, a few tens of milliseconds. The SAS path depends on a behaviour Microsoft does not document (UIAccess on an impersonated or primary token deciding the "application" case); P4 keeps the P0 comparison as an integration test so that a Windows update that changes it is noticed. A user-owned process holds the UIAccess flag for its short life. **Before P4 implements this,** the Architect reviews what other processes of the same user can do to such a process during that time (handle access, injection, window messages), and records the result here.
+
+**Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
+
+---
+
+## ADR-017: C runtime linked statically
+
+Status: Accepted (2026-12-10).
+
+**Context.** A fresh Windows installation may lack `VCRUNTIME140.dll`. P0 linked the probe with `+crt-static`; `.cargo/config.toml` applies it to every Windows binary of the workspace.
+
+**Decision.** Keep the static CRT for all product binaries.
+
+**Consequences.** The MSI does not install or depend on the Visual C++ redistributable. CRT security fixes reach users only with a new utsushi release. Cross builds print a harmless `LNK4099` warning.
