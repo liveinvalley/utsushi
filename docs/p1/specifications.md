@@ -4,7 +4,7 @@ Version 1.0 (2026-12-10), P1 stage 1. For approval by the Owner (design §14.1, 
 Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under ADR-015 (second amendment) and design §14.3.
 Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by the Owner's decision (§3.1).
 Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by the Owner under ADR-015 (second amendment); the Kani harness is removed.
-Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them.
+Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them. The Owner approved their formal text as merged with pull request #14 (2026-12-10); from then on it is fixed like that of versions 1.0 to 1.3 (§1).
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 

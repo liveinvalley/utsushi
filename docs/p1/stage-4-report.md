@@ -4,12 +4,13 @@ Date: 2026-12-10. Branch: `p1/stage-4-net`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. In the container the 18 integration tests pass (about 3 s, five runs in a row without a failure), and `scripts/verify.sh` and the fuzz targets pass. In CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request for commit `35590c5`, which adds H-4, P-6 and F-8, so the proofs pass in CI and the tests pass on Windows x64 and arm64 too.
+Merged with pull request #14 (2026-12-10). The Owner approved the formal text of H-4, P-6 and F-8 as merged (specifications §3.3); it is now fixed under rule 5. Exit criterion: tests pass in the container and in CI. In the container the 18 integration tests pass (about 3 s, five runs in a row without a failure), and `scripts/verify.sh` and the fuzz targets pass. In CI the jobs `linux`, `verify`, `fuzz`, `windows-x64` and `windows-arm64` passed on the pull request for commit `35590c5`, which adds H-4, P-6 and F-8, so the proofs pass in CI and the tests pass on Windows x64 and arm64 too.
 
 Decisions of the Owner during the stage:
 - Parallel guessing (open question 1 of the first version of this report): fix it in P1. Fixed (see "Handshake" below and choice 10).
 - Release input from a guard, so that a panicking connection task still releases its keys. Done (see "Releasing input").
 - The three verification proposals of the previous version of this report: carry them out. Done: H-4, P-6 and F-8, proved with Verus (see "Formal verification in this stage"; specifications version 1.4, instruction version 1.6).
+- The formal text of H-4, P-6 and F-8: approved as merged with pull request #14.
 
 ## Done
 
