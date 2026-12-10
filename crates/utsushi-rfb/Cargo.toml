@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The trusted cipher of P1 instruction §4.3, used only in src/des.rs.
+des = "0.9.0"
 # Must match the Verus release in .devcontainer/install-verification-tools.sh.
 vstd = "=0.0.0-2026-12-06-0432"
 
@@ -16,12 +18,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # Marks the crate for scripts/verify.sh.
 [package.metadata.verus]
 verify = true
-
-# Specifications are written, proofs are pending (P1 stage 1). scripts/verify.sh
-# checks the specifications of this crate with Verus --no-verify and compiles
-# its Kani harnesses, but proves nothing. Stage 3 removes this table.
-[package.metadata.utsushi]
-proofs-pending = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

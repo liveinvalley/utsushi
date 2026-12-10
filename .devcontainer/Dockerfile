@@ -37,6 +37,12 @@ RUN rustup component add rustfmt clippy \
 ARG CARGO_XWIN_VERSION=0.24.2
 RUN cargo install --locked "cargo-xwin@${CARGO_XWIN_VERSION}"
 
+# cargo-fuzz for the fuzz targets of utsushi-rfb (P1 instruction 3.5); keep
+# the version in step with the CI job `fuzz`. Its nightly is the one in
+# fuzz/rust-toolchain.toml, which Kani also installs below.
+ARG CARGO_FUZZ_VERSION=0.13.2
+RUN cargo install --locked "cargo-fuzz@${CARGO_FUZZ_VERSION}"
+
 # Kani and Verus: official release binaries, also used by the CI job `verify`.
 COPY install-verification-tools.sh /tmp/
 RUN bash /tmp/install-verification-tools.sh

@@ -2,9 +2,6 @@
 //!
 //! Specification text, fixed after approval (design §14.1): the property and
 //! the generator ranges. Not specification: the number of cases.
-//!
-//! The test is ignored until the code under test exists (stage 3 removes the
-//! `ignore` attribute).
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -66,7 +63,6 @@ proptest! {
     /// same holds with 0..=16 arbitrary bytes after the message (the start of
     /// the next one), since a connection buffers a stream.
     #[test]
-    #[ignore = "P1 stage 3: the code under test is a stub"]
     fn p5_round_trip(m in any_message(), trailing in vec(any::<u8>(), 0..=16)) {
         let config = ParserConfig::for_tests(true);
         let mut bytes = Vec::new();

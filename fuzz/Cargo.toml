@@ -1,0 +1,36 @@
+[package]
+name = "utsushi-rfb-fuzz"
+description = "cargo-fuzz targets for utsushi-rfb (P1 instruction 3.5)"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+utsushi-rfb = { path = "../crates/utsushi-rfb" }
+
+# A workspace of its own: the targets need a nightly compiler and libFuzzer,
+# which the main workspace does not use.
+[workspace]
+members = ["."]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[[bin]]
+name = "parser"
+path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
