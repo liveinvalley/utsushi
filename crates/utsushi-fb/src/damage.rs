@@ -16,14 +16,14 @@ use crate::rect::*;
 use crate::region::Region;
 use vstd::prelude::*;
 
-verus! {
-
 /// The most moves a [`ConnectionDamage`] queues. A move beyond it becomes damage.
+#[verus_verify]
 pub const MAX_QUEUED_MOVES: usize = 16;
 
 /// A move: the pixels of `src` were copied to the rectangle of the same size
 /// whose top-left corner is `(dst_x, dst_y)`. Source and destination may overlap;
 /// the copy behaves as if it went through a temporary buffer.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move {
     pub src: Rect,
@@ -31,23 +31,28 @@ pub struct Move {
     pub dst_y: u32,
 }
 
+#[verus_verify]
 impl Move {
     /// The destination rectangle.
-    pub const fn dst(&self) -> (r: Rect)
+    #[verus_spec(r =>
         ensures
             r == dst(*self),
-    {
+    )]
+    pub const fn dst(&self) -> Rect {
         Rect::new(self.dst_x, self.dst_y, self.src.w, self.src.h)
     }
 }
 
 /// What a connection sends next: first the moves in order (as CopyRect), then
 /// the damage (as pixel data read from the current frame).
+#[verus_verify]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Update {
     pub moves: Vec<Move>,
     pub damage: Vec<Rect>,
 }
+
+verus! {
 
 // ---- Predicates (fixed by approval) ------------------------------------------
 
@@ -311,14 +316,19 @@ proof fn lemma_damage_step(
     }
 }
 
+} // verus!
+
 // ---- ConnectionDamage ----------------------------------------------------------
 
 /// Pending damage and queued moves of one connection.
+#[verus_verify]
 #[derive(Clone, Debug)]
 pub struct ConnectionDamage {
     damage: Region,
     moves: Vec<Move>,
 }
+
+verus! {
 
 impl ConnectionDamage {
     /// The frame size; given its meaning by [`ConnectionDamage::size`].
@@ -354,63 +364,6 @@ impl ConnectionDamage {
                 #[trigger] self.damage_spec()[i],
                 self.size_spec(),
             )
-    }
-
-    /// A new connection in a frame of the given size. The whole frame is damage,
-    /// because the client has nothing yet.
-    pub fn new(size: FrameSize) -> (r: Self)
-        ensures
-            r.wf(),
-            r.inside(),
-            r.size_spec() == size,
-            r.moves_spec() == Seq::<Move>::empty(),
-            forall|client: Pixels, server: Pixels|
-                #[trigger] in_sync(r.moves_spec(), r.damage_spec(), size, client, server),
-    {
-        let mut damage = Region::new(size);
-        damage.add(size.full());
-        proof {
-            assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
-                damage.rects_spec(),
-                px,
-                py,
-            ) by {
-                assert(covers(frame_rect(size), px, py));
-            }
-            lemma_full_damage(Seq::<Move>::empty(), damage.rects_spec(), size);
-        }
-        Self { damage, moves: Vec::new() }
-    }
-
-    pub fn size(&self) -> (r: FrameSize)
-        ensures
-            r == self.size_spec(),
-    {
-        self.damage.size()
-    }
-
-    /// The pending damage.
-    pub fn pending_damage(&self) -> (r: &[Rect])
-        ensures
-            r@ == self.damage_spec(),
-    {
-        self.damage.rects()
-    }
-
-    /// The queued moves, oldest first.
-    pub fn queued_moves(&self) -> (r: &[Move])
-        ensures
-            r@ == self.moves_spec(),
-    {
-        self.moves.as_slice()
-    }
-
-    /// True if [`Self::take_update`] would return anything.
-    pub fn has_update(&self) -> (r: bool)
-        ensures
-            r == (self.moves_spec().len() > 0 || self.damage_spec().len() > 0),
-    {
-        !self.moves.is_empty() || !self.damage.is_empty()
     }
 
     /// One captured frame. Each move in order: if its source or destination is
@@ -769,10 +722,80 @@ impl ConnectionDamage {
             }
         }
     }
+}
+
+} // verus!
+
+#[verus_verify]
+impl ConnectionDamage {
+    /// A new connection in a frame of the given size. The whole frame is damage,
+    /// because the client has nothing yet.
+    #[verus_spec(r =>
+        ensures
+            r.wf(),
+            r.inside(),
+            r.size_spec() == size,
+            r.moves_spec() == Seq::<Move>::empty(),
+            forall|client: Pixels, server: Pixels|
+                #[trigger] in_sync(r.moves_spec(), r.damage_spec(), size, client, server),
+    )]
+    pub fn new(size: FrameSize) -> Self {
+        let mut damage = Region::new(size);
+        damage.add(size.full());
+        proof! {
+            assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
+                damage.rects_spec(),
+                px,
+                py,
+            ) by {
+                assert(covers(frame_rect(size), px, py));
+            }
+            lemma_full_damage(Seq::<Move>::empty(), damage.rects_spec(), size);
+        }
+        Self {
+            damage,
+            moves: Vec::new(),
+        }
+    }
+
+    #[verus_spec(r =>
+        ensures
+            r == self.size_spec(),
+    )]
+    pub fn size(&self) -> FrameSize {
+        self.damage.size()
+    }
+
+    /// The pending damage.
+    #[verus_spec(r =>
+        ensures
+            r@ == self.damage_spec(),
+    )]
+    pub fn pending_damage(&self) -> &[Rect] {
+        self.damage.rects()
+    }
+
+    /// The queued moves, oldest first.
+    #[verus_spec(r =>
+        ensures
+            r@ == self.moves_spec(),
+    )]
+    pub fn queued_moves(&self) -> &[Move] {
+        self.moves.as_slice()
+    }
+
+    /// True if [`Self::take_update`] would return anything.
+    #[verus_spec(r =>
+        ensures
+            r == (self.moves_spec().len() > 0 || self.damage_spec().len() > 0),
+    )]
+    pub fn has_update(&self) -> bool {
+        !self.moves.is_empty() || !self.damage.is_empty()
+    }
 
     /// Non-incremental request or pixel-format change: drops all moves and
     /// makes the whole frame damage.
-    pub fn on_full(&mut self)
+    #[verus_spec(
         requires
             old(self).wf(),
         ensures
@@ -788,11 +811,12 @@ impl ConnectionDamage {
                     client,
                     server,
                 ),
-    {
+    )]
+    pub fn on_full(&mut self) {
         let size = self.damage.size();
         let mut damage = Region::new(size);
         damage.add(size.full());
-        proof {
+        proof! {
             assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
                 damage.rects_spec(),
                 px,
@@ -807,7 +831,7 @@ impl ConnectionDamage {
     }
 
     /// Frame size change: as [`Self::on_full`], for a frame of the new size.
-    pub fn on_resize(&mut self, size: FrameSize)
+    #[verus_spec(
         requires
             old(self).wf(),
         ensures
@@ -817,10 +841,11 @@ impl ConnectionDamage {
             final(self).moves_spec() == Seq::<Move>::empty(),
             forall|client: Pixels, server: Pixels|
                 #[trigger] in_sync(final(self).moves_spec(), final(self).damage_spec(), size, client, server),
-    {
+    )]
+    pub fn on_resize(&mut self, size: FrameSize) {
         let mut damage = Region::new(size);
         damage.add(size.full());
-        proof {
+        proof! {
             assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
                 damage.rects_spec(),
                 px,
@@ -835,7 +860,7 @@ impl ConnectionDamage {
     }
 
     /// Returns the queued moves in order, then the damage; empties both.
-    pub fn take_update(&mut self) -> (r: Update)
+    #[verus_spec(r =>
         requires
             old(self).wf(),
         ensures
@@ -853,11 +878,12 @@ impl ConnectionDamage {
             final(self).size_spec() == old(self).size_spec(),
             final(self).moves_spec() == Seq::<Move>::empty(),
             final(self).damage_spec() == Seq::<Rect>::empty(),
-    {
+    )]
+    pub fn take_update(&mut self) -> Update {
         let mut moves = Vec::new();
         core::mem::swap(&mut self.moves, &mut moves);
         let damage = self.damage.take();
-        proof {
+        proof! {
             assert(moves@ == old(self).moves_spec());
             assert forall|i: int| 0 <= i < moves@.len() implies !empty(#[trigger] moves@[i].src)
                 && move_inside(moves@[i], old(self).size_spec()) by {
@@ -873,5 +899,3 @@ impl ConnectionDamage {
         Update { moves, damage }
     }
 }
-
-} // verus!

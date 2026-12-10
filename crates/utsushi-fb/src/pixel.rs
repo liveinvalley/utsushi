@@ -9,9 +9,8 @@ use crate::frame::{FRAME_BYTES_PER_PIXEL, FrameRef};
 use crate::rect::*;
 use vstd::prelude::*;
 
-verus! {
-
 /// An RFB pixel format as the client sent it (RFC 6143 §7.4), not yet checked.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelFormat {
     pub bits_per_pixel: u8,
@@ -25,6 +24,8 @@ pub struct PixelFormat {
     pub green_shift: u8,
     pub blue_shift: u8,
 }
+
+verus! {
 
 // ---- Predicates (fixed by approval) ------------------------------------------
 
@@ -56,37 +57,46 @@ pub open spec fn clipped_len(r: Rect, size: FrameSize, horizontal: bool) -> int 
     if end > start { end - start } else { 0 }
 }
 
+} // verus!
+
 // ---- Formats and conversion (F-5) ---------------------------------------------
 
 /// A pixel format accepted by [`PixelFormat::validate`].
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValidPixelFormat(PixelFormat);
 
+#[verus_verify]
 impl PixelFormat {
     /// Accepts the format only if true-colour is set, bits per pixel is 8, 16
     /// or 32, depth is 1 to bits per pixel, and for every channel the shift is
     /// less than bits per pixel and `max << shift` is below `2^bits_per_pixel`.
-    pub fn validate(&self) -> (r: Option<ValidPixelFormat>)
+    #[verus_spec(r =>
         ensures
             r.is_some() == format_is_valid(*self),
             r matches Some(v) ==> v.format_spec() == *self,
-    {
+    )]
+    pub fn validate(&self) -> Option<ValidPixelFormat> {
         let bpp = self.bits_per_pixel;
-        if !self.true_colour || !(bpp == 8 || bpp == 16 || bpp == 32) || self.depth < 1 || self.depth
-            > bpp {
+        if !self.true_colour
+            || !(bpp == 8 || bpp == 16 || bpp == 32)
+            || self.depth < 1
+            || self.depth > bpp
+        {
             return None;
         }
-        if channel_fits_exec(self.red_max, self.red_shift, bpp) && channel_fits_exec(
-            self.green_max,
-            self.green_shift,
-            bpp,
-        ) && channel_fits_exec(self.blue_max, self.blue_shift, bpp) {
+        if channel_fits_exec(self.red_max, self.red_shift, bpp)
+            && channel_fits_exec(self.green_max, self.green_shift, bpp)
+            && channel_fits_exec(self.blue_max, self.blue_shift, bpp)
+        {
             Some(ValidPixelFormat(*self))
         } else {
             None
         }
     }
 }
+
+verus! {
 
 impl ValidPixelFormat {
     /// The format; given its meaning by [`ValidPixelFormat::format`].
@@ -100,34 +110,44 @@ impl ValidPixelFormat {
     closed spec fn inv(&self) -> bool {
         format_is_valid(self.0)
     }
+}
 
+} // verus!
+
+#[verus_verify]
+impl ValidPixelFormat {
     /// The acceptance rule holds for every valid format (the type invariant).
     /// Does nothing at run time; makes the invariant available to callers' proofs.
     #[inline(always)]
-    pub(crate) fn prove_valid(&self)
+    #[verus_spec(
         ensures
             format_is_valid(self.format_spec()),
-    {
-        proof {
+    )]
+    pub(crate) fn prove_valid(&self) {
+        proof! {
             use_type_invariant(self);
         }
     }
 
-    pub fn format(&self) -> (r: &PixelFormat)
+    #[verus_spec(r =>
         ensures
             *r == self.format_spec(),
-    {
+    )]
+    pub fn format(&self) -> &PixelFormat {
         &self.0
     }
 
     /// 1, 2 or 4.
-    pub fn bytes_per_pixel(&self) -> (r: usize)
+    #[verus_spec(r =>
         ensures
             r == self.format_spec().bits_per_pixel / 8,
-    {
+    )]
+    pub fn bytes_per_pixel(&self) -> usize {
         (self.0.bits_per_pixel / 8) as usize
     }
 }
+
+verus! {
 
 /// Appends the pixels of `rect` clipped to the frame, row by row, in `format`.
 /// Each channel value is `(v * max + 127) / 255` for the 8-bit source value
@@ -236,15 +256,18 @@ pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out:
     }
 }
 
+} // verus!
+
 /// `2^n`.
-fn pow2_exec(n: u8) -> (r: u64)
+#[verus_spec(r =>
     requires
         n <= 32,
     ensures
         r == vstd::arithmetic::power2::pow2(n as nat),
         r <= 0x1_0000_0000,
-{
-    proof {
+)]
+fn pow2_exec(n: u8) -> u64 {
+    proof! {
         vstd::arithmetic::power2::lemma2_to64();
         if n < 32 {
             vstd::arithmetic::power2::lemma_pow2_strictly_increases(n as nat, 32);
@@ -255,18 +278,19 @@ fn pow2_exec(n: u8) -> (r: u64)
 }
 
 /// The channel rule of [`channel_fits`], for bits per pixel up to 32.
-fn channel_fits_exec(max: u16, shift: u8, bits_per_pixel: u8) -> (r: bool)
+#[verus_spec(r =>
     requires
         bits_per_pixel <= 32,
     ensures
         r == channel_fits(max, shift, bits_per_pixel),
-{
+)]
+fn channel_fits_exec(max: u16, shift: u8, bits_per_pixel: u8) -> bool {
     if shift >= bits_per_pixel {
         return false;
     }
     let p = pow2_exec(shift);
     let limit = pow2_exec(bits_per_pixel);
-    proof {
+    proof! {
         vstd::arithmetic::mul::lemma_mul_upper_bound(max as int, 0xffff, p as int, 0x1_0000_0000);
     }
     (max as u64) * p < limit
@@ -274,13 +298,15 @@ fn channel_fits_exec(max: u16, shift: u8, bits_per_pixel: u8) -> (r: bool)
 
 /// Appends one pixel with the 8-bit channel values `b`, `g`, `r` in `format`:
 /// `bits_per_pixel / 8` bytes.
-pub(crate) fn encode_pixel(b: u8, g: u8, r: u8, format: &ValidPixelFormat, out: &mut Vec<u8>)
+#[verus_spec(
     ensures
         final(out)@.len() == old(out)@.len() + format.format_spec().bits_per_pixel / 8,
-{
+)]
+pub(crate) fn encode_pixel(b: u8, g: u8, r: u8, format: &ValidPixelFormat, out: &mut Vec<u8>) {
     format.prove_valid();
     let f = format.format();
-    let value = (channel(r, f.red_max) << f.red_shift) | (channel(g, f.green_max) << f.green_shift)
+    let value = (channel(r, f.red_max) << f.red_shift)
+        | (channel(g, f.green_max) << f.green_shift)
         | (channel(b, f.blue_max) << f.blue_shift);
     if f.bits_per_pixel == 8 {
         out.push(value as u8);
@@ -313,16 +339,15 @@ pub(crate) fn encode_pixel(b: u8, g: u8, r: u8, format: &ValidPixelFormat, out: 
 }
 
 /// `(v * max + 127) / 255`.
-fn channel(v: u8, max: u16) -> (r: u32)
+#[verus_spec(r =>
     ensures
         r <= max,
-{
-    proof {
+)]
+fn channel(v: u8, max: u16) -> u32 {
+    proof! {
         vstd::arithmetic::mul::lemma_mul_upper_bound(v as int, 255, max as int, 0xffff);
         vstd::arithmetic::mul::lemma_mul_inequality(v as int, 255, max as int);
         vstd::arithmetic::div_mod::lemma_div_is_ordered((v as int * max as int + 127) as int, 255 * max as int + 127, 255);
     }
     (v as u32 * max as u32 + 127) / 255
 }
-
-} // verus!

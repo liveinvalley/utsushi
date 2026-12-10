@@ -8,11 +8,12 @@ use crate::frame::{FRAME_BYTES_PER_PIXEL, FrameRef};
 use crate::rect::*;
 use vstd::prelude::*;
 
-verus! {
-
 /// Tiles are `TILE_SIZE` × `TILE_SIZE` pixels, aligned to multiples of
 /// `TILE_SIZE`, clipped at the right and bottom edges of the frame.
+#[verus_verify]
 pub const TILE_SIZE: u32 = 64;
+
+verus! {
 
 /// The pixel `(px, py)` differs in any of its 4 bytes between two frames with
 /// the same stride. Fixed by approval.
