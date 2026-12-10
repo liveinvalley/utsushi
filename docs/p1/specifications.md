@@ -6,7 +6,7 @@ This document maps each verified property of the [P1 instruction](../instruction
 
 ## 1. What is fixed by approval
 
-After approval, a change to any of the following needs the Owner's approval (P1 instruction §2 rule 5). Stages 2 and 3 may change them only to fix syntax that does not compile, and must list each such change in their report.
+After approval, a change to any of the following needs the Owner's approval (P1 instruction §2 rule 5). Stages 2 and 3 may change them only to fix syntax that does not compile, listing each such change in their report, or through rule 5: new formal text, possibly with another tool, that is at least as strong, proposed with evidence and approved before the implementation changes (ADR-015, second amendment).
 
 | Kind | Fixed | Not fixed (free for stages 2 and 3) |
 |---|---|---|

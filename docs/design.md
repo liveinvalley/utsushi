@@ -332,6 +332,7 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 ### 14.1 Rules for implementers (human or AI)
 
 - Specifications (`requires`, `ensures`, `spec fn`, Kani harness bounds) are fixed by the implementation instruction. The instruction states each property in words; the first stage of the phase writes them as formal text, and the Owner approves that text before any proof work starts (ADR-015). After approval, changing one requires approval; proofs and lemmas are free.
+- What a property claims is fixed; the tool and the formal text may change, never to a weaker claim, through a pull request with evidence and a strength comparison that the Owner approves before the implementation is rewritten (ADR-015, second amendment). The tools in the table above are recommendations (ADR-011).
 - `assume`, `admit`, `#[verifier::external_body]`, `#[verifier::external]` and similar escapes are allowed only in listed modules; CI fails otherwise.
 - Verified crates follow a restricted style that Verus supports (documented per phase).
 
@@ -340,6 +341,7 @@ Not verified (trusted): Windows and DXGI behaviour, third-party crates, the veri
 - Product build: stable Rust.
 - Verus and Kani: versions pinned in the devcontainer definition and in CI.
 - Verification runs in the arm64 Linux devcontainer and on x86_64 Linux in CI.
+- Limits: `scripts/verify.sh` caps each process at 8 GB of virtual memory (`VERIFY_MEMORY_LIMIT_GB`), because an unbounded CBMC run can take down the whole devcontainer VM. A harness that needs more, or more than 30 minutes, does not fit its tool (ADR-015, second amendment).
 
 ## 15. Build, CI, distribution
 
