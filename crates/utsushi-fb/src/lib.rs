@@ -2,6 +2,20 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cursor;
+pub mod damage;
+pub mod frame;
+pub mod pixel;
+pub mod rect;
+pub mod region;
+pub mod tile;
+
+#[cfg(kani)]
+mod proofs;
+
+#[cfg(test)]
+mod properties;
+
 #[cfg(test)]
 mod tests {
     #[test]

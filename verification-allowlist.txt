@@ -1,0 +1,5 @@
+# Files allowed to contain proof escapes (scripts/check-proof-escapes.sh).
+# One repository-relative path per line; each with a comment giving the reason.
+
+# Third-party cipher: the wrapper around the `des` crate (P1 instruction §4.3).
+crates/utsushi-rfb/src/des.rs
