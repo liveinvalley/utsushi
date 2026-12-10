@@ -1,0 +1,24 @@
+[package]
+name = "utsushi-helper"
+description = "Capture (DXGI, GDI) and input injection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Windows only: on other platforms the crate is empty, so that the workspace
+# still builds and tests on Linux.
+[target.'cfg(windows)'.dependencies]
+tracing = "0.1"
+utsushi = { path = "../utsushi" }
+utsushi-fb = { path = "../utsushi-fb" }
+windows = { version = "=0.101.0", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

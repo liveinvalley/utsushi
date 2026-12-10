@@ -1,0 +1,20 @@
+[package]
+name = "utsushi-solo"
+description = "P1: one process that captures its own session and serves it over RFB (throw-away code)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1.54", features = ["net", "rt-multi-thread", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "registry", "std"] }
+utsushi = { path = "../../crates/utsushi" }
+utsushi-helper = { path = "../../crates/utsushi-helper" }
+
+# The CI test (P1 instruction 5.5) reuses the stage 4 test client.
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+utsushi-fb = { path = "../../crates/utsushi-fb" }
+utsushi-rfb = { path = "../../crates/utsushi-rfb" }

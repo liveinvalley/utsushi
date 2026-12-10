@@ -1,0 +1,396 @@
+//! The temporary keyboard mapping of P1 (instruction 5.3). Replaced in P4 by
+//! the layout table of design §12.1; kept small on purpose.
+//!
+//! Each connection has a [`ConnectionKeys`]: what it holds down and what was
+//! injected for it, so that a key is released the way it was pressed, and
+//! everything a closing connection held can be released.
+
+use std::collections::HashMap;
+
+/// One key as the system receives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Injection {
+    /// A set 1 (XT) scancode; `extended` adds the 0xE0 prefix.
+    Scancode { code: u16, extended: bool },
+    /// A Windows virtual key.
+    Virtual(u16),
+    /// One UTF-16 code unit (`KEYEVENTF_UNICODE`).
+    Unicode(u16),
+}
+
+/// Windows virtual-key codes used here.
+pub mod vk {
+    pub const BACK: u16 = 0x08;
+    pub const TAB: u16 = 0x09;
+    pub const RETURN: u16 = 0x0D;
+    pub const PAUSE: u16 = 0x13;
+    pub const CAPITAL: u16 = 0x14;
+    pub const ESCAPE: u16 = 0x1B;
+    pub const PRIOR: u16 = 0x21;
+    pub const NEXT: u16 = 0x22;
+    pub const END: u16 = 0x23;
+    pub const HOME: u16 = 0x24;
+    pub const LEFT: u16 = 0x25;
+    pub const UP: u16 = 0x26;
+    pub const RIGHT: u16 = 0x27;
+    pub const DOWN: u16 = 0x28;
+    pub const SNAPSHOT: u16 = 0x2C;
+    pub const INSERT: u16 = 0x2D;
+    pub const DELETE: u16 = 0x2E;
+    pub const LWIN: u16 = 0x5B;
+    pub const RWIN: u16 = 0x5C;
+    pub const F1: u16 = 0x70;
+    pub const LSHIFT: u16 = 0xA0;
+    pub const RSHIFT: u16 = 0xA1;
+    pub const LCONTROL: u16 = 0xA2;
+    pub const RCONTROL: u16 = 0xA3;
+    pub const LMENU: u16 = 0xA4;
+    pub const RMENU: u16 = 0xA5;
+}
+
+/// Keysyms of the modifiers that make printable keys shortcuts (5.3, item 3):
+/// Control, Alt and Super, left and right.
+const SHORTCUT_MODIFIERS: [u32; 6] = [0xFFE3, 0xFFE4, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC];
+
+/// The fixed table of non-printing keys (5.3, item 2): keysym to virtual key.
+fn non_printing(keysym: u32) -> Option<u16> {
+    Some(match keysym {
+        0xFF0D => vk::RETURN,
+        0xFF08 => vk::BACK,
+        0xFF09 => vk::TAB,
+        0xFF1B => vk::ESCAPE,
+        0xFFFF => vk::DELETE,
+        0xFF63 => vk::INSERT,
+        0xFF50 => vk::HOME,
+        0xFF57 => vk::END,
+        0xFF55 => vk::PRIOR,
+        0xFF56 => vk::NEXT,
+        0xFF51 => vk::LEFT,
+        0xFF52 => vk::UP,
+        0xFF53 => vk::RIGHT,
+        0xFF54 => vk::DOWN,
+        // F1 to F12 are consecutive in both.
+        0xFFBE..=0xFFC9 => vk::F1 + (keysym - 0xFFBE) as u16,
+        0xFFE1 => vk::LSHIFT,
+        0xFFE2 => vk::RSHIFT,
+        0xFFE3 => vk::LCONTROL,
+        0xFFE4 => vk::RCONTROL,
+        0xFFE9 => vk::LMENU,
+        0xFFEA => vk::RMENU,
+        0xFFEB => vk::LWIN,
+        0xFFEC => vk::RWIN,
+        0xFFE5 => vk::CAPITAL,
+        _ => return None,
+    })
+}
+
+/// The character of a printable keysym: Latin-1 (`0x20..=0x7E`,
+/// `0xA0..=0xFF`) and Unicode keysyms (`0x01000000` plus the code point).
+fn printable(keysym: u32) -> Option<char> {
+    let code = match keysym {
+        0x20..=0x7E | 0xA0..=0xFF => keysym,
+        0x0100_0000..=0x0110_FFFF => keysym - 0x0100_0000,
+        _ => return None,
+    };
+    char::from_u32(code).filter(|c| !c.is_control())
+}
+
+/// The key for an Extended Key Event keycode (5.3, item 1), following the
+/// community RFB specification, "QEMU Extended Key Event Message": a one-byte
+/// XT scancode below 0x7F as is, an 0xE0-prefixed one as its second byte with
+/// the high bit set, Print/SysRq as 0x54 (0xB7 accepted too), Pause/Break as
+/// 0xC6. Print and Pause are sent as virtual keys, because their scancode
+/// sequences are longer than one 0xE0-prefixed byte.
+fn keycode(code: u32) -> Option<Injection> {
+    Some(match code {
+        0x54 | 0xB7 => Injection::Virtual(vk::SNAPSHOT),
+        0xC6 => Injection::Virtual(vk::PAUSE),
+        0x01..=0x7F => Injection::Scancode {
+            code: code as u16,
+            extended: false,
+        },
+        0x81..=0xFF => Injection::Scancode {
+            code: (code & 0x7F) as u16,
+            extended: true,
+        },
+        _ => return None,
+    })
+}
+
+/// What a client holds down, keyed by what it sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Held {
+    Keysym(u32),
+    Keycode(u32),
+}
+
+/// The keys of one connection.
+#[derive(Debug, Default)]
+pub struct ConnectionKeys {
+    held: HashMap<Held, Vec<Injection>>,
+}
+
+/// Key presses and releases to inject, in order. `None`: not mapped (logged and
+/// dropped by the caller).
+pub type Injections = Option<Vec<(Injection, bool)>>;
+
+impl ConnectionKeys {
+    fn shortcut_held(&self) -> bool {
+        SHORTCUT_MODIFIERS
+            .iter()
+            .any(|k| self.held.contains_key(&Held::Keysym(*k)))
+    }
+
+    /// RFB KeyEvent. `virtual_key_for` gives the virtual key that types a
+    /// UTF-16 code unit on the active layout (`VkKeyScanExW`).
+    pub fn key(
+        &mut self,
+        keysym: u32,
+        down: bool,
+        virtual_key_for: impl FnOnce(u16) -> Option<u16>,
+    ) -> Injections {
+        let held = Held::Keysym(keysym);
+        if !down {
+            return Some(self.release(held));
+        }
+        if let Some(keys) = self.held.get(&held) {
+            // Auto-repeat: press the same keys again.
+            return Some(keys.iter().map(|&k| (k, true)).collect());
+        }
+        let keys = if let Some(vk) = non_printing(keysym) {
+            vec![Injection::Virtual(vk)]
+        } else {
+            let c = printable(keysym)?;
+            let mut units = [0u16; 2];
+            let units = c.encode_utf16(&mut units);
+            let shortcut = match units {
+                [unit] if self.shortcut_held() => virtual_key_for(*unit),
+                _ => None,
+            };
+            match shortcut {
+                Some(vk) => vec![Injection::Virtual(vk)],
+                None => units.iter().map(|&u| Injection::Unicode(u)).collect(),
+            }
+        };
+        Some(self.press(held, keys))
+    }
+
+    /// QEMU Extended Key Event: the keycode decides; the keysym is not used.
+    pub fn extended_key(&mut self, keycode_value: u32, down: bool) -> Injections {
+        let held = Held::Keycode(keycode_value);
+        if !down {
+            return Some(self.release(held));
+        }
+        if let Some(keys) = self.held.get(&held) {
+            return Some(keys.iter().map(|&k| (k, true)).collect());
+        }
+        let key = keycode(keycode_value)?;
+        Some(self.press(held, vec![key]))
+    }
+
+    fn press(&mut self, held: Held, keys: Vec<Injection>) -> Vec<(Injection, bool)> {
+        let presses = keys.iter().map(|&k| (k, true)).collect();
+        self.held.insert(held, keys);
+        presses
+    }
+
+    /// Releases what `held` pressed, last first; nothing if it is not held
+    /// (its press was dropped, or the client sent a release only).
+    fn release(&mut self, held: Held) -> Vec<(Injection, bool)> {
+        self.held
+            .remove(&held)
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .map(|k| (k, false))
+            .collect()
+    }
+
+    /// Everything still held, released: for a closing connection.
+    pub fn release_all(&mut self) -> Vec<(Injection, bool)> {
+        self.held
+            .drain()
+            .flat_map(|(_, keys)| keys.into_iter().rev().map(|k| (k, false)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Injection::*;
+
+    fn no_layout(_: u16) -> Option<u16> {
+        panic!("the layout must not be asked")
+    }
+
+    #[test]
+    fn non_printing_keys_use_the_table() {
+        let mut k = ConnectionKeys::default();
+        assert_eq!(
+            k.key(0xFF0D, true, no_layout),
+            Some(vec![(Virtual(vk::RETURN), true)])
+        );
+        assert_eq!(
+            k.key(0xFF0D, false, no_layout),
+            Some(vec![(Virtual(vk::RETURN), false)])
+        );
+        assert_eq!(
+            k.key(0xFFBE, true, no_layout),
+            Some(vec![(Virtual(0x70), true)])
+        );
+        assert_eq!(
+            k.key(0xFFC9, true, no_layout),
+            Some(vec![(Virtual(0x7B), true)])
+        );
+        assert_eq!(
+            k.key(0xFF53, true, no_layout),
+            Some(vec![(Virtual(vk::RIGHT), true)])
+        );
+        assert_eq!(
+            k.key(0xFFEC, true, no_layout),
+            Some(vec![(Virtual(vk::RWIN), true)])
+        );
+    }
+
+    #[test]
+    fn printable_keys_are_unicode_without_shortcut_modifiers() {
+        let mut k = ConnectionKeys::default();
+        // Shift is not a shortcut modifier: the shifted symbol is typed.
+        k.key(0xFFE1, true, no_layout);
+        assert_eq!(
+            k.key(u32::from(b'!'), true, no_layout),
+            Some(vec![(Unicode(0x21), true)])
+        );
+        assert_eq!(
+            k.key(u32::from(b'!'), false, no_layout),
+            Some(vec![(Unicode(0x21), false)])
+        );
+        // Latin-1 and a Unicode keysym outside the BMP (two code units).
+        assert_eq!(
+            k.key(0xE9, true, no_layout),
+            Some(vec![(Unicode(0xE9), true)])
+        );
+        assert_eq!(
+            k.key(0x0101_F600, true, no_layout),
+            Some(vec![(Unicode(0xD83D), true), (Unicode(0xDE00), true)])
+        );
+        assert_eq!(
+            k.key(0x0101_F600, false, no_layout),
+            Some(vec![(Unicode(0xDE00), false), (Unicode(0xD83D), false)])
+        );
+    }
+
+    #[test]
+    fn shortcuts_use_the_layout() {
+        let mut k = ConnectionKeys::default();
+        k.key(0xFFE3, true, no_layout); // Control_L
+        let asked = std::cell::Cell::new(None);
+        let layout = |u| {
+            asked.set(Some(u));
+            Some(0x41)
+        };
+        assert_eq!(
+            k.key(u32::from(b'a'), true, layout),
+            Some(vec![(Virtual(0x41), true)])
+        );
+        assert_eq!(asked.get(), Some(u16::from(b'a')));
+        // Released as pressed, even after Control went up first.
+        k.key(0xFFE3, false, no_layout);
+        assert_eq!(
+            k.key(u32::from(b'a'), false, no_layout),
+            Some(vec![(Virtual(0x41), false)])
+        );
+        // A character the layout cannot type falls back to Unicode.
+        k.key(0xFFE9, true, no_layout); // Alt_L
+        assert_eq!(
+            k.key(0xE9, true, |_| None),
+            Some(vec![(Unicode(0xE9), true)])
+        );
+    }
+
+    #[test]
+    fn other_keysyms_are_dropped() {
+        let mut k = ConnectionKeys::default();
+        for keysym in [0x04A1, 0x20AC, 0xFF8D, 0xFE03, 0x1F, 0x7F, 0x0100_0007] {
+            assert_eq!(k.key(keysym, true, no_layout), None, "{keysym:#x}");
+            assert_eq!(k.key(keysym, false, no_layout), Some(vec![]), "{keysym:#x}");
+        }
+    }
+
+    #[test]
+    fn extended_key_events_use_the_keycode() {
+        let mut k = ConnectionKeys::default();
+        let sc = |code, extended| Scancode { code, extended };
+        // The examples of the community specification.
+        assert_eq!(
+            k.extended_key(0x1E, true),
+            Some(vec![(sc(0x1E, false), true)])
+        );
+        assert_eq!(
+            k.extended_key(0x1E, false),
+            Some(vec![(sc(0x1E, false), false)])
+        );
+        assert_eq!(
+            k.extended_key(0xCD, true),
+            Some(vec![(sc(0x4D, true), true)])
+        );
+        assert_eq!(
+            k.extended_key(0xCD, false),
+            Some(vec![(sc(0x4D, true), false)])
+        );
+        assert_eq!(
+            k.extended_key(0x54, true),
+            Some(vec![(Virtual(vk::SNAPSHOT), true)])
+        );
+        assert_eq!(
+            k.extended_key(0xB7, true),
+            Some(vec![(Virtual(vk::SNAPSHOT), true)])
+        );
+        assert_eq!(
+            k.extended_key(0xC6, true),
+            Some(vec![(Virtual(vk::PAUSE), true)])
+        );
+        // Japanese keys: Hankaku/Zenkaku 0x29, Muhenkan 0x7B, Ro 0x73.
+        assert_eq!(
+            k.extended_key(0x29, true),
+            Some(vec![(sc(0x29, false), true)])
+        );
+        assert_eq!(
+            k.extended_key(0x7B, true),
+            Some(vec![(sc(0x7B, false), true)])
+        );
+        for code in [0, 0x80, 0x100, 0xE04D] {
+            assert_eq!(k.extended_key(code, true), None, "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn repeat_and_release_all() {
+        let mut k = ConnectionKeys::default();
+        k.key(0xFFE1, true, no_layout);
+        k.key(u32::from(b'x'), true, no_layout);
+        assert_eq!(
+            k.key(u32::from(b'x'), true, no_layout),
+            Some(vec![(Unicode(0x78), true)])
+        );
+        k.extended_key(0xCB, true);
+        let mut released = k.release_all();
+        released.sort_by_key(|(i, _)| format!("{i:?}"));
+        assert_eq!(
+            released,
+            vec![
+                (
+                    Scancode {
+                        code: 0x4B,
+                        extended: true
+                    },
+                    false
+                ),
+                (Unicode(0x78), false),
+                (Virtual(vk::LSHIFT), false),
+            ]
+        );
+        assert!(k.release_all().is_empty());
+    }
+}
