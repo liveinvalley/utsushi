@@ -11,9 +11,8 @@
 use crate::pixel::{ValidPixelFormat, encode_pixel};
 use vstd::prelude::*;
 
-verus! {
-
 /// This crate's copy of `DXGI_OUTDUPL_POINTER_SHAPE_TYPE`.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerShapeType {
     /// 1 bit per pixel: an AND mask of `height / 2` rows followed by an XOR
@@ -26,8 +25,10 @@ pub enum PointerShapeType {
     MaskedColor,
 }
 
+#[verus_verify]
 impl PointerShapeType {
     /// The `DXGI_OUTDUPL_POINTER_SHAPE_TYPE` values 1, 2 and 4; `None` for others.
+    #[verus_spec]
     pub fn from_dxgi(value: u32) -> Option<Self> {
         match value {
             1 => Some(Self::Monochrome),
@@ -40,6 +41,7 @@ impl PointerShapeType {
 
 /// This crate's copy of `DXGI_OUTDUPL_POINTER_SHAPE_INFO`. For
 /// [`PointerShapeType::Monochrome`], `height` counts both masks.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerShapeInfo {
     pub shape_type: PointerShapeType,
@@ -52,6 +54,7 @@ pub struct PointerShapeInfo {
 }
 
 /// RFB Cursor pseudo-encoding data (RFC 6143 §7.8.1).
+#[verus_verify]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorImage {
     pub width: u16,
@@ -63,6 +66,8 @@ pub struct CursorImage {
     /// `ceil(width / 8) * height` bytes; a set bit marks a visible pixel.
     pub mask: Vec<u8>,
 }
+
+verus! {
 
 /// The cursor's height: half the header's for a monochrome shape, whose header
 /// counts both masks. Fixed by approval.
@@ -277,7 +282,6 @@ pub fn convert_cursor(
 }
 
 } // verus!
-
 /// Unit tests for the behaviour F-7 does not state: which colours and mask
 /// bits a shape gives (P1 specifications §5).
 #[cfg(test)]

@@ -52,13 +52,18 @@ pub open spec fn event_covers(moves: Seq<Move>, dirty: Seq<Rect>, x: int, y: int
     moves_cover(moves, moves.len() as int, x, y) || covered(dirty, x, y)
 }
 
+} // verus!
+
 /// A copy of the top-left part of a captured frame, BGRA32, rows
 /// `4 * width` bytes apart.
+#[verus_verify]
 #[derive(Clone, Debug)]
 pub struct FrameCopy {
     size: FrameSize,
     pixels: Vec<u8>,
 }
+
+verus! {
 
 /// `y * row + 4 * x + c` lies in row `y` of a copy, and two bytes of the
 /// copy have the same index only if they are the same byte.
@@ -222,66 +227,6 @@ impl FrameCopy {
             vstd::arithmetic::mul::lemma_mul_is_commutative(size.height as int, row_bytes(size));
         }
         Some(FrameCopy { size, pixels })
-    }
-
-    /// A copy of `source`, cropped to at most `max` pixels in each direction.
-    pub fn cropped(source: &FrameRef<'_>, max: u32) -> (r: Self)
-        ensures
-            r.wf(),
-            r.size_spec().width == if source.size_spec().width <= max {
-                source.size_spec().width
-            } else {
-                max
-            },
-            r.size_spec().height == if source.size_spec().height <= max {
-                source.size_spec().height
-            } else {
-                max
-            },
-            forall|x: int, y: int, c: int|
-                in_frame(r.size_spec(), x, y) && 0 <= c < 4 ==> #[trigger] r.byte(x, y, c)
-                    == source_byte(*source, x, y, c),
-    {
-        let full = source.size();
-        let width = if full.width <= max { full.width } else { max };
-        let height = if full.height <= max { full.height } else { max };
-        let size = FrameSize::new(width, height);
-        Self::new(source, size).unwrap()
-    }
-
-    pub fn size(&self) -> (r: FrameSize)
-        ensures
-            r == self.size_spec(),
-    {
-        self.size
-    }
-
-    /// The copy as a frame.
-    pub fn as_frame_ref(&self) -> (r: FrameRef<'_>)
-        requires
-            self.wf(),
-        ensures
-            r.size_spec() == self.size_spec(),
-            forall|x: int, y: int, c: int|
-                in_frame(self.size_spec(), x, y) && 0 <= c < 4 ==> #[trigger] source_byte(r, x, y, c)
-                    == self.byte(x, y, c),
-    {
-        let ghost rb = row_bytes(self.size);
-        let ghost h = self.size.height as int;
-        proof {
-            if self.size.width > 0 && self.size.height > 0 {
-                vstd::arithmetic::mul::lemma_mul_is_distributive_add_other_way(rb, h - 1, 1);
-                vstd::arithmetic::mul::lemma_mul_is_commutative(h, rb);
-                vstd::arithmetic::mul::lemma_mul_is_commutative(h - 1, rb);
-                vstd::arithmetic::mul::lemma_mul_inequality(1, h, rb);
-            } else if self.size.height > 0 {
-                vstd::arithmetic::mul::lemma_mul_basics(h);
-            }
-        }
-        assert(row_bytes(self.size) <= usize::MAX);
-        let row = FRAME_BYTES_PER_PIXEL * self.size.width as usize;
-        assert(crate::frame::frame_is_valid(self.pixels@.len() as int, self.size, row as int));
-        FrameRef::new(self.pixels.as_slice(), self.size, row).unwrap()
     }
 
     /// Copies the pixels of `rect` inside the copy from `source`.
@@ -547,6 +492,76 @@ impl FrameCopy {
         true
     }
 }
+
+} // verus!
+
+#[verus_verify]
+impl FrameCopy {
+    /// A copy of `source`, cropped to at most `max` pixels in each direction.
+    #[verus_spec(r =>
+        ensures
+            r.wf(),
+            r.size_spec().width == if source.size_spec().width <= max {
+                source.size_spec().width
+            } else {
+                max
+            },
+            r.size_spec().height == if source.size_spec().height <= max {
+                source.size_spec().height
+            } else {
+                max
+            },
+            forall|x: int, y: int, c: int|
+                in_frame(r.size_spec(), x, y) && 0 <= c < 4 ==> #[trigger] r.byte(x, y, c)
+                    == source_byte(*source, x, y, c),
+    )]
+    pub fn cropped(source: &FrameRef<'_>, max: u32) -> Self {
+        let full = source.size();
+        let width = if full.width <= max { full.width } else { max };
+        let height = if full.height <= max { full.height } else { max };
+        let size = FrameSize::new(width, height);
+        Self::new(source, size).unwrap()
+    }
+
+    #[verus_spec(r =>
+        ensures
+            r == self.size_spec(),
+    )]
+    pub fn size(&self) -> FrameSize {
+        self.size
+    }
+
+    /// The copy as a frame.
+    #[verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r.size_spec() == self.size_spec(),
+            forall|x: int, y: int, c: int|
+                in_frame(self.size_spec(), x, y) && 0 <= c < 4 ==> #[trigger] source_byte(r, x, y, c)
+                    == self.byte(x, y, c),
+    )]
+    pub fn as_frame_ref(&self) -> FrameRef<'_> {
+        proof_decl! { let ghost rb = row_bytes(self.size); }
+        proof_decl! { let ghost h = self.size.height as int; }
+        proof! {
+            if self.size.width > 0 && self.size.height > 0 {
+                vstd::arithmetic::mul::lemma_mul_is_distributive_add_other_way(rb, h - 1, 1);
+                vstd::arithmetic::mul::lemma_mul_is_commutative(h, rb);
+                vstd::arithmetic::mul::lemma_mul_is_commutative(h - 1, rb);
+                vstd::arithmetic::mul::lemma_mul_inequality(1, h, rb);
+            } else if self.size.height > 0 {
+                vstd::arithmetic::mul::lemma_mul_basics(h);
+            }
+        }
+        proof! { assert(row_bytes(self.size) <= usize::MAX); }
+        let row = FRAME_BYTES_PER_PIXEL * self.size.width as usize;
+        proof! { assert(crate::frame::frame_is_valid(self.pixels@.len() as int, self.size, row as int)); }
+        FrameRef::new(self.pixels.as_slice(), self.size, row).unwrap()
+    }
+}
+
+verus! {
 
 /// F-8, the consequence for the hub: if the copy equalled the source frame
 /// `before` the event, the source changed only where the event covers, and

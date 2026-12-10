@@ -5,19 +5,21 @@
 use crate::rect::*;
 use vstd::prelude::*;
 
-verus! {
-
 /// The most rectangles a [`Region`] holds. Adding beyond it turns the region
 /// into one bounding box.
+#[verus_verify]
 pub const MAX_REGION_RECTS: usize = 64;
 
 /// A list of at most [`MAX_REGION_RECTS`] non-empty rectangles, each inside a
 /// frame of a given size. The rectangles may overlap.
+#[verus_verify]
 #[derive(Clone, Debug)]
 pub struct Region {
     size: FrameSize,
     rects: Vec<Rect>,
 }
+
+verus! {
 
 /// The rectangle from `(left, top)` to `(far_right, far_bottom)`.
 spec fn frame_box(left: u32, top: u32, far_right: u64, far_bottom: u64) -> Rect {
@@ -41,37 +43,6 @@ impl Region {
         &&& self.rects@.len() <= MAX_REGION_RECTS
         &&& forall|i: int|
             0 <= i < self.rects@.len() ==> inside_frame(#[trigger] self.rects@[i], self.size)
-    }
-
-    /// An empty region in a frame of the given size.
-    pub fn new(size: FrameSize) -> (r: Self)
-        ensures
-            r.wf(),
-            r.size_spec() == size,
-            r.rects_spec() == Seq::<Rect>::empty(),
-    {
-        Self { size, rects: Vec::new() }
-    }
-
-    pub fn size(&self) -> (r: FrameSize)
-        ensures
-            r == self.size_spec(),
-    {
-        self.size
-    }
-
-    pub fn rects(&self) -> (r: &[Rect])
-        ensures
-            r@ == self.rects_spec(),
-    {
-        self.rects.as_slice()
-    }
-
-    pub fn is_empty(&self) -> (r: bool)
-        ensures
-            r == (self.rects_spec().len() == 0),
-    {
-        self.rects.len() == 0
     }
 
     /// Clips `rect` to the frame, then adds it. If the list would then hold
@@ -248,9 +219,52 @@ impl Region {
         assert(self.rects_spec() == self.rects@);
         false
     }
+}
+
+} // verus!
+
+#[verus_verify]
+impl Region {
+    /// An empty region in a frame of the given size.
+    #[verus_spec(r =>
+        ensures
+            r.wf(),
+            r.size_spec() == size,
+            r.rects_spec() == Seq::<Rect>::empty(),
+    )]
+    pub fn new(size: FrameSize) -> Self {
+        Self {
+            size,
+            rects: Vec::new(),
+        }
+    }
+
+    #[verus_spec(r =>
+        ensures
+            r == self.size_spec(),
+    )]
+    pub fn size(&self) -> FrameSize {
+        self.size
+    }
+
+    #[verus_spec(r =>
+        ensures
+            r@ == self.rects_spec(),
+    )]
+    pub fn rects(&self) -> &[Rect] {
+        self.rects.as_slice()
+    }
+
+    #[verus_spec(r =>
+        ensures
+            r == (self.rects_spec().len() == 0),
+    )]
+    pub fn is_empty(&self) -> bool {
+        self.rects.len() == 0
+    }
 
     /// Returns the rectangles and empties the region.
-    pub fn take(&mut self) -> (r: Vec<Rect>)
+    #[verus_spec(r =>
         requires
             old(self).wf(),
         ensures
@@ -258,11 +272,10 @@ impl Region {
             r@ == old(self).rects_spec(),
             final(self).size_spec() == old(self).size_spec(),
             final(self).rects_spec() == Seq::<Rect>::empty(),
-    {
+    )]
+    pub fn take(&mut self) -> Vec<Rect> {
         let mut taken = Vec::new();
         core::mem::swap(&mut self.rects, &mut taken);
         taken
     }
 }
-
-} // verus!
