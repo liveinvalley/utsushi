@@ -350,6 +350,7 @@ name = "utsushi-fb"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "vstd",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 # P1 specifications
 
 Version 1.0 (2026-12-10), P1 stage 1. For approval by the Owner (design §14.1, ADR-015).
+Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under ADR-015 (second amendment) and design §14.3.
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -19,14 +20,20 @@ Why the "not fixed" column cannot weaken a property:
 - **`#[kani::unwind]`.** Kani checks unwinding assertions by default, and `scripts/verify.sh` does not turn them off. A bound that is too small makes the harness fail; it never hides a case.
 - **Bodies of `closed spec fn`.** Each closed function (`Handshake::received`, `FailureTracker::times` and others) gets its meaning from the `ensures` of the functions that change or read the state. For example, `Handshake::step` ensures that `received()` grows by exactly the bytes consumed; `FailureTracker::not_before` returns a value equal to `not_before_spec(times(s), now)`, so the ghost history *is* the behaviour. Two exceptions: `FailureTracker::source_count` measures the memory held (D-3), so its body (`self.entries@.len()`) is fixed; and `is_trusted` is pinned by the `ensures` of `FailureTracker::new`.
 - **Bodies of `wf`.** Each constructor `ensures wf()`, and every operation `requires` and `ensures` it, so `wf` cannot be `false`. It carries proof facts, not requirements.
+- **Bodies of type invariants** (`#[verifier::type_invariant]`, `utsushi-fb`'s `FrameRef` and `ValidPixelFormat`). The only constructor of each must establish its invariant, so it cannot be `false`. It carries proof facts about the private fields, not requirements.
 
 ## 2. Where the formal text is
 
 | Crate | File | Content |
 |---|---|---|
-| `utsushi-fb` | `src/proofs.rs` | Kani harnesses F-1 to F-7 |
+| `utsushi-fb` | `src/rect.rs` | Predicates on rectangles (`covers`, `inside`, `overlap`, ...); `Rect` with F-1 |
+| `utsushi-fb` | `src/region.rs` | `Region` with F-2 |
+| `utsushi-fb` | `src/damage.rs` | `ConnectionDamage` with F-3 and F-4; the client model of F-4 (`Pixels`, `apply_update`, `in_sync`) |
+| `utsushi-fb` | `src/frame.rs`, `src/pixel.rs` | `FrameRef::new` and `PixelFormat::validate` with their acceptance rules, `convert` with F-5 |
+| `utsushi-fb` | `src/tile.rs` | `changed_tiles` with F-6 |
+| `utsushi-fb` | `src/cursor.rs` | `convert_cursor` with F-7 |
+| `utsushi-fb` | `src/proofs.rs` | Kani harnesses for F-1 and F-2, kept as cross-checks (§3.1) |
 | `utsushi-fb` | `src/properties.rs` | Property tests for F-2, F-5, F-6 |
-| `utsushi-fb` | `src/rect.rs`, `region.rs`, `damage.rs`, `frame.rs`, `pixel.rs`, `tile.rs`, `cursor.rs` | Types and signatures the harnesses call; bodies are stubs |
 | `utsushi-rfb` | `src/messages.rs` | Message types, `spec fn encodes` (the encoding of each client message), limits |
 | `utsushi-rfb` | `src/parse.rs` | `ParserConfig`, `parse_client_message` with P-1 to P-4 |
 | `utsushi-rfb` | `src/handshake/mod.rs` | `Handshake` with H-1 and H-2, transcript and key `spec fn`s |
@@ -42,21 +49,137 @@ Until stages 2 and 3 prove them, both crates carry `[package.metadata.utsushi] p
 
 ### 3.1 `utsushi-fb`
 
-Kani harnesses state their predicates (`covers`, `inside`, `intersect`, ...) themselves, in `u64` arithmetic, without calling the code under test. Where a harness needs "every pixel", it picks one arbitrary pixel: Kani proves the assertion for all values of it.
+Since version 1.1, Verus is the evidence for F-1 to F-7 (ADR-015 second amendment, design §14.3). Version 1.0 had a Kani harness for each property. The harnesses for F-1 and F-2 stay in `src/proofs.rs` as cross-checks: they still pass, but they are not the evidence. The other five are removed, because they do not fit the limits of design §14.2 and CI could not run them. The property tests (`src/properties.rs`) are unchanged.
 
-**F-1** (`f1_rect_operations`). Two arbitrary rectangles, an arbitrary frame size, an arbitrary pixel, all `u32` (pixel `u64`). Kani's overflow and panic checks give "never overflow and never panic". The result of `intersect` lies inside both operands, the result of `clip` inside the operand and the frame. *Added:* both results are non-empty and cover exactly the common pixels, and `None` means there is none; otherwise a function returning `None` always would pass. `bounding_box` covers both operands when its width and height fit in `u32`.
+The whole crate is inside `verus!`, as in `utsushi-rfb`. Verus also has an attribute form (`#[verus_verify]`, `#[verus_spec]`) that leaves code outside a macro. It was tried with the pinned Verus and works, but a function with neither attribute is skipped without a message, so an unannotated function would go unverified unnoticed.
 
-**F-2** (`f2_region_add`; property test `f2_region_add`). Frame up to 8×8, 4 adds of arbitrary rectangles. Before each add the harness records whether the pixel is covered; after it, if the pixel is inside the frame and was covered or lies in the added rectangle, it must be covered. Every rectangle lies inside the frame; the count is at most `MAX_REGION_RECTS`. The Kani bound never reaches 64 rectangles, so the property test covers the bounding-box case: frames up to 64×64, up to 100 adds, every pixel checked.
+Every function of the crate is verified. Verus rejects any possible arithmetic overflow, out-of-bounds index, division by zero, oversized shift and reachable panic (`unwrap` on `None`, `panic!`, `todo!` were each tried and refused). So "never overflow", "never panic" and "no out-of-bounds access" need no statement of their own: they hold for every input of every function.
 
-**F-3** (`f3_no_move_from_damage`). Arbitrary frame size; 4 arbitrary operations (`take_update`, `on_full`, or `on_frame` with at most one arbitrary move and up to 2 arbitrary dirty rectangles). The harness copies the pending damage before `on_frame`; if the queue grew, the new move's source must not intersect that copy. Because moves are handled before dirty rectangles, that copy is exactly the pending damage at the moment of the decision. *Added:* the queued move is the given move, unchanged, non-empty and inside the frame (needed by F-4 and by RFB, which requires CopyRect inside the frame).
+The predicates (`covers`, `inside`, `overlap`, `covered`, ...) are `open spec fn`s in the crate, in mathematical integers. They are fixed by approval like the contracts. As in version 1.0, they do not call the code under test. Where version 1.0 picked one arbitrary pixel, the contracts quantify over all pixels.
 
-**F-4** (`f4_update_reproduces_frame`). As worded: frames of 1×1 to 4×4 one-byte pixels, equal at the start; up to 2 server frames with up to 1 move and up to 2 dirty rectangles each, moves and dirty rectangles inside the frame; the server frame is changed by the move (through a temporary copy) and then by arbitrary values in the dirty rectangles; an optional `take_update` after the first frame; after the final one the client frame equals the server frame. The client applies moves in order, then copies the server's current pixels of the damage, asserting that every rectangle lies inside the frame.
+#### Evidence
 
-**F-5** (`f5_pixel_conversion`; property tests `f5_*`). Any pixel format; if `validate` accepts it, a frame of up to 4×2 pixels with up to 4 bytes of row padding and an arbitrary rectangle are converted; the output grows by exactly (clipped width × clipped height × bytes per pixel). Safe Rust turns any out-of-bounds access into a panic, which Kani reports. *Added:* `validate` and `FrameRef::new` accept exactly what their rules say, so that refusing everything cannot pass. The property test compares every output byte with `reference_pixel`, written in the test from the formula of instruction 2.1, for frames up to 16×16, padding up to 8 bytes, rectangles near the frame and arbitrary ones, and output appended after up to 3 existing bytes.
+Measured in the arm64 devcontainer on the stage 2 implementation draft, with `scripts/verify.sh`'s 8 GB cap.
 
-**F-6** (`f6_changed_tiles`; property test `f6_changed_tiles`). Kani: frames up to 130×2 with equal size and stride (up to 4 bytes of padding); every returned tile lies inside the frame; if the arbitrary pixel differs in any of its 4 bytes, a returned tile covers it. Property test: frames up to 200×130, up to 8 changed bytes (padding included), the same two assertions. *Added in the property test:* the result is exactly the set of 64×64 grid tiles, clipped at the edges, that contain a difference (the content of instruction 2.1).
+| Property | Version 1.0 Kani harness | Reason for Verus |
+|---|---|---|
+| F-1 | Proved, about 5 s | The Owner's choice (pull request for version 1.1): `Region` and `ConnectionDamage` call the `Rect` operations, so Verus needs their contracts for F-2 to F-4 anyway, and those contracts are F-1. One tool is then the evidence. The claim does not get stronger: the harness already covered all `u32` inputs. |
+| F-2 | Proved, 75 s, 5.7 GB peak | §14.3: a sequence of operations on state. Verus covers any frame and any number of adds. |
+| F-3 | Out of memory. The approved harness (4 operations) reached 2.84 million steps and 9.8 GB under a 10 GB cap; reduced to 1 operation, it still reached the 8 GB cap. | G2 not met; §14.3: a sequence of operations on state. |
+| F-4 | Stopped by hand after 12 minutes at 7.3 GB, still in symbolic execution, before the solver. | §14.3: a sequence of operations on state. Same type as F-3. |
+| F-5 | Timeout after 30 minutes, 4.3 GB peak, still in symbolic execution. | G2 not met. The claim is about loops, indices and lengths; the pixel values are the property test's. |
+| F-6 | Not run. | §14.3: loops (the harness needed an unwind bound of 530). |
+| F-7 | Timeout after 30 minutes, 4.2 GB peak, still in symbolic execution. | G2 not met. The claim is about loops, indices and lengths. |
 
-**F-7** (`f7_cursor_conversion`). Any of the three shape types; width up to 4; height up to 4 (up to 8 for monochrome, whose header counts both masks); arbitrary pitch and hot spot; any buffer of up to 80 bytes; any valid pixel format. "Never reads outside the shape buffer" is the absence of panics, as in F-5. If a cursor is returned, its mask has `ceil(w/8) × h` bytes. *Added:* the cursor has the shape's width and height, and `w × h × bytes per pixel` bytes of pixels.
+G2 for the new text is measured when stage 2 writes the proofs, and is recorded in the stage 2 report (the Owner's choice). A property that does not fit stops again under ADR-015.
+
+#### Strength comparison
+
+Each table lists every assertion of the version 1.0 harness and where the version 1.1 text states it. Bounds that version 1.0 gave are minimums (ADR-015 second amendment). "Wider" means the new text covers every case of the old one and more.
+
+**F-1** (`rect.rs`).
+
+| Version 1.0 (`f1_rect_operations`) | Version 1.1 | Strength |
+|---|---|---|
+| Inputs: two arbitrary `Rect`, an arbitrary `FrameSize`, one arbitrary `u64` pixel | Contracts hold for all values; predicates quantify over all `int` pixels | Same inputs; pixel range wider |
+| No overflow, no panic (Kani's checks) | Verus checks every function (above) | Same |
+| `is_empty` equals the predicate | `is_empty` ensures `r == empty(*self)` | Same |
+| `intersect` is `Some(i)`: `i` inside both, non-empty, covers the pixel exactly when both do | `is_intersection`, `Some` case: the same three, for all pixels | Same |
+| `intersect` is `None`: the pixel is not in both | `is_intersection`, `None` case: `!overlap`, no pixel in both | Same |
+| `intersects == intersect().is_some()` | `intersects` ensures `r == overlap(..)`; `intersect` is `Some` exactly when `overlap` (a non-empty result covering exactly the common pixels has one) | Same, one step of reasoning |
+| `clip`: as `intersect` with the frame rectangle | `clip` ensures `is_intersection(*self, frame_rect(size), r)` | Same |
+| Both operands empty: `bounding_box` empty | Same `ensures` | Same |
+| Bounding box of the non-empty operands fits in `u32`: it covers both | `bounding_box_fits` is that condition (always true with at most one non-empty operand, as in the harness) | Same |
+
+**F-2** (`region.rs`, `Region::add`).
+
+| Version 1.0 (`f2_region_add`) | Version 1.1 | Strength |
+|---|---|---|
+| Frame up to 8×8 | Any `FrameSize` | Wider |
+| 4 adds from `Region::new` | `add` from any state; `new` and every operation ensure `wf` | Wider: any number of adds |
+| After `new`, no rectangles | `new` ensures `rects_spec()` empty | Same |
+| Pixel in the frame, covered before or in the added rectangle: covered after | For all pixels, the same | Same |
+| Count at most `MAX_REGION_RECTS` | Same `ensures` | Same |
+| Every rectangle inside the frame | Same `ensures` | Same |
+
+`rects_spec()` gets its meaning from `rects()`, which ensures `r@ == self.rects_spec()`.
+
+**F-3** (`damage.rs`, `ConnectionDamage::on_frame`, `frame_step`, `queued_ok`).
+
+| Version 1.0 (`f3_no_move_from_damage`) | Version 1.1 | Strength |
+|---|---|---|
+| Any frame size; 4 operations from `new`: `take_update`, `on_full`, or `on_frame` with at most 1 move and 2 dirty rectangles | `on_frame` from any state with any number of moves and dirty rectangles; `new`, `on_full`, `on_resize`, `take_update` ensure `wf` | Wider: any sequence, including `on_resize` |
+| The queue does not shrink | The old queue is a prefix of the new one | Stronger: also unchanged |
+| It grows by at most the number of moves given | It grows by the moves at the indices `queued`, strictly increasing within the moves given | Same |
+| A queued move equals the move given | `moves2[old len + j] == given[queued[j]]` | Same |
+| Its source has no pixel in common with the pending damage before the call | `queued_ok`: no `overlap` with any rectangle of the damage before the call | Same |
+| (With one move per call, that damage is the pending damage when it was queued) | With several moves, `queued_ok` also excludes the destinations of the earlier moves of the call that were not queued: the damage they add before the decision | Same for one move; wider for several |
+| Its source is non-empty | Same, in `queued_ok` | Same |
+| Its source and destination lie inside the frame | Same (`move_inside`) | Same |
+
+With several moves in a call, the pending damage at the moment of a decision can be larger than the old damage plus those destinations, when `Region::add` merges rectangles into a bounding box. That state exists only inside the call, and a caller cannot observe it. The text states what it adds by definition.
+
+**F-4** (`damage.rs`: `in_sync`, the `ensures` of `new`, `on_frame`, `on_full`, `on_resize`, `take_update`, and `lemma_take_update`).
+
+The client model: a frame is a function from pixel coordinates to a byte (`Pixels`). `move_pixels` copies a move through a temporary buffer, as the harness's `apply_move` does. `apply_update` applies the moves in order, then takes the damage's pixels from the server frame, as the harness's `apply_update` does. `in_sync(moves, damage, size, client, server)` holds when a client showing `client` that applies those moves and damage shows `server` at every pixel of the frame.
+
+The harness's scenario follows from the contracts in four steps:
+
+1. `new` ensures `in_sync` for any frames.
+2. `take_update` returns exactly the pending moves and damage and leaves nothing pending. `lemma_take_update` turns `in_sync` into "the client shows the server frame, and is in sync with nothing pending".
+3. `on_frame` keeps `in_sync` when the server frame changes by the moves and then only inside the dirty rectangles.
+4. The last `take_update` gives a client equal to the server.
+
+| Version 1.0 (`f4_update_reproduces_frame`) | Version 1.1 | Strength |
+|---|---|---|
+| Frames of 1×1 to 4×4 one-byte pixels | Any frame size, one-byte pixels | Wider |
+| Client and server equal at the start; the first `take_update` applied | `new` ensures `in_sync` for any client and server | Wider: also when they differ |
+| Up to 2 server frames | Any number (`on_frame` keeps `in_sync` from any state) | Wider |
+| Up to 1 move per frame, inside the frame | Any number of moves, each inside the frame (premise of the `on_frame` `ensures`) | Wider |
+| Up to 2 dirty rectangles per frame, inside the frame, with arbitrary values written after the move | Any dirty rectangles; the new server frame equals the old one after the moves, except inside them (`changed_only_in`), so any values there | Wider |
+| An optional `take_update` after the first frame | `take_update` at any point (step 2) | Wider |
+| Every move of an update lies inside the frame (asserted by `apply_move`) | `take_update` ensures each returned move is non-empty and inside the frame | Same |
+| Every damage rectangle of an update lies inside the frame (asserted by `apply_update`) | `take_update` ensures it | Same |
+| After the final `take_update`, `client == server` | Step 4: equal at every pixel of the frame | Same; see below |
+
+The harness compared whole 4×4 arrays, including the pixels outside a smaller frame. The harness's model never writes those pixels: its moves and dirty rectangles lie inside the frame, and so, as asserted, do the update's moves and damage. They stay equal for that reason, whatever `ConnectionDamage` does. The new text keeps the assertions that make this so (the two rows on the update's moves and damage).
+
+**F-5** (`frame.rs`, `pixel.rs`).
+
+| Version 1.0 (`f5_pixel_conversion`) | Version 1.1 | Strength |
+|---|---|---|
+| Any `PixelFormat`: `validate()` is `Some` exactly when the rule holds | `validate` ensures `r.is_some() == format_is_valid(*self)` | Same |
+| The rule: `(max as u64) << shift < 1 << bpp`, with `shift < bpp` | `max × 2^shift < 2^bpp`, with `shift < bpp` (no overflow in `u64` for `bpp ≤ 32`, so equal) | Same |
+| (The harness reads bytes per pixel from the format it validated) | `validate` ensures that the result holds that format | Makes the harness's reading explicit |
+| Frame up to 4×2, up to 4 bytes of row padding, buffer up to 40 bytes | Any buffer, size and stride | Wider |
+| `FrameRef::new` is `Some` exactly when the rule holds | Same `ensures`, in integers (the harness's `u64` did not overflow at its bounds) | Same |
+| Arbitrary rectangle; output with 0 or 1 bytes before | Any rectangle; any output vector | Wider |
+| The output grows by clipped width × clipped height × bytes per pixel | Same (`clipped_len` is the harness's `clipped_size`) | Same |
+| No out-of-bounds access (Kani) | Verus | Same |
+
+Formats and frames reach `convert` only through `validate` and `FrameRef::new`; the type invariants carry their rules into `convert`.
+
+**F-6** (`tile.rs`, `changed_tiles`).
+
+| Version 1.0 (`f6_changed_tiles`) | Version 1.1 | Strength |
+|---|---|---|
+| Frames up to 130×2, equal in size and stride, up to 4 bytes of padding, buffers of exactly `stride × height` bytes | Any two frames | Wider |
+| Every returned tile lies inside the frame | Every returned tile lies inside `new`'s frame, whatever the frames | Wider |
+| A pixel whose 4 bytes differ (slices compared) lies in a returned tile | For frames of equal size and stride, every pixel of the frame with a differing byte (`pixel_differs`) lies in a returned tile | Same, for all pixels |
+
+**F-7** (`cursor.rs`, `convert_cursor`).
+
+| Version 1.0 (`f7_cursor_conversion`) | Version 1.1 | Strength |
+|---|---|---|
+| Any of the three shape types, width up to 4, height up to 4 (8 for monochrome), arbitrary pitch and hot spot, buffer up to 80 bytes, any valid format | Any header, buffer and valid format | Wider |
+| Never panics, never reads outside the buffer (Kani) | Verus | Same |
+| If `Some`: width and height equal the shape's (height halved for monochrome) | Same (`cursor_height`) | Same |
+| The mask has `ceil(w/8) × h` bytes | `(w + 7) / 8 × h` | Same |
+| The pixels have `w × h × bytes per pixel` bytes | Same | Same |
+
+#### Kani cross-checks
+
+`f1_rect_operations` and `f2_region_add` are unchanged and keep their bounds. They run in `scripts/verify.sh` with the other Kani harnesses. They are not the evidence for F-1 and F-2, so a failure in either means the Verus contract or the harness has a defect to find. It does not mean the claim is unproved.
 
 ### 3.2 `utsushi-rfb`
 
@@ -89,7 +212,7 @@ Kani harnesses state their predicates (`covers`, `inside`, `intersect`, ...) the
 
 ## 4. Readings where the words left a choice
 
-1. **Rectangles beyond `u32`.** A `Rect` may have `x + w` above `u32::MAX`. All predicates compute edges in `u64`. `bounding_box` saturates its width and height at `u32::MAX`; F-1 checks that it covers both operands only when the true box fits.
+1. **Rectangles beyond `u32`.** A `Rect` may have `x + w` above `u32::MAX`. All predicates compute edges in mathematical integers (version 1.0: `u64`). `bounding_box` saturates its width and height at `u32::MAX`; F-1 checks that it covers both operands only when the true box fits.
 2. **Moves outside the frame.** Instruction 2.1 does not say what happens to a move that is empty or not inside the frame. `on_frame` treats it like a move that cannot be queued: its destination, clipped, becomes damage.
 3. **`ConnectionDamage::new`** starts with the whole frame as damage (the client has nothing yet), and `on_resize(size)` is `on_full` for a new frame size, because `on_full()` has no size argument.
 4. **`validate`, "max << shift fits in bits per pixel".** Read as: shift below bits per pixel, and `max × 2^shift < 2^bpp`. A channel with maximum 0 and a shift of bits per pixel or more is refused.
@@ -101,8 +224,8 @@ Kani harnesses state their predicates (`covers`, `inside`, `intersect`, ...) the
 10. **Tracker full.** "The source with the oldest last failure is dropped": D-2 is about the recorded source, which is never the one dropped.
 11. **Time.** Milliseconds from a monotonic clock, as `u64`, passed in by the caller; `not_before` saturates at `u64::MAX`.
 12. **Sources.** `Source(u128)`: an IPv6 address, or an IPv4 address mapped into IPv6. `std::net::IpAddr` would need an external type specification in Verus, which is a proof escape.
-13. **F-7 bounds.** The instruction fixes the shape size (4×4); the buffer bound (80 bytes) and arbitrary pitch and hot spot are this document's choice.
-14. **F-5, "a frame of up to 4×2 pixels".** Rows may have up to 4 bytes of padding, because real frames have a stride; the harness converts an arbitrary rectangle, of which the whole frame is one case.
+13. **F-7 bounds.** The instruction fixes the shape size (4×4). Since version 1.1 the Verus contract covers any header and buffer.
+14. **F-5, "a frame of up to 4×2 pixels".** Any frame `FrameRef::new` accepts, with any row padding, and any rectangle, of which the whole frame is one case. (Version 1.0, Kani: up to 4×2, padding up to 4 bytes.)
 
 ## 5. Not stated formally
 
