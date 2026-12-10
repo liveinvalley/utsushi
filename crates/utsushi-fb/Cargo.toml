@@ -17,11 +17,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [package.metadata.verus]
 verify = true
 
-# Specifications are written, proofs are pending (P1 stage 1). scripts/verify.sh
-# checks the specifications of this crate with Verus --no-verify and compiles
-# its Kani harnesses, but proves nothing. Stage 2 removes this table.
-[package.metadata.utsushi]
-proofs-pending = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }

@@ -2,6 +2,7 @@
 
 Version 1.0 (2026-12-10), P1 stage 1. For approval by the Owner (design §14.1, ADR-015).
 Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under ADR-015 (second amendment) and design §14.3.
+Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by the Owner's decision (§3.1).
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -32,7 +33,7 @@ Why the "not fixed" column cannot weaken a property:
 | `utsushi-fb` | `src/frame.rs`, `src/pixel.rs` | `FrameRef::new` and `PixelFormat::validate` with their acceptance rules, `convert` with F-5 |
 | `utsushi-fb` | `src/tile.rs` | `changed_tiles` with F-6 |
 | `utsushi-fb` | `src/cursor.rs` | `convert_cursor` with F-7 |
-| `utsushi-fb` | `src/proofs.rs` | Kani harnesses for F-1 and F-2, kept as cross-checks (§3.1) |
+| `utsushi-fb` | `src/proofs.rs` | Kani harness for F-1, kept as a cross-check (§3.1) |
 | `utsushi-fb` | `src/properties.rs` | Property tests for F-2, F-5, F-6 |
 | `utsushi-rfb` | `src/messages.rs` | Message types, `spec fn encodes` (the encoding of each client message), limits |
 | `utsushi-rfb` | `src/parse.rs` | `ParserConfig`, `parse_client_message` with P-1 to P-4 |
@@ -49,7 +50,7 @@ Until stages 2 and 3 prove them, both crates carry `[package.metadata.utsushi] p
 
 ### 3.1 `utsushi-fb`
 
-Since version 1.1, Verus is the evidence for F-1 to F-7 (ADR-015 second amendment, design §14.3). Version 1.0 had a Kani harness for each property. The harnesses for F-1 and F-2 stay in `src/proofs.rs` as cross-checks: they still pass, but they are not the evidence. The other five are removed, because they do not fit the limits of design §14.2 and CI could not run them. The property tests (`src/properties.rs`) are unchanged.
+Since version 1.1, Verus is the evidence for F-1 to F-7 (ADR-015 second amendment, design §14.3). Version 1.0 had a Kani harness for each property. The harness for F-1 stays in `src/proofs.rs` as a cross-check: it still passes, but it is not the evidence. The harnesses for F-3 to F-7 are removed, because they do not fit the limits of design §14.2 and CI could not run them. The harness for F-2 was kept as a cross-check in version 1.1 and removed in version 1.2 (below). The property tests (`src/properties.rs`) are unchanged.
 
 The whole crate is inside `verus!`, as in `utsushi-rfb`. Verus also has an attribute form (`#[verus_verify]`, `#[verus_spec]`) that leaves code outside a macro. It was tried with the pinned Verus and works, but a function with neither attribute is skipped without a message, so an unannotated function would go unverified unnoticed.
 
@@ -179,7 +180,9 @@ Formats and frames reach `convert` only through `validate` and `FrameRef::new`; 
 
 #### Kani cross-checks
 
-`f1_rect_operations` and `f2_region_add` are unchanged and keep their bounds. They run in `scripts/verify.sh` with the other Kani harnesses. They are not the evidence for F-1 and F-2, so a failure in either means the Verus contract or the harness has a defect to find. It does not mean the claim is unproved.
+`f1_rect_operations` is unchanged and keeps its bounds. It runs in `scripts/verify.sh` with the other Kani harnesses. It is not the evidence for F-1, so a failure means the Verus contract or the harness has a defect to find. It does not mean the claim is unproved.
+
+`f2_region_add` is removed (version 1.2, the Owner's decision in stage 2). It fits the limits only when `Region` keeps its rectangles in a fixed array: 70 s and 4.6 GB. With a `Vec`, which the Owner prefers for the code, Kani's model of `Vec` runs out of memory: 7.7 GB at unwind 6 and at unwind 10, 7.6 GB with `Vec::with_capacity(64)`. The Verus proof of F-2 covers any frame and any number of adds, and the F-2 property test (frames up to 64×64, up to 100 adds, every pixel) stays.
 
 ### 3.2 `utsushi-rfb`
 

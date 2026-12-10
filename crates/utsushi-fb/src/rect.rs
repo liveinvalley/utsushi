@@ -131,12 +131,45 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    /// The right edge (exclusive).
+    pub fn right(&self) -> (r: u64)
+        ensures
+            r == right(*self),
+    {
+        self.x as u64 + self.w as u64
+    }
+
+    /// The bottom edge (exclusive).
+    pub fn bottom(&self) -> (r: u64)
+        ensures
+            r == bottom(*self),
+    {
+        self.y as u64 + self.h as u64
+    }
+
+    /// True if every pixel of `self` lies in a frame of the given size.
+    pub fn is_inside(&self, size: FrameSize) -> (r: bool)
+        ensures
+            r == inside_frame(*self, size),
+    {
+        self.is_empty() || (self.right() <= size.width as u64 && self.bottom() <= size.height as u64)
+    }
+
+    /// True if every pixel of `other` is a pixel of `self`.
+    pub fn contains(&self, other: &Rect) -> (r: bool)
+        ensures
+            r == inside(*other, *self),
+    {
+        other.is_empty() || (self.x <= other.x && other.right() <= self.right() && self.y <= other.y
+            && other.bottom() <= self.bottom())
+    }
+
     /// True if the rectangle covers no pixel.
     pub fn is_empty(&self) -> (r: bool)
         ensures
             r == empty(*self),
     {
-        unimplemented!()
+        self.w == 0 || self.h == 0
     }
 
     /// The pixels covered by both rectangles, or `None` if there are none.
@@ -144,7 +177,25 @@ impl Rect {
         ensures
             is_intersection(*self, *other, r),
     {
-        unimplemented!()
+        if self.is_empty() || other.is_empty() {
+            assert(!overlap(*self, *other));
+            return None;
+        }
+        let left = if self.x >= other.x { self.x } else { other.x };
+        let top = if self.y >= other.y { self.y } else { other.y };
+        let right = if self.right() <= other.right() { self.right() } else { other.right() };
+        let bottom = if self.bottom() <= other.bottom() { self.bottom() } else { other.bottom() };
+        if left as u64 >= right || top as u64 >= bottom {
+            assert(!overlap(*self, *other));
+            return None;
+        }
+        // Each side is at most the operand's, so it fits in `u32`.
+        let w = (right - left as u64) as u32;
+        let h = (bottom - top as u64) as u32;
+        let i = Rect::new(left, top, w, h);
+        assert forall|px: int, py: int| #[trigger]
+            covers(i, px, py) <==> (covers(*self, px, py) && covers(*other, px, py)) by {}
+        Some(i)
     }
 
     /// True if the rectangles have a pixel in common.
@@ -152,7 +203,13 @@ impl Rect {
         ensures
             r == overlap(*self, *other),
     {
-        unimplemented!()
+        let i = self.intersect(other);
+        proof {
+            if let Some(i) = i {
+                assert(covers(i, i.x as int, i.y as int));
+            }
+        }
+        i.is_some()
     }
 
     /// The part of the rectangle inside a frame of the given size, or `None`
@@ -161,7 +218,7 @@ impl Rect {
         ensures
             is_intersection(*self, frame_rect(size), r),
     {
-        unimplemented!()
+        self.intersect(&size.full())
     }
 
     /// The smallest rectangle covering both. An empty operand is ignored; if
@@ -172,7 +229,34 @@ impl Rect {
             empty(*self) && empty(*other) ==> empty(r),
             bounding_box_fits(*self, *other) ==> inside(*self, r) && inside(*other, r),
     {
-        unimplemented!()
+        if self.is_empty() {
+            return if other.is_empty() {
+                Rect::new(0, 0, 0, 0)
+            } else {
+                *other
+            };
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        let left = if self.x <= other.x { self.x } else { other.x };
+        let top = if self.y <= other.y { self.y } else { other.y };
+        let far_right = if self.right() >= other.right() { self.right() } else { other.right() };
+        let far_bottom = if self.bottom() >= other.bottom() { self.bottom() } else { other.bottom() };
+        Rect::new(left, top, saturate(far_right - left as u64), saturate(far_bottom - top as u64))
+    }
+}
+
+/// `v`, or `u32::MAX` if it does not fit.
+fn saturate(v: u64) -> (r: u32)
+    ensures
+        v <= u32::MAX ==> r == v,
+        v > u32::MAX ==> r == u32::MAX,
+{
+    if v <= u32::MAX as u64 {
+        v as u32
+    } else {
+        u32::MAX
     }
 }
 

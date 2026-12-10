@@ -49,7 +49,8 @@ impl<'a> FrameRef<'a> {
     /// Internal invariant: proof facts only, established by [`FrameRef::new`].
     #[verifier::type_invariant]
     closed spec fn inv(&self) -> bool {
-        frame_is_valid(self.pixels@.len() as int, self.size, self.stride as int)
+        &&& frame_is_valid(self.pixels@.len() as int, self.size, self.stride as int)
+        &&& self.pixels@.len() <= usize::MAX
     }
 
     /// `None` unless `stride >= 4 * width` and `pixels` holds every row
@@ -61,7 +62,40 @@ impl<'a> FrameRef<'a> {
             r matches Some(f) ==> f.pixels_spec() == pixels@ && f.size_spec() == size
                 && f.stride_spec() == stride,
     {
-        unimplemented!()
+        let row = size.width as u128 * FRAME_BYTES_PER_PIXEL as u128;
+        if (stride as u128) < row {
+            return None;
+        }
+        let needed: u128 = if size.width == 0 || size.height == 0 {
+            0
+        } else {
+            proof {
+                vstd::arithmetic::mul::lemma_mul_upper_bound(
+                    stride as int,
+                    usize::MAX as int,
+                    (size.height - 1) as int,
+                    u32::MAX as int,
+                );
+            }
+            stride as u128 * (size.height - 1) as u128 + row
+        };
+        if (pixels.len() as u128) < needed {
+            return None;
+        }
+        Some(Self { pixels, size, stride })
+    }
+
+    /// The acceptance rule holds for every frame (the type invariant).
+    /// Does nothing at run time; makes the invariant available to callers' proofs.
+    #[inline(always)]
+    pub(crate) fn prove_valid(&self)
+        ensures
+            frame_is_valid(self.pixels_spec().len() as int, self.size_spec(), self.stride_spec()),
+            self.pixels_spec().len() <= usize::MAX,
+    {
+        proof {
+            use_type_invariant(self);
+        }
     }
 
     pub fn pixels(&self) -> (r: &'a [u8])

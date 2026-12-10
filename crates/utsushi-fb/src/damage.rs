@@ -194,6 +194,123 @@ pub proof fn lemma_take_update(
 {
 }
 
+// ---- Proof helpers (not fixed) -----------------------------------------------
+
+proof fn lemma_moves_push(f: Pixels, ms: Seq<Move>, m: Move)
+    ensures
+        apply_moves(f, ms.push(m)) == move_pixels(apply_moves(f, ms), m),
+{
+    assert(ms.push(m).drop_last() =~= ms);
+}
+
+proof fn lemma_covered_one(r: Rect, px: int, py: int)
+    ensures
+        covered(seq![r], px, py) == covers(r, px, py),
+{
+    if covers(r, px, py) {
+        assert(seq![r][0] == r);
+    }
+}
+
+/// Every pixel of the frame is covered: in sync with any frames.
+proof fn lemma_full_damage(moves: Seq<Move>, damage: Seq<Rect>, size: FrameSize)
+    requires
+        forall|px: int, py: int| in_frame(size, px, py) ==> #[trigger] covered(damage, px, py),
+    ensures
+        forall|client: Pixels, server: Pixels| #[trigger] in_sync(moves, damage, size, client, server),
+{
+    assert forall|client: Pixels, server: Pixels| #[trigger] in_sync(moves, damage, size, client, server) by {
+        assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] apply_update(
+            client,
+            server,
+            moves,
+            damage,
+        )(px, py) == server(px, py) by {
+            assert(covered(damage, px, py));
+        }
+    }
+}
+
+/// A queued move: the client copies what the server copied.
+proof fn lemma_queue_step(
+    moves: Seq<Move>,
+    damage: Seq<Rect>,
+    size: FrameSize,
+    client: Pixels,
+    server: Pixels,
+    m: Move,
+)
+    requires
+        in_sync(moves, damage, size, client, server),
+        move_inside(m, size),
+        forall|d: int| 0 <= d < damage.len() ==> !overlap(#[trigger] damage[d], m.src),
+    ensures
+        in_sync(moves.push(m), damage, size, client, move_pixels(server, m)),
+{
+    lemma_moves_push(client, moves, m);
+    let s2 = move_pixels(server, m);
+    let before = apply_update(client, server, moves, damage);
+    assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] apply_update(
+        client,
+        s2,
+        moves.push(m),
+        damage,
+    )(px, py) == s2(px, py) by {
+        if !covered(damage, px, py) {
+            if covers(dst(m), px, py) {
+                let qx = px - m.dst_x + m.src.x;
+                let qy = py - m.dst_y + m.src.y;
+                assert(covers(m.src, qx, qy));
+                assert(in_frame(size, qx, qy));
+                if covered(damage, qx, qy) {
+                    let d = choose|d: int| 0 <= d < damage.len() && #[trigger] covers(damage[d], qx, qy);
+                    assert(covers(damage[d], qx, qy) && covers(m.src, qx, qy));
+                    assert(overlap(damage[d], m.src));
+                }
+                assert(before(qx, qy) == server(qx, qy));
+            } else {
+                assert(before(px, py) == server(px, py));
+            }
+        }
+    }
+}
+
+/// More damage, and a server frame changed only inside `extra`.
+proof fn lemma_damage_step(
+    moves: Seq<Move>,
+    damage: Seq<Rect>,
+    damage2: Seq<Rect>,
+    size: FrameSize,
+    client: Pixels,
+    server: Pixels,
+    server2: Pixels,
+    extra: Seq<Rect>,
+)
+    requires
+        in_sync(moves, damage, size, client, server),
+        forall|px: int, py: int|
+            in_frame(size, px, py) && (covered(damage, px, py) || covered(extra, px, py))
+                ==> #[trigger] covered(damage2, px, py),
+        changed_only_in(server2, server, extra, size),
+    ensures
+        in_sync(moves, damage2, size, client, server2),
+{
+    let before = apply_update(client, server, moves, damage);
+    assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] apply_update(
+        client,
+        server2,
+        moves,
+        damage2,
+    )(px, py) == server2(px, py) by {
+        if !covered(damage2, px, py) {
+            assert(!covered(damage, px, py));
+            assert(!covered(extra, px, py));
+            assert(before(px, py) == server(px, py));
+            assert(server2(px, py) == server(px, py));
+        }
+    }
+}
+
 // ---- ConnectionDamage ----------------------------------------------------------
 
 /// Pending damage and queued moves of one connection.
@@ -222,7 +339,8 @@ impl ConnectionDamage {
     /// Internal invariant. Carries proof facts only: every constructor ensures
     /// it and every operation requires and ensures it.
     pub closed spec fn wf(&self) -> bool {
-        self.damage.wf()
+        &&& self.damage.wf()
+        &&& self.inside()
     }
 
     /// Everything a caller may rely on in any state: queued moves are
@@ -249,7 +367,19 @@ impl ConnectionDamage {
             forall|client: Pixels, server: Pixels|
                 #[trigger] in_sync(r.moves_spec(), r.damage_spec(), size, client, server),
     {
-        unimplemented!()
+        let mut damage = Region::new(size);
+        damage.add(size.full());
+        proof {
+            assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
+                damage.rects_spec(),
+                px,
+                py,
+            ) by {
+                assert(covers(frame_rect(size), px, py));
+            }
+            lemma_full_damage(Seq::<Move>::empty(), damage.rects_spec(), size);
+        }
+        Self { damage, moves: Vec::new() }
     }
 
     pub fn size(&self) -> (r: FrameSize)
@@ -332,7 +462,312 @@ impl ConnectionDamage {
                     server2,
                 ),
     {
-        unimplemented!()
+        let size = self.damage.size();
+        let ghost given = moves@;
+        let ghost moves0 = self.moves@;
+        let ghost damage0 = self.damage.rects_spec();
+        let ghost mut queued: Seq<int> = Seq::empty();
+        let n = moves.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                n == given.len(),
+                given == moves@,
+                size == self.size_spec(),
+                size == old(self).size_spec(),
+                moves0 == old(self).moves_spec(),
+                damage0 == old(self).damage_spec(),
+                i <= n,
+                forall|k: int|
+                    0 <= k < self.moves@.len() ==> !empty(#[trigger] self.moves@[k].src) && move_inside(
+                        self.moves@[k],
+                        size,
+                    ),
+                forall|k: int|
+                    0 <= k < self.damage.rects_spec().len() ==> inside_frame(
+                        #[trigger] self.damage.rects_spec()[k],
+                        size,
+                    ),
+                self.damage.wf(),
+                self.damage.size_spec() == size,
+                self.moves@.len() == moves0.len() + queued.len(),
+                self.moves@.subrange(0, moves0.len() as int) == moves0,
+                forall|j: int, k: int| 0 <= j < k < queued.len() ==> queued[j] < queued[k],
+                forall|j: int|
+                    0 <= j < queued.len() ==> 0 <= #[trigger] queued[j] < i && self.moves@[moves0.len()
+                        + j] == given[queued[j]] && queued_ok(
+                        given[queued[j]],
+                        damage0,
+                        given,
+                        queued,
+                        queued[j],
+                        size,
+                    ),
+                forall|px: int, py: int|
+                    in_frame(size, px, py) && (covered(damage0, px, py) || exists|k: int|
+                        0 <= k < i && !queued.contains(k) && covers(dst(#[trigger] given[k]), px, py))
+                        ==> #[trigger] covered(self.damage_spec(), px, py),
+                forall|client: Pixels, server: Pixels|
+                    #![trigger in_sync(moves0, damage0, size, client, server)]
+                    in_sync(moves0, damage0, size, client, server) && (forall|k: int|
+                        0 <= k < n ==> move_inside(#[trigger] given[k], size)) ==> in_sync(
+                        self.moves_spec(),
+                        self.damage_spec(),
+                        size,
+                        client,
+                        apply_moves(server, given.take(i as int)),
+                    ),
+            decreases n - i,
+        {
+            let m = moves[i];
+            let src_inside = m.src.is_inside(size);
+            let dst_inside = m.dst().is_inside(size);
+            let ghost moves_i = self.moves@;
+            let ghost damage_i = self.damage_spec();
+            proof {
+                assert(given.take(i + 1) =~= given.take(i as int).push(m));
+            }
+            if !m.src.is_empty() && src_inside && dst_inside && self.moves.len() < MAX_QUEUED_MOVES
+                && !self.damage.intersects(&m.src) {
+                self.moves.push(m);
+                proof {
+                    // The source has no pixel in common with the damage now,
+                    // which covers the damage before the call and the
+                    // destinations of the moves not queued.
+                    assert forall|d: int| 0 <= d < damage_i.len() implies !overlap(#[trigger] damage_i[d], m.src) by {
+                        if overlap(damage_i[d], m.src) {
+                            assert(self.damage.rects_spec() == damage_i);
+                        }
+                    }
+                    assert forall|d: int| 0 <= d < damage0.len() implies !overlap(#[trigger] damage0[d], m.src) by {
+                        if overlap(damage0[d], m.src) {
+                            let (qx, qy) = choose|qx: int, qy: int| covers(damage0[d], qx, qy) && covers(m.src, qx, qy);
+                            assert(in_frame(size, qx, qy));
+                            assert(covered(damage0, qx, qy));
+                            assert(covered(damage_i, qx, qy));
+                            let e = choose|e: int| 0 <= e < damage_i.len() && #[trigger] covers(damage_i[e], qx, qy);
+                            assert(overlap(damage_i[e], m.src));
+                        }
+                    }
+                    let q2 = queued.push(i as int);
+                    assert forall|k: int| 0 <= k < i implies #[trigger] q2.contains(k) == queued.contains(k) by {
+                        if q2.contains(k) {
+                            let t = choose|t: int| 0 <= t < q2.len() && q2[t] == k;
+                            assert(t < queued.len());
+                            assert(queued[t] == k);
+                        }
+                        if queued.contains(k) {
+                            let t = choose|t: int| 0 <= t < queued.len() && queued[t] == k;
+                            assert(q2[t] == k);
+                        }
+                    }
+                    assert forall|k: int| 0 <= k < i && !q2.contains(k) implies !overlap(dst(#[trigger] given[k]), m.src) by {
+                        if overlap(dst(given[k]), m.src) {
+                            let (qx, qy) = choose|qx: int, qy: int| covers(dst(given[k]), qx, qy) && covers(m.src, qx, qy);
+                            assert(in_frame(size, qx, qy));
+                            assert(!queued.contains(k));
+                            assert(covered(damage_i, qx, qy));
+                            let e = choose|e: int| 0 <= e < damage_i.len() && #[trigger] covers(damage_i[e], qx, qy);
+                            assert(overlap(damage_i[e], m.src));
+                        }
+                    }
+                    assert(self.moves@.subrange(0, moves0.len() as int) =~= moves0);
+                    assert(self.moves@ =~= moves_i.push(m));
+                    assert forall|j: int| 0 <= j < q2.len() implies 0 <= #[trigger] q2[j] < i + 1
+                        && self.moves@[moves0.len() + j] == given[q2[j]] && queued_ok(
+                        given[q2[j]],
+                        damage0,
+                        given,
+                        q2,
+                        q2[j],
+                        size,
+                    ) by {
+                        if j < queued.len() {
+                            assert(q2[j] == queued[j]);
+                            assert(queued_ok(given[queued[j]], damage0, given, queued, queued[j], size));
+                            assert(self.moves@[moves0.len() + j] == moves_i[moves0.len() + j]);
+                            assert forall|k: int| 0 <= k < q2[j] && !q2.contains(k) implies !overlap(
+                                dst(#[trigger] given[k]),
+                                given[q2[j]].src,
+                            ) by {
+                                assert(q2.contains(k) == queued.contains(k));
+                            }
+                        } else {
+                            assert(q2[j] == i);
+                        }
+                    }
+                    assert forall|client: Pixels, server: Pixels|
+                        #![trigger in_sync(moves0, damage0, size, client, server)]
+                        in_sync(moves0, damage0, size, client, server) && (forall|k: int|
+                            0 <= k < n ==> move_inside(#[trigger] given[k], size)) implies in_sync(
+                            self.moves_spec(),
+                            self.damage_spec(),
+                            size,
+                            client,
+                            apply_moves(server, given.take(i + 1)),
+                        ) by {
+                        let s_i = apply_moves(server, given.take(i as int));
+                        lemma_moves_push(server, given.take(i as int), m);
+                        lemma_queue_step(moves_i, damage_i, size, client, s_i, m);
+                        assert(self.moves@ =~= moves_i.push(m));
+                    }
+                    assert forall|px: int, py: int|
+                        in_frame(size, px, py) && (covered(damage0, px, py) || exists|k: int|
+                            0 <= k < i + 1 && !q2.contains(k) && covers(dst(#[trigger] given[k]), px, py))
+                            implies #[trigger] covered(self.damage_spec(), px, py) by {
+                        assert(self.damage_spec() == damage_i);
+                        if !covered(damage0, px, py) {
+                            let k = choose|k: int| 0 <= k < i + 1 && !q2.contains(k) && covers(dst(#[trigger] given[k]), px, py);
+                            assert(q2[queued.len() as int] == i);
+                            assert(k < i);
+                            assert(q2.contains(k) == queued.contains(k));
+                        }
+                    }
+                    queued = q2;
+                }
+            } else {
+                self.damage.add(m.dst());
+                proof {
+                    assert(self.moves@ == moves_i);
+                    assert forall|j: int| 0 <= j < queued.len() implies queued[j] < i by {}
+                    assert(!queued.contains(i as int));
+                    assert forall|client: Pixels, server: Pixels|
+                        #![trigger in_sync(moves0, damage0, size, client, server)]
+                        in_sync(moves0, damage0, size, client, server) && (forall|k: int|
+                            0 <= k < n ==> move_inside(#[trigger] given[k], size)) implies in_sync(
+                            self.moves_spec(),
+                            self.damage_spec(),
+                            size,
+                            client,
+                            apply_moves(server, given.take(i + 1)),
+                        ) by {
+                        let s_i = apply_moves(server, given.take(i as int));
+                        lemma_moves_push(server, given.take(i as int), m);
+                        let extra = seq![dst(m)];
+                        assert forall|px: int, py: int|
+                            in_frame(size, px, py) && (covered(damage_i, px, py) || covered(extra, px, py))
+                                implies #[trigger] covered(self.damage_spec(), px, py) by {
+                            lemma_covered_one(dst(m), px, py);
+                        }
+                        assert forall|px: int, py: int|
+                            in_frame(size, px, py) && !covered(extra, px, py) implies #[trigger] move_pixels(
+                            s_i,
+                            m,
+                        )(px, py) == s_i(px, py) by {
+                            lemma_covered_one(dst(m), px, py);
+                        }
+                        lemma_damage_step(moves_i, damage_i, self.damage_spec(), size, client, s_i, move_pixels(s_i, m), extra);
+                    }
+                    assert forall|px: int, py: int|
+                        in_frame(size, px, py) && (covered(damage0, px, py) || exists|k: int|
+                            0 <= k < i + 1 && !queued.contains(k) && covers(dst(#[trigger] given[k]), px, py))
+                            implies #[trigger] covered(self.damage_spec(), px, py) by {
+                        if !covered(damage0, px, py) {
+                            let k = choose|k: int| 0 <= k < i + 1 && !queued.contains(k) && covers(dst(#[trigger] given[k]), px, py);
+                            if k < i {
+                                assert(covered(damage_i, px, py));
+                            }
+                        } else {
+                            assert(covered(damage_i, px, py));
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        let ghost damage_m = self.damage_spec();
+        let ghost moves_m = self.moves@;
+        let nd = dirty.len();
+        let mut j: usize = 0;
+        while j < nd
+            invariant
+                nd == dirty@.len(),
+                size == self.size_spec(),
+                j <= nd,
+                forall|k: int|
+                    0 <= k < self.moves@.len() ==> !empty(#[trigger] self.moves@[k].src) && move_inside(
+                        self.moves@[k],
+                        size,
+                    ),
+                forall|k: int|
+                    0 <= k < self.damage.rects_spec().len() ==> inside_frame(
+                        #[trigger] self.damage.rects_spec()[k],
+                        size,
+                    ),
+                self.damage.wf(),
+                self.damage.size_spec() == size,
+                self.moves@ == moves_m,
+                forall|px: int, py: int|
+                    in_frame(size, px, py) && (covered(damage_m, px, py) || exists|k: int|
+                        0 <= k < j && covers(#[trigger] dirty@[k], px, py)) ==> #[trigger] covered(
+                        self.damage_spec(),
+                        px,
+                        py,
+                    ),
+            decreases nd - j,
+        {
+            let ghost damage_j = self.damage_spec();
+            self.damage.add(dirty[j]);
+            proof {
+                assert forall|px: int, py: int|
+                    in_frame(size, px, py) && (covered(damage_m, px, py) || exists|k: int|
+                        0 <= k < j + 1 && covers(#[trigger] dirty@[k], px, py)) implies #[trigger] covered(
+                    self.damage_spec(),
+                    px,
+                    py,
+                ) by {
+                    if covered(damage_m, px, py) {
+                        assert(covered(damage_j, px, py));
+                    } else {
+                        let k = choose|k: int| 0 <= k < j + 1 && covers(#[trigger] dirty@[k], px, py);
+                        if k < j {
+                            assert(covered(damage_j, px, py));
+                        }
+                    }
+                }
+            }
+            j += 1;
+        }
+        proof {
+            assert(given.take(n as int) =~= given);
+            assert forall|px: int, py: int|
+                in_frame(size, px, py) && (covered(damage_m, px, py) || covered(dirty@, px, py))
+                    implies #[trigger] covered(self.damage_spec(), px, py) by {
+                if !covered(damage_m, px, py) {
+                    let k = choose|k: int| 0 <= k < dirty@.len() && #[trigger] covers(dirty@[k], px, py);
+                    assert(covers(dirty@[k], px, py));
+                }
+            }
+            assert forall|px: int, py: int|
+                in_frame(size, px, py) && (covered(damage0, px, py) || covered(dirty@, px, py) || exists|i: int|
+                    0 <= i < given.len() && !queued.contains(i) && covers(dst(#[trigger] given[i]), px, py))
+                    implies #[trigger] covered(self.damage_spec(), px, py) by {
+                if !covered(dirty@, px, py) {
+                    assert(covered(damage_m, px, py));
+                }
+            }
+            assert(frame_step(moves0, damage0, self.moves_spec(), self.damage_spec(), given, dirty@, queued, size));
+            assert forall|client: Pixels, server: Pixels, server2: Pixels|
+                #![trigger in_sync(moves0, damage0, size, client, server), in_sync(self.moves_spec(), self.damage_spec(), size, client, server2)]
+                in_sync(moves0, damage0, size, client, server) && (forall|k: int|
+                    0 <= k < given.len() ==> move_inside(#[trigger] given[k], size)) && changed_only_in(
+                    server2,
+                    apply_moves(server, given),
+                    dirty@,
+                    size,
+                ) implies in_sync(self.moves_spec(), self.damage_spec(), size, client, server2) by {
+                lemma_damage_step(
+                    self.moves_spec(),
+                    damage_m,
+                    self.damage_spec(),
+                    size,
+                    client,
+                    apply_moves(server, given),
+                    server2,
+                    dirty@,
+                );
+            }
+        }
     }
 
     /// Non-incremental request or pixel-format change: drops all moves and
@@ -354,7 +789,21 @@ impl ConnectionDamage {
                     server,
                 ),
     {
-        unimplemented!()
+        let size = self.damage.size();
+        let mut damage = Region::new(size);
+        damage.add(size.full());
+        proof {
+            assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
+                damage.rects_spec(),
+                px,
+                py,
+            ) by {
+                assert(covers(frame_rect(size), px, py));
+            }
+            lemma_full_damage(Seq::<Move>::empty(), damage.rects_spec(), size);
+        }
+        self.damage = damage;
+        self.moves = Vec::new();
     }
 
     /// Frame size change: as [`Self::on_full`], for a frame of the new size.
@@ -369,7 +818,20 @@ impl ConnectionDamage {
             forall|client: Pixels, server: Pixels|
                 #[trigger] in_sync(final(self).moves_spec(), final(self).damage_spec(), size, client, server),
     {
-        unimplemented!()
+        let mut damage = Region::new(size);
+        damage.add(size.full());
+        proof {
+            assert forall|px: int, py: int| in_frame(size, px, py) implies #[trigger] covered(
+                damage.rects_spec(),
+                px,
+                py,
+            ) by {
+                assert(covers(frame_rect(size), px, py));
+            }
+            lemma_full_damage(Seq::<Move>::empty(), damage.rects_spec(), size);
+        }
+        self.damage = damage;
+        self.moves = Vec::new();
     }
 
     /// Returns the queued moves in order, then the damage; empties both.
@@ -392,7 +854,23 @@ impl ConnectionDamage {
             final(self).moves_spec() == Seq::<Move>::empty(),
             final(self).damage_spec() == Seq::<Rect>::empty(),
     {
-        unimplemented!()
+        let mut moves = Vec::new();
+        core::mem::swap(&mut self.moves, &mut moves);
+        let damage = self.damage.take();
+        proof {
+            assert(moves@ == old(self).moves_spec());
+            assert forall|i: int| 0 <= i < moves@.len() implies !empty(#[trigger] moves@[i].src)
+                && move_inside(moves@[i], old(self).size_spec()) by {
+                assert(old(self).moves_spec()[i] == moves@[i]);
+            }
+            assert forall|i: int| 0 <= i < damage@.len() implies inside_frame(
+                #[trigger] damage@[i],
+                old(self).size_spec(),
+            ) by {
+                assert(old(self).damage_spec()[i] == damage@[i]);
+            }
+        }
+        Update { moves, damage }
     }
 }
 
