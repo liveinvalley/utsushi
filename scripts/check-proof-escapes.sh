@@ -2,7 +2,10 @@
 # Fails if a Rust file uses a proof escape and is not listed in
 # verification-allowlist.txt (one repository-relative path per line).
 # The check is textual, so comments count. `kani::assume(` is allowed: it bounds
-# a harness and adds no trusted fact to a Verus proof.
+# a harness and adds no trusted fact to a Verus proof; review checks that each
+# one restates a premise of the property (design §14.3, G3). `uninterp` spec
+# functions and `kani::stub` replace code or meaning by an assumption, so they
+# count as escapes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +19,8 @@ escapes=(
   'external_body'
   '\b(verifier\s*(::|\()|verus_verify\s*\()\s*external'
   '\bexec_allows_no_decreases_clause\b'
+  '\buninterp\b'
+  '\bkani::stub\b'
 )
 pattern="$(IFS='|'; echo "${escapes[*]}")"
 
