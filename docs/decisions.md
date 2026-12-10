@@ -231,6 +231,7 @@ Status: Accepted (2026-12-10, the Owner's review of pull request #17).
 
 - The rewrite changes form only. The `requires`, `ensures` and `invariant` clauses, the `open spec fn` bodies and the lemma statements stay word for word, which each pull request shows by a mechanical comparison, and Verus verifies the same number of items. This is not a change of formal text under rule 5.
 - Where the attribute form cannot express a function, the function stays in `verus!`, and the pull request names it with the reason.
+- Loop specifications cannot be written in the attribute form on the pinned stable toolchain: `#[verus_spec(invariant ...)]` on a `while`, `loop` or `for` is an attribute on an expression, which needs the unstable `proc_macro_hygiene` feature (E0658, measured with Rust 1.100 and Verus 0.2026.12.06). A function that contains a loop with a specification stays in `verus!`. In the code of 2026-12-10 that is 24 of 137 exec functions, about half of the exec lines.
 - `tools/verif-probe/src/annotated.rs` stays in `verus!`: it is P0's evidence that Kani works on `verus!` code.
 
 **Consequences.** `rustfmt` formats exec code, but not the contents of `#[verus_spec(...)]` or `proof!`. Most files hold both forms. The coverage check stays in CI for good.
