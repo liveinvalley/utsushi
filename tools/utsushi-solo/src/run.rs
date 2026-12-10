@@ -59,7 +59,13 @@ fn init_log(options: &Options) -> Result<(), String> {
     };
     tracing_subscriber::registry()
         .with(level)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        // Span fields are formatted once and shared by both layers, so colour
+        // codes on standard error would end up in the file too.
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(file.is_none())
+                .with_writer(std::io::stderr),
+        )
         .with(file.map(|f| {
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
