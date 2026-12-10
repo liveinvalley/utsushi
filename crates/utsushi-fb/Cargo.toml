@@ -5,3 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# Specifications are written, proofs are pending (P1 stage 1). scripts/verify.sh
+# compiles the Kani harnesses of this crate but does not run them. Stage 2
+# removes this table.
+[package.metadata.utsushi]
+proofs-pending = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
