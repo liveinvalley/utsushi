@@ -1,0 +1,17 @@
+[package]
+name = "utsushi"
+description = "Service, networking and wiring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+utsushi-fb = { path = "../utsushi-fb" }
+utsushi-rfb = { path = "../utsushi-rfb" }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["rt-multi-thread"] }
