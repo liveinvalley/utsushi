@@ -218,3 +218,19 @@ Status: Accepted (2026-12-10).
 **Decision.** Keep the static CRT for all product binaries.
 
 **Consequences.** The MSI does not install or depend on the Visual C++ redistributable. CRT security fixes reach users only with a new utsushi release. Cross builds print a harmless `LNK4099` warning.
+
+---
+
+## ADR-018: Exec code in the Verus attribute form
+
+Status: Accepted (2026-12-10, the Owner's review of pull request #17).
+
+**Context.** Until now every Verus crate was written inside `verus!`. `rustfmt` does not format code inside the macro, and the code does not read as plain Rust. The attribute form (`#[verus_spec]`, `#[verus_verify]`) keeps the code outside the macro, but Verus skips without a message a function that has neither attribute. Pull request #17 measured this, added a check that fails on such a function (`scripts/check-verus-coverage.sh`, run in CI), and moved `utsushi-fb/src/rect.rs` as a sample (`docs/p1/attr-form-trial.md`).
+
+**Decision.** In the crates verified with Verus, exec code uses the attribute form: types carry `#[verus_verify]`, `impl` blocks carry `#[verus_verify]`, exec functions carry `#[verus_spec]`, and proof code in their bodies is written with `proof!` and `proof_decl!`. `spec fn` and `proof fn` stay in `verus!`, as the Verus guide recommends. Existing code is rewritten; new code is written in this form.
+
+- The rewrite changes form only. The `requires`, `ensures` and `invariant` clauses, the `open spec fn` bodies and the lemma statements stay word for word, which each pull request shows by a mechanical comparison, and Verus verifies the same number of items. This is not a change of formal text under rule 5.
+- Where the attribute form cannot express a function, the function stays in `verus!`, and the pull request names it with the reason.
+- `tools/verif-probe/src/annotated.rs` stays in `verus!`: it is P0's evidence that Kani works on `verus!` code.
+
+**Consequences.** `rustfmt` formats exec code, but not the contents of `#[verus_spec(...)]` or `proof!`. Most files hold both forms. The coverage check stays in CI for good.

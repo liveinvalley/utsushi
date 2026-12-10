@@ -5,6 +5,7 @@ Version 1.1 (2026-12-10), P1 stage 2: F-1 to F-7 move to Verus (§3.1), under AD
 Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by the Owner's decision (§3.1).
 Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by the Owner under ADR-015 (second amendment); the Kani harness is removed.
 Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them. The Owner approved their formal text as merged with pull request #14 (2026-12-10); from then on it is fixed like that of versions 1.0 to 1.3 (§1).
+Version 1.5 (2026-12-10): exec code moves to the Verus attribute form (§3.1), by the Owner's decision (ADR-018). The formal text is unchanged word for word.
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -56,7 +57,7 @@ Until stages 2 and 3 prove them, both crates carry `[package.metadata.utsushi] p
 
 Since version 1.1, Verus is the evidence for F-1 to F-7 (ADR-015 second amendment, design §14.3). Version 1.0 had a Kani harness for each property. The harness for F-1 stays in `src/proofs.rs` as a cross-check: it still passes, but it is not the evidence. The harnesses for F-3 to F-7 are removed, because they do not fit the limits of design §14.2 and CI could not run them. The harness for F-2 was kept as a cross-check in version 1.1 and removed in version 1.2 (below). The property tests (`src/properties.rs`) are unchanged.
 
-The whole crate is inside `verus!`, as in `utsushi-rfb`. Verus also has an attribute form (`#[verus_verify]`, `#[verus_spec]`) that leaves code outside a macro. It was tried with the pinned Verus and works, but a function with neither attribute is skipped without a message, so an unannotated function would go unverified unnoticed.
+Exec code is in the Verus attribute form (`#[verus_verify]`, `#[verus_spec]`), and `spec fn` and `proof fn` are inside `verus!` (ADR-018). Verus skips without a message a function that has neither attribute; `scripts/check-verus-coverage.sh` fails on any such function, and CI runs it. Until version 1.5 the whole crate was inside `verus!`.
 
 Every function of the crate is verified. Verus rejects any possible arithmetic overflow, out-of-bounds index, division by zero, oversized shift and reachable panic (`unwrap` on `None`, `panic!`, `todo!` were each tried and refused). So "never overflow", "never panic" and "no out-of-bounds access" need no statement of their own: they hold for every input of every function.
 
