@@ -191,6 +191,14 @@ Formats and frames reach `convert` only through `validate` and `FrameRef::new`; 
 
 ### 3.2 `utsushi-rfb`
 
+Exec code is in the Verus attribute form, as in `utsushi-fb` (§3.1, ADR-018). These stay in `verus!`:
+
+- Functions with a specified loop: `count_times`, `latest_time`, `updated_times`, `FailureTracker::find`, `trusted_contains` and `oldest`, `append`, `ClientMessage::encoding`, `parse_message`, `receive`, `constant_time_eq`, `vnc_key_exec`, `read_version` and `Handshake::step`.
+- Functions that build or take `Ghost` values. `Ghost(...)` expressions need `verus!` (Verus guide), and ghost parameters of `pub` functions are part of their approved signatures. These are `FailureTracker::new`, `record_failure` and `record_success`, `Authenticated::new`, and the `Handshake` methods `new`, `take`, `on_version`, `on_security_type`, `on_response`, `on_client_init` and `advance`.
+- Enums that spec code tests with `is` or `->`: `Status`, `Phase`, `ClientMessage` and `ParseResult`. Outside `verus!`, Verus does not generate those accessors.
+
+`des_encrypt` is outside `verus!` as `#[verus_verify(external_body)]` with `#[verus_spec]`. It is still the one trusted function, and its `ensures` is unchanged.
+
 **P-1** (`parse_client_message`). The function has no `requires`. Verus proves for every call that no arithmetic overflows, no index is out of bounds, no panic is reachable, and every loop terminates (this Verus release requires a `decreases` clause on executable loops; the escape that turns it off is refused by `check-proof-escapes.sh`). That is the formal text of P-1. Allocation failure is outside the model; the allocations are bounded by P-3 and P-4.
 
 **P-2** (`parse_client_message`, first `ensures`; `messages::encodes`). If the result is `Message(m, n)`, then `1 <= n <= buf.len()` and `encodes(m, buf[0..n])`. `encodes` gives, per message type, the length and the value of every byte that carries information: the type byte, each field in big-endian order, every SetEncodings entry, and every byte of the cut text.

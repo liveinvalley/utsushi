@@ -10,31 +10,32 @@ use vstd::prelude::*;
 
 use crate::messages::*;
 
-verus! {
-
 /// The big-endian bytes of `x`.
-fn be16(x: u16) -> (r: [u8; 2])
+#[verus_spec(r =>
     ensures
         be_u16(r@, 0) == x as int,
-{
+)]
+fn be16(x: u16) -> [u8; 2] {
     [(x / 0x100) as u8, (x % 0x100) as u8]
 }
 
 /// The big-endian bytes of `x`.
-fn be32(x: u32) -> (r: [u8; 4])
+#[verus_spec(r =>
     ensures
         be_u32(r@, 0) == x as int,
-{
+)]
+fn be32(x: u32) -> [u8; 4] {
     let hi = be16((x / 0x1_0000) as u16);
     let lo = be16((x % 0x1_0000) as u16);
     [hi[0], hi[1], lo[0], lo[1]]
 }
 
 /// The big-endian two's-complement bytes of `x`.
-fn be32_signed(x: i32) -> (r: [u8; 4])
+#[verus_spec(r =>
     ensures
         be_i32(r@, 0) == x as int,
-{
+)]
+fn be32_signed(x: i32) -> [u8; 4] {
     let u: u32 = if x < 0 {
         (x as i64 + 0x1_0000_0000i64) as u32
     } else {
@@ -43,16 +44,15 @@ fn be32_signed(x: i32) -> (r: [u8; 4])
     be32(u)
 }
 
-fn flag(b: bool) -> (r: u8)
+#[verus_spec(r =>
     ensures
         r == (if b { 1u8 } else { 0u8 }),
-{
-    if b {
-        1
-    } else {
-        0
-    }
+)]
+fn flag(b: bool) -> u8 {
+    if b { 1 } else { 0 }
 }
+
+verus! {
 
 /// `s[i..i + k]` holds the same bytes as `a`, so the fields read there agree.
 proof fn lemma_fields_at(s: Seq<u8>, i: int, a: Seq<u8>)
@@ -74,23 +74,6 @@ proof fn lemma_fields_at(s: Seq<u8>, i: int, a: Seq<u8>)
 }
 
 impl ClientMessage {
-    /// Appends the encoding of the message to `out`: an encoding as defined
-    /// by `messages::encodes`, with zero padding and flags of 0 or 1.
-    pub fn serialize(&self, out: &mut Vec<u8>)
-        requires
-            within_limits(*self),
-        ensures
-            final(out)@.len() > old(out)@.len(),
-            final(out)@.subrange(0, old(out)@.len() as int) == old(out)@,
-            encodes(*self, final(out)@.subrange(old(out)@.len() as int, final(out)@.len() as int)),
-            canonical(*self, final(out)@.subrange(old(out)@.len() as int, final(out)@.len() as int)),
-    {
-        let e = self.encoding();
-        let ghost before = out@;
-        append(out, e.as_slice());
-        assert(out@.subrange(0, before.len() as int) =~= before);
-        assert(out@.subrange(before.len() as int, out@.len() as int) =~= e@);
-    }
 
     /// The encoding of the message.
     fn encoding(&self) -> (e: Vec<u8>)
@@ -231,3 +214,25 @@ impl ClientMessage {
 }
 
 } // verus!
+
+#[verus_verify]
+impl ClientMessage {
+    /// Appends the encoding of the message to `out`: an encoding as defined
+    /// by `messages::encodes`, with zero padding and flags of 0 or 1.
+    #[verus_spec(
+        requires
+            within_limits(*self),
+        ensures
+            final(out)@.len() > old(out)@.len(),
+            final(out)@.subrange(0, old(out)@.len() as int) == old(out)@,
+            encodes(*self, final(out)@.subrange(old(out)@.len() as int, final(out)@.len() as int)),
+            canonical(*self, final(out)@.subrange(old(out)@.len() as int, final(out)@.len() as int)),
+    )]
+    pub fn serialize(&self, out: &mut Vec<u8>) {
+        let e = self.encoding();
+        proof_decl! { let ghost before = out@; }
+        append(out, e.as_slice());
+        proof! { assert(out@.subrange(0, before.len() as int) =~= before); }
+        proof! { assert(out@.subrange(before.len() as int, out@.len() as int) =~= e@); }
+    }
+}

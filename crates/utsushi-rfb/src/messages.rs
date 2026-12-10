@@ -22,30 +22,41 @@ pub open spec fn be_i32(b: Seq<u8>, i: int) -> int {
     if u >= 0x8000_0000 { u - 0x1_0000_0000 } else { u }
 }
 
+} // verus!
+
 // ---- Limits -----------------------------------------------------------------
 
 /// The most entries a SetEncodings message may have.
+#[verus_verify]
 pub const MAX_ENCODINGS: usize = 1024;
 
 /// The longest text a ClientCutText message may have. A length with the top
 /// bit set (the extended-clipboard form) is over this limit.
+#[verus_verify]
 pub const MAX_CUT_TEXT: usize = 1_048_576;
 
 /// The longest client message the limits allow: ClientCutText with
 /// `MAX_CUT_TEXT` bytes of text.
+#[verus_verify]
 pub const MAX_CLIENT_MESSAGE: usize = 8 + MAX_CUT_TEXT;
 
 // ---- Encoding numbers -------------------------------------------------------
 
+#[verus_verify]
 pub const ENCODING_RAW: i32 = 0;
+#[verus_verify]
 pub const ENCODING_COPY_RECT: i32 = 1;
+#[verus_verify]
 pub const ENCODING_DESKTOP_SIZE: i32 = -223;
+#[verus_verify]
 pub const ENCODING_CURSOR: i32 = -239;
+#[verus_verify]
 pub const ENCODING_QEMU_EXTENDED_KEY_EVENT: i32 = -258;
 
 // ---- Messages ---------------------------------------------------------------
 
 /// PIXEL_FORMAT (RFC 6143 §7.4), as sent. Flags are true for any non-zero byte.
+#[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelFormat {
     pub bits_per_pixel: u8,
@@ -59,6 +70,8 @@ pub struct PixelFormat {
     pub green_shift: u8,
     pub blue_shift: u8,
 }
+
+verus! {
 
 /// The client-to-server messages the server parses (P1 instruction, 3.2).
 #[derive(Debug, PartialEq, Eq)]

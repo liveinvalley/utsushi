@@ -11,19 +11,20 @@ verus! {
 /// proofs know only that the result is a function of key and block.
 pub uninterp spec fn des_encrypt_spec(key: Seq<u8>, block: Seq<u8>) -> Seq<u8>;
 
+} // verus!
+
 /// The wrapper around the `des` crate.
-#[verifier::external_body]
-pub fn des_encrypt(key: &[u8; 8], block: &[u8; 8]) -> (r: [u8; 8])
+#[verus_verify(external_body)]
+#[verus_spec(r =>
     ensures
         r@ == des_encrypt_spec(key@, block@),
-{
+)]
+pub fn des_encrypt(key: &[u8; 8], block: &[u8; 8]) -> [u8; 8] {
     let cipher = des::Des::new(&(*key).into());
     let mut b = (*block).into();
     cipher.encrypt_block(&mut b);
     b.into()
 }
-
-} // verus!
 
 #[cfg(test)]
 mod tests {
