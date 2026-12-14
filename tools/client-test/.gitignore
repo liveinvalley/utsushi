@@ -1,0 +1,2 @@
+# Holds the address of the tested machine; made from .env.example.
+.env
