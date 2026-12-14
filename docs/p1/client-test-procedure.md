@@ -1,30 +1,100 @@
 # P1 client test procedure
 
-For the Owner, stage 6 of the [P1 instruction](../instructions/p1.md). Do sections 1 to 8 on platform A (Windows 11 x64) and platform B (Windows 11 arm64), in the console session, signed in as yourself. P1 needs no RDP, so any Windows 11 edition will do. For P1, A is the Windows 11 Pro x64 machine that will also run the RDP part of the P0 procedure (the Home PC of P0 is not available, Owner, 2026-12-14).
+For the Owner, stage 6 of the [P1 instruction](../instructions/p1.md). It runs on platform A (Windows 11 Pro x64) and platform B (Windows 11 arm64), in the console session, signed in as yourself. A is the Pro x64 machine that will also run the RDP part of the P0 procedure (the Home PC of P0 is not available, Owner, 2026-12-14).
 
-Only the CI check has been run so far: on the GitHub runners `utsushi-solo` started, the test client received a frame and moved the pointer. No real VNC client has been tried. If a step does not work as written, note what happened and go on.
+So far only the CI check has run. On the GitHub runners `utsushi-solo` started, the test client received a frame, and the pointer moved. If a step does not work as written, note what happened and go on.
+
+## Test plan (Owner decision, 2026-12-14)
+
+The tests check the **server**. The clients are examples of independently written RFB implementations, not the subject. A check runs with a second client only in two cases: where the server takes a different path depending on what the client sends, or where a second, independently written reader of the server's output adds something. A check runs on both platforms only where the result depends on the machine. Everything else runs once, with TigerVNC.
+
+- **Keyboard: two server paths.** A key arrives either as a QEMU Extended Key Event or as a keysym, and the two take different paths in the server:
+  - an Extended Key Event uses the scancode;
+  - a keysym goes through the table, through `VkKeyScanExW` while Ctrl, Alt or Win is held, or through `KEYEVENTF_UNICODE`.
+
+  Guacamole sends keysyms only. TigerVNC and noVNC may send Extended Key Events. So check 4 runs with TigerVNC and with Guacamole. noVNC types once under the key log, which shows the path of every key (`key` or `extended key`). If noVNC takes no path that TigerVNC did not, it adds nothing.
+- **Output: a second reader.** A lenient client may draw an update that the server built wrongly. So Guacamole watches checks 2 and 5 next to TigerVNC. Its RFB side is guacd (libvncclient, written in C), independent of TigerVNC (C++).
+- **Platform.** Some results depend on the machine:
+  - capture (DXGI on the machine's GPU and driver);
+  - pointer coordinates (resolution and scaling);
+  - the server's keyboard layout.
+
+  So checks 2, 3 and 5 run on A and B. Check 4 runs on A only if A's keyboard layout differs from B's. The rest is the same code on both machines, and CI tests it on both architectures; it runs on B only:
+  - check 1, password and delay;
+  - check 6, several connections, and releasing what a closing connection held;
+  - check 7, the record of what each client negotiates.
+- **Not covered by any real client.** These rest on CI (`crates/utsushi/tests/net.rs`, x64 and arm64) and the proofs alone:
+  - protocol versions 3.3 and 3.7;
+  - 16-bit and big-endian pixel formats;
+  - clients that do not list DesktopSize, Cursor or CopyRect.
+
+  Check 7 records what the clients actually negotiate, so the results can state this from data.
+
+This replaces "for each client" in stage 6 of the P1 instruction and the stage 6 go/no-go wording "for all three clients on A and B". Stage 7 reviews it.
+
+| # | Check | B | A |
+|---|---|---|---|
+| 1 | Password and delay | TigerVNC | — |
+| 2 | Picture | TigerVNC; Guacamole watching | TigerVNC; Guacamole watching |
+| 3 | Pointer | TigerVNC | TigerVNC |
+| 4 | Keyboard | TigerVNC, Guacamole, noVNC, under the key log (section 7) | only if A's layout differs: TigerVNC, Guacamole |
+| 5 | Resolution change | TigerVNC and Guacamole at once | TigerVNC and Guacamole at once |
+| 6 | Three connections; no stuck key or button | three TigerVNC viewers | — |
+| 7 | Negotiation record; 8-bit colour | TigerVNC (full and low colour), Guacamole, noVNC | — |
+| 8 | Keysym measurement | Guacamole, JIS and US layout (section 7) | — |
+
+Do B first, then A.
 
 ## 0. Before you start
 
-- The VNC clients run on **another device** on the same network (the "client device"). A viewer on the tested machine itself would show itself endlessly, and a connection over loopback would not pass the firewall. The steps below assume a Windows client device; noVNC and Guacamole run there in Docker.
-- VNC is not encrypted: what you type travels in clear text over the network. Use a home network, a test password, and type nothing secret during the tests.
-- Section 7 (keysyms) writes every key you press into the log. Delete that log afterwards (section 8).
+- The VNC clients run on **another device** on the same network (the "client device"). A viewer on the tested machine itself would show itself endlessly. The steps assume a Windows client device; noVNC and Guacamole run there in Docker.
+- VNC is not encrypted: what you type travels in clear text over the network. Use a home network and a test password, and type nothing secret.
+- Section 7 writes every key you press into a log. Delete that log afterwards.
 - The executable is unsigned. If Smart App Control blocks it, note that and stop on that machine; do not switch Smart App Control off.
-- `utsushi-solo` runs as you, so it cannot show or control the UAC prompt or the lock screen (they need LocalSystem, which arrives in P2). Do not test them.
-- Set the network of the tested machine to **Private** (Settings → Network & internet → the connection → Private network).
+- `utsushi-solo` runs as you, so it cannot show or control the UAC prompt or the lock screen (that needs LocalSystem, which arrives in P2). Do not test them.
 
-## 1. Install
+## 1. Client device (once)
 
-1. Download `utsushi-solo`, for example in the devcontainer. Use the newest successful CI run on `main`:
+1. **Docker.** Install Docker Desktop or Rancher Desktop.
+   - With Rancher Desktop:
+     - set Preferences → Container Engine to **dockerd (moby)**; with containerd, `docker compose` does not work;
+     - switch Kubernetes off;
+     - quit Docker Desktop if it is installed.
+   - `docker context ls` must mark `rancher-desktop` or `default`.
+2. **Compose folder.** Copy the folder `tools/client-test` of the repository to `C:\tools\client-test`. In that folder:
 
    ```
-   gh run list --workflow CI --branch main --limit 3
-   gh run download <run id> --name utsushi-solo-x64 --dir solo-x64
-   gh run download <run id> --name utsushi-solo-arm64 --dir solo-arm64
+   copy .env.example .env
+   copy home\user-mapping.example.xml home\user-mapping.xml
    ```
 
-2. Copy the `utsushi-solo.exe` for the machine's architecture to the `Downloads` folder of the tested machine.
-3. Open **Command Prompt** (not as administrator). Paste, replacing `test1234` with a test password of up to 8 characters:
+   In `home\user-mapping.xml` replace `GUAC_PASSWORD` (your choice, for logging in to Guacamole) and `VNC_PASSWORD` (the test password). `TESTED_IP` is set per machine (section 3).
+3. **Images.** On some networks the connection to Docker Hub stalls now and then ("context deadline exceeded"). Fetch the images one at a time, each until it succeeds, in **PowerShell**:
+
+   ```
+   cd C:\tools\client-test
+   do { docker pull guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f } until ($LASTEXITCODE -eq 0)
+   do { docker pull guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40 } until ($LASTEXITCODE -eq 0)
+   do { docker pull python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 } until ($LASTEXITCODE -eq 0)
+   do { docker compose build } until ($LASTEXITCODE -eq 0)
+   ```
+
+4. **TigerVNC viewer.** Download `vncviewer64-1.16.2.exe` from the TigerVNC download page linked on <https://tigervnc.org> (SourceForge, folder `stable/1.16.2`). It is the stand-alone viewer and needs no installation. It has no scaling: a large remote screen is shown with scroll bars.
+5. Record in the results:
+   - the client device's OS and keyboard layout;
+   - the browser and its version (`edge://version` or `chrome://version`);
+   - the version of Docker Desktop or Rancher Desktop;
+   - the version of the TigerVNC viewer.
+
+## 2. Install on the tested machine
+
+1. Set the network to **Private**: Settings → Network & internet → the connection → Network profile type → Private network. With Public, the firewall rule of step 4 does not apply and no client connects.
+2. Record the machine:
+   - edition, version and build (`winver`);
+   - the GPU (Task Manager → Performance);
+   - resolution and scaling (Settings → System → Display);
+   - keyboard layout (Settings → Time & language → Language & region → the language's options → Keyboard layout).
+3. Download `utsushi-solo` for the machine's architecture (CI artefacts `utsushi-solo-x64` and `utsushi-solo-arm64` of the newest successful run on `main`, for example `gh run download <run id> --name utsushi-solo-arm64 --dir solo-arm64` in the devcontainer). Copy `utsushi-solo.exe` to the `Downloads` folder of the tested machine. Open **Command Prompt** (not as administrator). Paste the commands below, with `test1234` replaced by a test password of up to 8 characters. Put no space before `>`: a space would become part of the password.
 
    ```
    mkdir "%USERPROFILE%\utsushi-solo"
@@ -33,177 +103,271 @@ Only the CI check has been run so far: on the GitHub runners `utsushi-solo` star
    echo test1234>password.txt
    ```
 
-   There is no space before `>`: a space would become part of the password.
-
-4. Allow the port in the firewall. Open a second Command Prompt **as administrator** and paste (if you elevate with another account, replace `%USERPROFILE%` with your own profile folder, e.g. `C:\Users\you`):
+4. In a second Command Prompt **as administrator** (if you elevate with another account, replace `%USERPROFILE%` with your own profile folder):
 
    ```
    netsh advfirewall firewall add rule name="utsushi-solo P1" dir=in action=allow protocol=TCP localport=5900 profile=private program="%USERPROFILE%\utsushi-solo\utsushi-solo.exe"
    ```
 
-   The output must be `Ok.`. Close the administrator prompt.
+   The output must be `Ok.`.
+5. `ipconfig`: the `IPv4 Address` of the adapter in use. Below it is written `<ip>`.
 
-5. Find the machine's address: `ipconfig`, the `IPv4 Address` of the network adapter in use. Below it is written `<ip>`.
+## 3. Point the client device at the tested machine
 
-## 2. Start the server
+In `C:\tools\client-test`, set **both**:
 
-In the first Command Prompt (in `%USERPROFILE%\utsushi-solo`):
+- `TESTED_IP=<ip>` in `.env`;
+- `<param name="hostname">` in `home\user-mapping.xml` (`.env` does not reach this file).
+
+Then `docker compose up -d`. A change to `user-mapping.xml` applies at the next Guacamole login: log out and in again.
+
+## 4. Start the server
+
+In the first Command Prompt, with `<P>` `A` or `B`:
 
 ```
-utsushi-solo.exe --bind 0.0.0.0:5900 --password-file password.txt --log solo-<platform>.log
+utsushi-solo.exe --bind 0.0.0.0:5900 --password-file password.txt --log solo-<P>.log
 ```
 
-with `<platform>` `A` or `B`. It prints a warning that VNC traffic is not encrypted (expected, because the address is not loopback), then `capture back end backend="dxgi"`, `desktop duplication created` and `listening`. Leave the window open; every 10 s it prints a line `last 10 s` with `frames`, `dirty_rects` and `move_rects`.
+It prints:
 
-Ctrl+C stops it. If it exits by itself, copy the last lines into the results.
+- a warning that VNC traffic is not encrypted (expected);
+- `capture back end backend="dxgi"`;
+- `listening`.
 
-## 3. Install the clients
+Then every 10 s it prints a line `last 10 s` with `frames`, `dirty_rects`, `move_rects` and `clients`. Every connection logs `connected` and, when it ends, `closed`; a connection the server ends logs `closing` with a reason. Leave the window open.
 
-On the client device (Windows). Record each version in the results (section 9).
+Connect once with each client to make sure they reach the server, then disconnect:
 
-- **TigerVNC viewer**: download `vncviewer64-1.16.2.exe` (the stand-alone viewer; no installation) from the TigerVNC download page linked on <https://tigervnc.org> (SourceForge, folder `stable/1.16.2`). Start it, enter `<ip>::5900` (two colons: a port, not a display number) and choose *Connect*. Leave the options at the default. Version: 1.16.2, or the one you downloaded.
-- **noVNC and Guacamole** run in Docker, from the folder `tools/client-test` of the repository:
-  1. Install **Docker Desktop** for Windows (it needs WSL 2; the installer offers it) and start it.
-  2. Copy the folder `tools/client-test` to the client device (from a clone of the repository, or from the repository's page on GitHub).
-  3. In that folder (Command Prompt):
+- **TigerVNC**: `<ip>::5900` (two colons: a port, not a display number), default options.
+- **Guacamole**: `http://localhost:8080/guacamole/`, log in as `owner`, choose `utsushi-solo`.
+- **noVNC** (B only): `http://localhost:6080/vnc.html`, *Connect*.
 
-     ```
-     copy .env.example .env
-     copy home\user-mapping.example.xml home\user-mapping.xml
-     ```
+If none connects, check step 2.1 (Private), step 2.4 (`Ok.`) and the `--bind`. If only Guacamole fails, check the hostname in `user-mapping.xml`. `docker compose logs guacd --tail 20` shows why.
 
-     In `.env`, set `TESTED_IP` to `<ip>`. In `home\user-mapping.xml` replace `GUAC_PASSWORD` (your choice, for logging in to Guacamole), `TESTED_IP` (`<ip>`) and `VNC_PASSWORD` (the test password).
-  4. Start both: `docker compose up -d --build`. The first start downloads the images and builds the noVNC image.
-  5. **noVNC**: open `http://localhost:6080/vnc.html` in a browser on the client device, choose *Connect*, enter the test password. Version: noVNC 1.7.0 (websockify 0.13.0). Record the browser and its version.
-  6. **Guacamole**: open `http://localhost:8080/guacamole/`, log in as `owner` with `GUAC_PASSWORD`, choose the connection `utsushi-solo`. Versions: guacd 1.6.0, web application 1.6.0, and the browser.
+## 5. Checks 1 to 6
 
-  If a page does not appear, `docker compose logs novnc` or `docker compose logs guacamole` shows why; note the last lines. The setup has not been tried yet. In particular, the Guacamole manual says that the image refuses to start without an authentication mechanism and names only databases and LDAP, while file authentication (`user-mapping.xml`) is always on. If Guacamole refuses, note the message, go on with the other two clients, and report it.
+Open a new **Notepad** on the tested machine before each check that types.
 
-  For the other platform, only `.env` and `home\user-mapping.xml` change (the address); `docker compose up -d` again applies them.
+**Check 1: password and delay (B, TigerVNC).**
 
-## 4. Checks 1 to 5, one client at a time
+1. Connect with a wrong password five times, as fast as you can. After the *n*-th failure the server delays the next connection by 1, 2, 4, 8, 16 s, counted from that failure. By hand the first two or three delays are over before you reconnect, so you feel the wait only from the fourth or fifth attempt.
+2. Connect with the right password. The desktop appears, after the rest of the delay if one is left.
 
-Do this for TigerVNC, then noVNC, then Guacamole. For each client open **Notepad** on the tested machine first. After each check write the result into the table of section 9: **pass**, **fail** (with what happened), or **n/a**.
+Pass:
 
-**Check 1: password and delay.**
+- the client reports each failure;
+- the log shows `authentication failed` five times, then `delaying the challenge after failed authentications` with `delay_ms` for every attempt that came within its delay, then `authenticated`;
+- the waits match `delay_ms`.
 
-1. Connect with a **wrong** password. The client must report a failed authentication.
-2. Connect again at once with a wrong password. The server log shows `delaying the challenge after failed authentications` with `delay_ms` about 1000; the client waits about 1 s before it asks for the password (some clients ask first and then wait).
-3. A third wrong attempt at once: about 2 s (`delay_ms` about 2000).
-4. Connect with the **right** password. Wait out the delay if one is logged. The desktop appears.
+Record the `delay_ms` values.
 
-(guacd connects from the Guacamole server, so all Guacamole users share its address and its delay. This is intended, design §13.)
+**Check 2: picture (A and B; TigerVNC, Guacamole watching).**
 
-**Check 2: picture.** Note the time, then: open a window, drag it around for 5 s, scroll a long web page for 5 s, play a video for 10 s. The client must follow without lasting garbage (short tearing while dragging is fine). Copy the `last 10 s` lines of that minute from the server window into the results; `move_rects` above 0 means desktop duplication reported moves (design §17 item 7).
+1. Connect TigerVNC and Guacamole at once, side by side, and note the time.
+2. From TigerVNC, open a window, drag it around for 5 s, scroll a long web page for 5 s, and play a video for 10 s.
 
-**Check 3: pointer.** In the client: click on the desktop, double-click a desktop icon, right-click the desktop (menu appears), drag a file or a window, scroll a long page with the wheel up and down. Then move the pointer over the text area of Notepad: in clients that show the remote cursor shape it becomes the I-beam (TigerVNC and noVNC do; note what Guacamole does).
+Pass:
 
-**Check 4: keyboard.** Click into Notepad through the client and type, from the client device's keyboard:
+- **both** clients follow, without lasting garbage (short tearing while dragging is fine);
+- the `last 10 s` lines of that minute show frames.
 
-1. `Hello, World! 123`
-2. the shifted symbols `!"#$%&'()=~|{}*+<>?_`
-3. `@[];:,./\`
-4. Enter, BackSpace, the four arrow keys
-5. Ctrl+A, Ctrl+C, then move to the end and Ctrl+V
+Copy those lines into the results. `move_rects` above 0 means that desktop duplication reported moves, which reach the clients as CopyRect. A picture that is wrong in one client and right in the other is a result: note which.
 
-Write down exactly what arrived for 1 to 3 (copy it from Notepad), and whether 4 and 5 worked. Note the client device's keyboard layout (JIS or US) and OS. Switch the IME of the client device off; on the tested machine, leave it as you normally use it and note its state.
+**Check 3: pointer (A and B; TigerVNC).**
 
-**Check 5: resolution change.** On the tested machine: Settings → System → Display → Display resolution, choose another resolution, *Keep changes*. The client must follow the new size, or be disconnected if it does not support DesktopSize; note which. Put the resolution back afterwards (the client follows again).
+1. Click on the desktop.
+2. Double-click a desktop icon.
+3. Right-click the desktop (a menu appears).
+4. Drag a window.
+5. Scroll a long page with the wheel, up and down.
+6. Move the pointer over Notepad's text area.
 
-## 5. Check 6: three clients at once
+Pass:
 
-1. Connect TigerVNC, noVNC and Guacamole at the same time (all three windows open on the client device, or on several devices).
-2. Click into Notepad and type a word from each client in turn: `tiger`, `novnc`, `guac`. All three must arrive.
-3. In TigerVNC press and **hold Shift**, and while holding it close the TigerVNC window with the mouse. Then type `abc` from noVNC: it must arrive in lower case. If it arrives as `ABC`, Shift is stuck: note it, and press and release Shift on the tested machine.
-4. The same with **holding the left mouse button**: in noVNC press and hold on the desktop, and close the browser tab with Ctrl+W on the client device. A click from Guacamole must then behave normally (no selection rectangle that follows the pointer).
+- each action happens on the tested machine (that is the server's injection);
+- the pointer in TigerVNC becomes the I-beam over Notepad (the server's cursor shape).
 
-## 6. Leave the server and look at the log
+**Check 4: keyboard (B in section 7; A only if A's keyboard layout differs from B's, with TigerVNC and Guacamole).**
 
-Stop the server with Ctrl+C. Keep `solo-<platform>.log`; it contains no typed text (keys are logged only with `--log-keys`).
+Switch the IME of the client device off. On the tested machine, leave it as you normally use it and note its state. Click into Notepad through the client and type:
 
-## 7. Keysym measurement (Guacamole, one platform is enough)
+1. `Hello, World! 123`, Enter
+2. `!"#$%&'()=~|{}*+<>?_`, Enter
+3. `@[];:,./\`, Enter
 
-1. Start the server with the key log, on a log of its own:
+Then save with Ctrl+S, from the client, as `check4-<P>-tiger.txt` (`-guac`, `-novnc`) in Documents. Then try:
+
+- BackSpace;
+- the four arrow keys;
+- Ctrl+A, Ctrl+C, move to the end, Ctrl+V (the text doubles).
+
+Pass: the saved file holds what you typed, and BackSpace, the arrows and Ctrl+A/C/V work. What arrived is in the file; do not copy it by hand.
+
+**Check 5: resolution change (A and B; TigerVNC and Guacamole at once).** Connect both. On the tested machine choose another resolution (Settings → System → Display → Display resolution → *Keep changes*), watch, then put it back.
+
+| Client | Server log | Result |
+|---|---|---|
+| shows the new size correctly and stays connected | no `closing` for it | pass: the server sent DesktopSize and the client accepted it |
+| disconnected | `closing` with `reason=frame size changed and the client did not list DesktopSize` | pass: the client did not list DesktopSize, and the server closed as specified |
+| disconnected | no such `closing` | **server fault** |
+| stays connected, but the picture is wrong or keeps the old size | — | **fault, server or client**: note what you saw |
+
+**Check 6: three connections, no stuck key or button (B; three TigerVNC viewers).**
+
+1. Start the viewer three times and connect all three. Click into Notepad and type `one` from the first, `two` from the second, `three` from the third. All three must arrive.
+2. In the first viewer **hold Shift**, and while holding it close that viewer's window with the mouse. Then type `abc` from the second viewer: it must arrive in lower case. If it arrives as `ABC`, Shift is stuck: note it, and press and release Shift on the tested machine.
+3. In a Command Prompt on the client device, enter the command below (the image name is that of the viewer you downloaded). Within the 10 s, press and **hold the left button** on the desktop in a viewer, and keep holding until the viewers disappear.
 
    ```
-   utsushi-solo.exe --bind 0.0.0.0:5900 --password-file password.txt --log-keys --log keys.log
+   timeout /t 10 & taskkill /f /im vncviewer64-1.16.2.exe
    ```
 
-   It prints a warning that the log contains typed text.
-2. Connect with Guacamole from a client device with a **Japanese (JIS) keyboard**. Click into Notepad. Press each key below once, slowly, and write down the order you pressed them in:
-   - Hankaku/Zenkaku, Henkan, Muhenkan, Katakana/Hiragana, Eisu (Caps Lock), Yen (`¥`), Ro (`\` / `_` next to right Shift)
-   - every key of the top row with Shift: `!"#$%&'()` `=~|`
-   - every symbol key on the right-hand side, without and with Shift: `-^@[;:],./` and `=~` `` ` `` `{+*}<>?_`
-3. Disconnect, then the same with a **US keyboard** (same keys where they exist; US has no Japanese keys, so only the symbols). Without a US keyboard, use the JIS keyboard with the US layout on the client device: Settings → Time & language → Language & region → *Add a language* → English (United States), then switch the input with Win+Space to *ENG US*, connect again, and press the symbols by the US layout (Shift+2 is `@`, the key right of `P` is `[`, and so on). Record it as "JIS keyboard, US layout"; the Architect decides in stage 7 whether that is enough. Remove the language afterwards if you do not want it.
-4. Stop the server. In `keys.log`, each key is a line `key down=true keysym=0x…`, then `down=false`, or `extended key … scancode=0x…`. Copy those lines, with which key you pressed, into `docs/p1/keysyms.md` (template below), with the client OS, browser and keyboard layout.
-5. Delete the key log: `del keys.log`.
+4. Connect a viewer again and click on the desktop: a normal click, with no selection rectangle that follows the pointer.
 
-Template for `docs/p1/keysyms.md`:
+Pass:
+
+- as above;
+- the log shows `closed` for every viewer;
+- the closing of a viewer that held a key or button changed nothing on the tested machine.
+
+Stop the server with Ctrl+C. Keep `solo-<P>.log`; it contains no typed text.
+
+## 6. Check 7: negotiation record and 8-bit colour (B)
+
+At the debug level the server logs what each client chose. It also logs a line for every update, so run this on its own, briefly:
 
 ```
-# Keysyms sent by Guacamole (P1 stage 6)
-
-Platform: … · guacd … · Guacamole web application … · server keyboard layout: …
-
-## Client 1: JIS keyboard
-Client OS: … · browser: … · client keyboard layout: …
-
-| Key pressed | Shift | keysym down | keysym up | Extended Key Event (scancode) | What appeared in Notepad |
-|---|---|---|---|---|---|
-| Hankaku/Zenkaku | no | | | | |
-
-## Client 2: US keyboard
-…
+set UTSUSHI_LOG=debug
+utsushi-solo.exe --bind 0.0.0.0:5900 --password-file password.txt --log negotiate-B.log
 ```
+
+Connect, wait about 10 s, and disconnect, in turn with:
+
+1. TigerVNC, default options.
+2. TigerVNC with low colour:
+   - Options → Compression;
+   - untick *Auto select*;
+   - Colour level *Low*; if the labels differ, note what you chose.
+
+   During this connection, drag a window. Pass: the picture is right in coarse colours and follows.
+3. Guacamole.
+4. noVNC.
+
+Stop the server, then reset the level:
+
+```
+set UTSUSHI_LOG=
+```
+
+Type nothing during this run. The log has a `pixel format` and an `encodings` line for every connection: what each client actually uses. This is what the "not covered" list in the test plan is checked against.
+
+## 7. Check 4 on B and the keysym measurement, under the key log (B)
+
+The key log records the path of every key: `key … keysym=…` (keysym path) or `extended key … scancode=…` (Extended Key Event path). Each connection has its own `id`.
+
+```
+utsushi-solo.exe --bind 0.0.0.0:5900 --password-file password.txt --log-keys --log keys.log
+```
+
+It prints a warning that the log contains typed text. Then, one client at a time, each with a new Notepad:
+
+1. **TigerVNC**: check 4 (save `check4-B-tiger.txt`). Then press these keys once each: Hankaku/Zenkaku, Henkan, Muhenkan, Katakana/Hiragana, Eisu. If the IME of the tested machine turns on, click its indicator back to `A`.
+2. **noVNC**: the same (save `check4-B-novnc.txt`).
+3. **Guacamole**: check 4 (save `check4-B-guac.txt`). Then press, in a new line and once each, the keys of the JIS list below, in this order. If you press a wrong key, do not repeat it: note its number and go on.
+
+   JIS keyboard, client input Japanese with the IME off (38 keys):
+   1. Hankaku/Zenkaku
+   2. Henkan
+   3. Muhenkan
+   4. Katakana/Hiragana
+   5. Eisu (the Caps Lock key alone)
+   6. Yen
+   7. Ro (left of right Shift)
+   8. to 16. Shift+1 to Shift+9
+   17. Shift+`-`
+   18. Shift+`^`
+   19. Shift+Yen
+   20. to 29. `-` `^` `@` `[` `;` `:` `]` `,` `.` `/`
+   30. to 38. Shift with `@` `[` `;` `:` `]` `,` `.` `/` Ro
+
+4. **Guacamole, US layout.** There is no US keyboard, so use the JIS keyboard with the US layout:
+   - add English (United States) on the client device once: Settings → Time & language → Language & region → *Add a language*;
+   - switch the input with Win+Space to *ENG US*;
+   - reload the Guacamole page;
+   - type the characters below in this order, aiming at the character, in a new line. The key in brackets is where it lies on the JIS keyboard.
+
+   Record this as "JIS keyboard, US layout". Switch back with Win+Space afterwards. The 32 characters:
+   1. `` ` `` (Hankaku/Zenkaku)
+   2. `-`
+   3. `=` (`^`)
+   4. `[` (`@`)
+   5. `]` (`[`)
+   6. `\` (`]`)
+   7. `;`
+   8. `'` (`:`)
+   9. `,`
+   10. `.`
+   11. `/`
+   12. `~` (Shift+Hankaku/Zenkaku)
+   13. to 22. Shift+1 to Shift+0: `!@#$%^&*()`
+   23. `_` (Shift+`-`)
+   24. `+` (Shift+`^`)
+   25. `{` (Shift+`@`)
+   26. `}` (Shift+`[`)
+   27. `|` (Shift+`]`)
+   28. `:` (Shift+`;`)
+   29. `"` (Shift+`:`)
+   30. `<` (Shift+`,`)
+   31. `>` (Shift+`.`)
+   32. `?` (Shift+`/`)
+
+5. Stop the server. Hand over `keys.log` with the numbers you noted. The Implementer writes `docs/p1/keysyms.md` from it. Then delete it: `del keys.log`.
 
 ## 8. Clean up
 
-```
-del "%USERPROFILE%\utsushi-solo\keys.log"
-```
-
-In an administrator Command Prompt:
+On the tested machine, in an administrator Command Prompt:
 
 ```
 netsh advfirewall firewall delete rule name="utsushi-solo P1"
 ```
 
-Keep `solo-A.log` and `solo-B.log` for the results; delete `password.txt` when you are done with both platforms. On the client device, when both platforms are done: `docker compose down` in `tools/client-test`, then delete `.env` and `home\user-mapping.xml`.
+Then delete `password.txt`. On the client device, after both platforms, in `C:\tools\client-test`:
+
+- `docker compose down`;
+- delete `.env` and `home\user-mapping.xml`.
 
 ## 9. Results
 
-Create `docs/p1/results/<platform>/results.md` (`A` or `B`) from this template, and put the server log next to it as `solo.log`. Pull request, or give the files to the Implementer.
+Hand over, per platform:
+
+- the results below;
+- `solo-<P>.log`;
+- the `check4-<P>-*.txt` files.
+
+For B also hand over `negotiate-B.log`, and `keys.log` (then delete it). The Implementer puts them into `docs/p1/results/<P>/`; the key log goes into `docs/p1/keysyms.md` only.
 
 ```
 # P1 client tests, platform <A or B>
 
-Machine: … (edition, build, x64/arm64, GPU) · date: … · utsushi-solo from CI run …
-Client device(s): OS, keyboard layout …
+Machine: … (edition, build, x64/arm64, GPU, resolution and scaling, keyboard layout, IME) · date: … · utsushi-solo from CI run …
+Client device: OS, keyboard layout, browser and version, Docker or Rancher Desktop version
+Clients: TigerVNC viewer …; noVNC 1.7.0 (websockify 0.13.0); Guacamole 1.6.0 (guacd 1.6.0)
+Test plan: Owner decision 2026-12-14 (client-test-procedure.md)
 
-| Client | Version | Browser |
-|---|---|---|
-| TigerVNC viewer | | — |
-| noVNC | | |
-| Guacamole (guacd / web application) | | |
-
-| # | Check | TigerVNC | noVNC | Guacamole |
+| # | Check | Clients | Result | Server log |
 |---|---|---|---|---|
-| 1 | Password; delay about 1 s, then 2 s | | | |
-| 2 | Picture follows (window, drag, scroll, video) | | | |
-| 3 | Pointer: click, double-click, right-click, drag, wheel; I-beam cursor | | | |
-| 4 | Keyboard: what arrived (below) | | | |
-| 5 | Resolution change: follows / disconnected | | | |
-| 6 | Three at once; no stuck Shift or button | (one row for all three) | | |
+| 1 | Password and delay | TigerVNC | | delay_ms … |
+| 2 | Picture | TigerVNC, Guacamole | | last 10 s below |
+| 3 | Pointer, I-beam | TigerVNC | | — |
+| 4 | Keyboard | … | | files check4-* |
+| 5 | Resolution change | TigerVNC, Guacamole | | closing lines |
+| 6 | Three connections, no stuck key or button | TigerVNC ×3 | | closed lines |
+| 7 | Negotiation, low colour | all | | negotiate-B.log |
 
 Check 2, `last 10 s` lines:
 
     …
-
-Check 4, what arrived, per client:
-
-    TigerVNC:  …
-    noVNC:     …
-    Guacamole: …
 
 Notes (anything unusual, errors in the server window):
 ```
