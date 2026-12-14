@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
-# Not Rust packages: the CDK app for the P0 tests on EC2, and the Guacamole
-# setup for the P1 client tests.
-exclude = ["tools/p0-ec2", "tools/guacamole"]
+# Not Rust packages: the CDK app for the P0 tests on EC2, and the VNC clients
+# (Docker) for the P1 client tests.
+exclude = ["tools/p0-ec2", "tools/client-test"]
 
 [workspace.package]
 version = "0.0.0"
