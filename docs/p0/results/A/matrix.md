@@ -2,7 +2,7 @@
 
 Platform: A. Machine: Lenovo IdeaPad 1 14AMN7. GPU: AMD Radeon 610M, 1920x1080. Windows edition and build: Windows 11 Home, build 26200. Tested: 2026-12-09.
 
-Values from [summary.md](summary.md); pictures, SAS and input as observed by the Owner. Console only: Windows 11 Home cannot accept RDP connections, so sections 4 and 5 of the procedure (tests 6 and 7, and every RDP row) wait for a Windows 11 Pro x64 machine. They are needed before P3, which serves RDP sessions.
+Values from [summary.md](summary.md); pictures, SAS and input as observed by the Owner. Console only: Windows 11 Home cannot accept RDP connections, so sections 4 and 5 of the procedure (tests 6 and 7, and every RDP row) wait for a Windows 11 Pro x64 machine. They are needed before P3, which serves RDP sessions; they were run on a Windows 11 Pro x64 PC on 2026-12-21: [../A-pro/matrix.md](../A-pro/matrix.md).
 
 ## Capture
 
