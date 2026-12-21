@@ -1,6 +1,6 @@
 //! Desktop duplication of one output (design §7.1).
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use utsushi::net::CursorShape;
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::damage::Move;
@@ -475,6 +475,12 @@ impl Duplication {
             );
             return Ok(None);
         };
+        debug!(
+            ?shape_type,
+            width = info.Width,
+            height = info.Height,
+            "pointer shape"
+        );
         Ok(Some(CursorShape {
             info: PointerShapeInfo {
                 shape_type,
