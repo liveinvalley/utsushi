@@ -85,6 +85,15 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Rejected.** Lock-free triple buffering (damage merging across skipped frames is complex). Named pipes and named sections (squatting, ACL design).
 
+**Amended (2026-12-21, P1 review).** Two changes.
+
+- **Moves are not carried.**
+  - No GPU tested reported a move rectangle in P0 or P1: AMD, Intel, Adreno and the Basic Display Adapter, also while windows were dragged and pages scrolled.
+  - So the helper adds each move's destination to the damage list and copies its pixels like any other change. It counts the moves in its log.
+  - The control pipe carries no moves, so the pipe and the section need no common frame order.
+  - The proved CopyRect logic in `utsushi-fb` stays. If a platform reports moves, P5 decides on that count whether to carry them.
+- **Two anonymous pipes**, one in each direction, instead of one duplex pipe. Windows anonymous pipes are one-way and do not support overlapped I/O; each end uses threads of its own. They are still inherited, not named.
+
 ---
 
 ## ADR-008: Scaling in the service as shared Views
@@ -106,6 +115,16 @@ Each record can be split into its own file under `docs/adr/` later.
 **Consequences.** Deterministic, testable mapping with correct behaviour on unexpected layouts. Server-side IME is the operating assumption.
 
 **Rejected.** Fixed `ja-jp` table as default (wrong on non-JIS servers). Unicode injection for all printable keys (breaks IME and shortcuts).
+
+**Amended (2026-12-21, P1 review).** The keysym measurement of P1 ([docs/p1/keysyms.md](p1/keysyms.md)) confirms the handling order and adds these rules for P4:
+
+1. **Guacamole sends keysyms only**, although guacd lists the Extended Key Event. The layout table is therefore the main path for the main gateway, not a fallback. Shifted symbols arrive as the character's keysym with Shift held as the client pressed it, from a JIS and from a US client layout. Modifier compensation is needed both ways: adding Shift (a US `'` on a JIS server) and removing it (a US `:`, typed with Shift, on a JIS server).
+2. **Japanese function keysyms** 0xff21 to 0xff30 are mapped explicitly to their keys: `Zenkaku_Hankaku`, `Henkan_Mode`, `Muhenkan`, `Hiragana`, `Katakana`, `Hiragana_Katakana`, `Eisu_toggle`. Guacamole from Edge sends `Hiragana` 0xff25 for all five Japanese keys. It maps to the Katakana/Hiragana key, which turns the IME on in hiragana mode; P4 confirms this on the server.
+3. **Repeats without a key-up.** When the browser delivers no key-up, Guacamole repeats the key as down/up pairs every 50 ms until the next key. A key that sets a state, like Katakana/Hiragana, is harmless to repeat. The two keysyms that toggle a state, `Zenkaku_Hankaku` 0xff2a and `Eisu_toggle` 0xff30, are debounced on the keysym path: a press less than 200 ms after the previous release of the same keysym from the same connection is dropped. The Extended Key Event path is not debounced: its clients send real key-ups.
+4. **`Meta_L`/`Meta_R`** (0xffe7/0xffe8) map to the Windows keys, like `Super_L`/`Super_R`. Guacamole sends `Meta_L` for the Windows key from Edge.
+5. **Yen and Ro** both arrive as 0x5c from Guacamole. This is a client limit: both type U+005C on a JIS layout, and their shifted forms arrive as different keysyms. The table maps 0x5c to whichever key the live layout gives.
+
+Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are ever sent was not measured; they are mapped because the table is cheap and the cost of a wrong guess is one dropped key.
 
 ---
 
