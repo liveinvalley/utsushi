@@ -12,7 +12,7 @@ Capture used `dxgi` (`DuplicateOutput1`) throughout. Smart App Control did not b
 | # | Check | Clients | Result | Evidence |
 |---|---|---|---|---|
 | 2 | Picture | TigerVNC, Guacamole | pass, both followed | Owner; log below |
-| 3 | Pointer, I-beam | TigerVNC | **fail: the I-beam is invisible** | Owner, two photos (not committed) |
+| 3 | Pointer | TigerVNC | actions pass; **I-beam invisible: fail** | Owner, two photos (not committed) |
 | 4 | Keyboard | — | skipped: same layout as B | — |
 | 5 | Resolution change | TigerVNC, Guacamole | pass, both followed both ways | log below |
 
@@ -46,7 +46,7 @@ XOR with white is the masked-colour form of "invert the screen". Over a white ba
 
 Which type each machine delivers is not logged; it may depend on the driver or the scaling. To confirm, log the shape type at debug level when the shape changes.
 
-The pointer actions of check 3 (click, double-click, right-click, drag, wheel): **Owner to confirm**.
+The pointer actions of check 3 (click, double-click, right-click, drag, wheel) all worked (Owner).
 
 ## Check 5
 
@@ -63,5 +63,5 @@ Each change went through `DXGI_ERROR_ACCESS_LOST`, re-creation and `capture reco
 
    A possible answer: draw an XOR pixel as it would look over white, that is, as the complement of its colour. XOR with black stays invisible, as now. XOR with white becomes black, the same as the monochrome invert rule.
 
-   This changes the behaviour checked by the unit test `masked_colour_rule`, so it needs approval. The stage 6 go/no-go asks for an explanation and a design answer before P2.
+   This changes the behaviour checked by the unit test `masked_colour_rule`. The Owner approved it on 2026-12-21 and asked for it to be implemented and retested on A at once (PR #25).
 2. **No move rectangles on A either.** No platform in P0 or P1 has reported a move rectangle. CopyRect output has never reached a real client; only the CI test client has received it. This bears on the CopyRect decision in P5 (design §17 item 7).
