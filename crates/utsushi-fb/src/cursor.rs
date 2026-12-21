@@ -223,15 +223,19 @@ pub fn convert_cursor(
                 }
                 let i = y * pitch + 4 * x;
                 let (b, g, r, a) = (buffer[i], buffer[i + 1], buffer[i + 2], buffer[i + 3]);
-                let visible = if color {
-                    a >= 0x80
+                if color {
+                    (b, g, r, a >= 0x80)
+                } else if a == 0 {
+                    // Mask byte 0: replace.
+                    (b, g, r, true)
                 } else {
-                    // Mask byte 0: replace. Otherwise XOR with the screen,
-                    // which is invisible for a zero colour and shown as the
-                    // colour otherwise, since RFB cannot invert.
-                    a == 0 || b != 0 || g != 0 || r != 0
-                };
-                (b, g, r, visible)
+                    // XOR with the screen. RFB cannot XOR, so the pixel is
+                    // drawn as it looks over white: the complement of its
+                    // colour. A zero colour leaves the screen unchanged, so
+                    // it is invisible. XOR with white (the invert idiom)
+                    // becomes black, as for monochrome AND 1 XOR 1.
+                    (!b, !g, !r, b != 0 || g != 0 || r != 0)
+                }
             };
             encode_pixel(b, g, r, format, &mut pixels);
             if visible {
@@ -348,12 +352,20 @@ mod tests {
 
     #[test]
     fn masked_colour_rule() {
-        // Replace black; XOR black (invisible); XOR a colour (shown).
-        let shape = info(PointerShapeType::MaskedColor, 3, 1, 12);
-        let buffer = [0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 9, 0, 0xFF];
+        // Replace a colour (kept); XOR black (invisible); XOR a colour (shown
+        // as its complement, as over white); XOR white (the invert idiom,
+        // shown black).
+        let shape = info(PointerShapeType::MaskedColor, 4, 1, 16);
+        let buffer = [
+            1, 2, 3, 0, // replace
+            0, 0, 0, 0xFF, // XOR black
+            0, 9, 0, 0xFF, // XOR a colour
+            0xFF, 0xFF, 0xFF, 0xFF, // XOR white
+        ];
         let image = convert_cursor(&shape, &buffer, &rgb888()).unwrap();
-        assert_eq!(image.mask, [0b1010_0000]);
-        assert_eq!(&image.pixels[8..], [0, 9, 0, 0]);
+        assert_eq!(image.mask, [0b1011_0000]);
+        assert_eq!(&image.pixels[..4], [1, 2, 3, 0]);
+        assert_eq!(&image.pixels[8..], [0xFF, 0xF6, 0xFF, 0, 0, 0, 0, 0]);
     }
 
     #[test]
