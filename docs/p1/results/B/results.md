@@ -26,7 +26,7 @@ The capture back end was `dxgi` (`DuplicateOutput1`) for the whole run. Smart Ap
 | # | Check | Clients | Result | Evidence |
 |---|---|---|---|---|
 | 1 | Password and delay | TigerVNC | pass | log, below |
-| 2 | Picture | TigerVNC, Guacamole | **Owner to confirm** | ran at 1600×900, below |
+| 2 | Picture | TigerVNC, Guacamole | pass, both followed | Owner; ran at 1600×900, below |
 | 3 | Pointer, I-beam | TigerVNC | pass | Owner |
 | 4 | Keyboard | TigerVNC, noVNC, Guacamole | pass | `check4-B-*` files against the key log, below |
 | 5 | Resolution change | TigerVNC, Guacamole | pass, both followed | log, below |
@@ -83,7 +83,7 @@ TigerVNC and noVNC sent every key as a QEMU Extended Key Event. The (keysym, sca
 - **TigerVNC:** `check4-B-tiger.txt` has `.,` in line 3, but TigerVNC sent `,` (scancode 0x33) before `.` (0x34).
   - The same scancodes from noVNC came out in the order sent.
   - The file was last modified at 07:31, long after the TigerVNC session (03:39 to 03:45).
-  - So it is most likely the file that was changed afterwards, not the server. **Owner to confirm.**
+  - So it is the file that was changed afterwards, not the server: the Owner confirmed the file was saved again later, probably by mistake.
 - BackSpace, the arrows and Ctrl+A/C/V worked in all three: Extended Key Events, and keysyms with Ctrl held, through `VkKeyScanExW`.
 
 ## Check 5
@@ -113,7 +113,7 @@ Nothing stayed pressed after either. Connection 20 clicked normally.
 - **Pixel formats.** Three formats reached real clients:
   - the server's own (TigerVNC, Guacamole);
   - 8-bit 2-2-2 (TigerVNC, low colour; the picture was right, in coarse colours);
-  - 32-bit with red and blue swapped (noVNC; **Owner to confirm** the colours looked natural).
+  - 32-bit with red and blue swapped (noVNC; the colours looked natural, Owner).
 
   16-bit and big-endian formats rest on CI alone.
 - **Protocol version.** The log does not record the version each client chose, so whether 3.3 or 3.7 was used by any client is not known. They rest on CI.
