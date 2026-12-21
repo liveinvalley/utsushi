@@ -1,0 +1,305 @@
+2026-12-21T02:52:58.080986Z  INFO utsushi_solo::run: utsushi-solo starting version="0.0.0"
+2026-12-21T02:52:58.081242Z  WARN utsushi_solo::run: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13) bind=0.0.0.0:5900
+2026-12-21T02:52:58.081797Z  INFO utsushi_helper::desktop: attached to the input desktop desktop=Default previous=
+2026-12-21T02:52:58.118113Z  INFO utsushi_helper::capture::dxgi: desktop duplication created method="DuplicateOutput1" adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=2880 height=1800
+2026-12-21T02:52:58.149599Z  INFO utsushi_helper::capture::worker: capture back end backend="dxgi"
+2026-12-21T02:52:58.170771Z  INFO utsushi::net::server: listening address=0.0.0.0:5900
+2026-12-21T02:53:08.176251Z  INFO utsushi::net::server: last 10 s frames=165 dirty_rects=184 move_rects=0 clients=0
+2026-12-21T02:53:18.182496Z  INFO utsushi::net::server: last 10 s frames=195 dirty_rects=205 move_rects=0 clients=0
+2026-12-21T02:53:28.187577Z  INFO utsushi::net::server: last 10 s frames=94 dirty_rects=112 move_rects=0 clients=0
+2026-12-21T02:53:38.183345Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:53:48.181522Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:53:58.179639Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:54:08.180143Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=23 move_rects=0 clients=0
+2026-12-21T02:54:12.554839Z  INFO connection{id=1 peer=192.168.1.6:64728}: utsushi::net::server: connected
+2026-12-21T02:54:16.839260Z  WARN connection{id=1 peer=192.168.1.6:64728}: utsushi::net::handshake: authentication failed
+2026-12-21T02:54:16.839425Z  INFO connection{id=1 peer=192.168.1.6:64728}: utsushi::net::server: closed during the handshake
+2026-12-21T02:54:18.178888Z  INFO utsushi::net::server: last 10 s frames=25 dirty_rects=28 move_rects=0 clients=0
+2026-12-21T02:54:27.445756Z  INFO connection{id=2 peer=192.168.1.6:64732}: utsushi::net::server: connected
+2026-12-21T02:54:28.179628Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=22 move_rects=0 clients=1
+2026-12-21T02:54:38.188120Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=21 move_rects=0 clients=1
+2026-12-21T02:54:38.283036Z  INFO connection{id=2 peer=192.168.1.6:64732}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T02:54:40.340864Z  INFO utsushi_helper::desktop: attached to the input desktop desktop=Default previous=
+2026-12-21T02:54:48.179977Z  INFO utsushi::net::server: last 10 s frames=108 dirty_rects=167 move_rects=0 clients=1
+2026-12-21T02:54:50.477165Z  INFO connection{id=2 peer=192.168.1.6:64732}: utsushi::net::server: closed
+2026-12-21T02:54:58.187712Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=22 move_rects=0 clients=0
+2026-12-21T02:55:08.178178Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=22 move_rects=0 clients=0
+2026-12-21T02:55:18.183680Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=21 move_rects=0 clients=0
+2026-12-21T02:55:28.180644Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:55:38.190536Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:55:43.000041Z  INFO connection{id=3 peer=192.168.1.6:63131}: utsushi::net::server: connected
+2026-12-21T02:55:43.012957Z  INFO connection{id=3 peer=192.168.1.6:63131}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T02:55:48.180480Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=24 move_rects=0 clients=1
+2026-12-21T02:55:58.184822Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=21 move_rects=0 clients=1
+2026-12-21T02:56:08.175893Z  INFO utsushi::net::server: last 10 s frames=184 dirty_rects=516 move_rects=0 clients=1
+2026-12-21T02:56:18.187050Z  INFO utsushi::net::server: last 10 s frames=302 dirty_rects=704 move_rects=0 clients=1
+2026-12-21T02:56:28.175288Z  INFO utsushi::net::server: last 10 s frames=79 dirty_rects=106 move_rects=0 clients=1
+2026-12-21T02:56:38.179237Z  INFO utsushi::net::server: last 10 s frames=78 dirty_rects=150 move_rects=0 clients=1
+2026-12-21T02:56:38.815821Z  INFO connection{id=3 peer=192.168.1.6:63131}: utsushi::net::server: closed
+2026-12-21T02:56:48.175525Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:56:48.482214Z  INFO connection{id=4 peer=192.168.1.6:63867}: utsushi::net::server: connected
+2026-12-21T02:56:54.431853Z  INFO connection{id=4 peer=192.168.1.6:63867}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T02:56:58.176781Z  INFO utsushi::net::server: last 10 s frames=60 dirty_rects=63 move_rects=0 clients=1
+2026-12-21T02:57:08.177335Z  INFO utsushi::net::server: last 10 s frames=195 dirty_rects=461 move_rects=0 clients=1
+2026-12-21T02:57:18.178149Z  INFO utsushi::net::server: last 10 s frames=65 dirty_rects=126 move_rects=0 clients=1
+2026-12-21T02:57:22.077852Z  INFO connection{id=4 peer=192.168.1.6:63867}: utsushi::net::server: closed
+2026-12-21T02:57:28.173908Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=23 move_rects=0 clients=0
+2026-12-21T02:57:38.176744Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=20 move_rects=0 clients=0
+2026-12-21T02:57:48.184525Z  INFO utsushi::net::server: last 10 s frames=157 dirty_rects=273 move_rects=0 clients=0
+2026-12-21T02:57:58.185600Z  INFO utsushi::net::server: last 10 s frames=15 dirty_rects=15 move_rects=0 clients=0
+2026-12-21T02:58:08.184543Z  INFO utsushi::net::server: last 10 s frames=33 dirty_rects=102 move_rects=0 clients=0
+2026-12-21T02:58:18.182727Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:58:28.185034Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:58:38.188594Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:58:48.179285Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:58:58.177967Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:59:08.185111Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=3 move_rects=0 clients=0
+2026-12-21T02:59:18.175237Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T02:59:20.252192Z  INFO connection{id=5 peer=192.168.1.6:59281}: utsushi::net::server: connected
+2026-12-21T02:59:26.673218Z  WARN connection{id=5 peer=192.168.1.6:59281}: utsushi::net::handshake: authentication failed
+2026-12-21T02:59:26.673507Z  INFO connection{id=5 peer=192.168.1.6:59281}: utsushi::net::server: closed during the handshake
+2026-12-21T02:59:28.173704Z  INFO utsushi::net::server: last 10 s frames=3 dirty_rects=3 move_rects=0 clients=0
+2026-12-21T02:59:29.604051Z  INFO connection{id=6 peer=192.168.1.6:59284}: utsushi::net::server: connected
+2026-12-21T02:59:35.578059Z  WARN connection{id=6 peer=192.168.1.6:59284}: utsushi::net::handshake: authentication failed
+2026-12-21T02:59:35.578231Z  INFO connection{id=6 peer=192.168.1.6:59284}: utsushi::net::server: closed during the handshake
+2026-12-21T02:59:36.933666Z  INFO connection{id=7 peer=192.168.1.6:59286}: utsushi::net::server: connected
+2026-12-21T02:59:36.944269Z  INFO connection{id=7 peer=192.168.1.6:59286}: utsushi::net::handshake: delaying the challenge after failed authentications delay_ms=633
+2026-12-21T02:59:38.184323Z  INFO utsushi::net::server: last 10 s frames=4 dirty_rects=4 move_rects=0 clients=1
+2026-12-21T02:59:42.596695Z  WARN connection{id=7 peer=192.168.1.6:59286}: utsushi::net::handshake: authentication failed
+2026-12-21T02:59:42.596967Z  INFO connection{id=7 peer=192.168.1.6:59286}: utsushi::net::server: closed during the handshake
+2026-12-21T02:59:45.003995Z  INFO connection{id=8 peer=192.168.1.6:59289}: utsushi::net::server: connected
+2026-12-21T02:59:45.020685Z  INFO connection{id=8 peer=192.168.1.6:59289}: utsushi::net::handshake: delaying the challenge after failed authentications delay_ms=1573
+2026-12-21T02:59:48.177376Z  INFO utsushi::net::server: last 10 s frames=4 dirty_rects=4 move_rects=0 clients=1
+2026-12-21T02:59:51.285275Z  WARN connection{id=8 peer=192.168.1.6:59289}: utsushi::net::handshake: authentication failed
+2026-12-21T02:59:51.285586Z  INFO connection{id=8 peer=192.168.1.6:59289}: utsushi::net::server: closed during the handshake
+2026-12-21T02:59:52.811355Z  INFO connection{id=9 peer=192.168.1.6:59290}: utsushi::net::server: connected
+2026-12-21T02:59:52.821771Z  INFO connection{id=9 peer=192.168.1.6:59290}: utsushi::net::handshake: delaying the challenge after failed authentications delay_ms=6461
+2026-12-21T02:59:58.183160Z  INFO utsushi::net::server: last 10 s frames=5 dirty_rects=10 move_rects=0 clients=1
+2026-12-21T03:00:04.608988Z  WARN connection{id=9 peer=192.168.1.6:59290}: utsushi::net::handshake: authentication failed
+2026-12-21T03:00:04.609150Z  INFO connection{id=9 peer=192.168.1.6:59290}: utsushi::net::server: closed during the handshake
+2026-12-21T03:00:08.182609Z  INFO utsushi::net::server: last 10 s frames=3 dirty_rects=4 move_rects=0 clients=0
+2026-12-21T03:00:18.183059Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T03:00:28.172738Z  INFO utsushi::net::server: last 10 s frames=72 dirty_rects=193 move_rects=0 clients=0
+2026-12-21T03:00:38.175487Z  INFO utsushi::net::server: last 10 s frames=33 dirty_rects=79 move_rects=0 clients=0
+2026-12-21T03:00:48.174775Z  INFO utsushi::net::server: last 10 s frames=57 dirty_rects=106 move_rects=0 clients=0
+2026-12-21T03:00:58.182055Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T03:01:08.186826Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=3 move_rects=0 clients=0
+2026-12-21T03:01:17.610975Z  INFO connection{id=10 peer=192.168.1.6:59306}: utsushi::net::server: connected
+2026-12-21T03:01:18.177608Z  INFO utsushi::net::server: last 10 s frames=93 dirty_rects=162 move_rects=0 clients=1
+2026-12-21T03:01:20.998407Z  WARN connection{id=10 peer=192.168.1.6:59306}: utsushi::net::handshake: authentication failed
+2026-12-21T03:01:20.998915Z  INFO connection{id=10 peer=192.168.1.6:59306}: utsushi::net::server: closed during the handshake
+2026-12-21T03:01:25.162916Z  INFO connection{id=11 peer=192.168.1.6:59308}: utsushi::net::server: connected
+2026-12-21T03:01:25.168865Z  INFO connection{id=11 peer=192.168.1.6:59308}: utsushi::net::handshake: delaying the challenge after failed authentications delay_ms=25828
+2026-12-21T03:01:28.184776Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=27 move_rects=0 clients=1
+2026-12-21T03:01:38.187967Z  INFO utsushi::net::server: last 10 s frames=55 dirty_rects=97 move_rects=0 clients=1
+2026-12-21T03:01:48.177608Z  INFO utsushi::net::server: last 10 s frames=43 dirty_rects=44 move_rects=0 clients=1
+2026-12-21T03:01:58.174403Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-21T03:02:02.262553Z  INFO connection{id=11 peer=192.168.1.6:59308}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:02:05.123204Z  INFO connection{id=11 peer=192.168.1.6:59308}: utsushi::net::server: closed
+2026-12-21T03:02:08.189623Z  INFO utsushi::net::server: last 10 s frames=34 dirty_rects=68 move_rects=0 clients=0
+2026-12-21T03:02:18.186053Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T03:02:28.187449Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T03:02:38.179631Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-21T03:02:48.172154Z  INFO utsushi::net::server: last 10 s frames=80 dirty_rects=177 move_rects=0 clients=0
+2026-12-21T03:02:57.315912Z  WARN utsushi_helper::capture::worker: capture error function="IDXGIOutputDuplication::AcquireNextFrame" error=DXGI_ERROR_ACCESS_LOST
+2026-12-21T03:02:57.442625Z  INFO utsushi_helper::capture::dxgi: desktop duplication created method="DuplicateOutput1" adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1600 height=900
+2026-12-21T03:02:57.468984Z  INFO utsushi_helper::capture::worker: capture recovered desktop=Default
+2026-12-21T03:02:57.480673Z  INFO utsushi::net::hub: frame size changed width=1600 height=900
+2026-12-21T03:02:58.191685Z  INFO utsushi::net::server: last 10 s frames=323 dirty_rects=799 move_rects=0 clients=0
+2026-12-21T03:03:08.188882Z  INFO utsushi::net::server: last 10 s frames=157 dirty_rects=732 move_rects=0 clients=0
+2026-12-21T03:03:18.182749Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=4 move_rects=0 clients=0
+2026-12-21T03:03:28.189256Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-21T03:03:38.174945Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-21T03:03:48.186238Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-21T03:03:50.862600Z  INFO connection{id=12 peer=192.168.1.6:49685}: utsushi::net::server: connected
+2026-12-21T03:03:54.903642Z  INFO connection{id=12 peer=192.168.1.6:49685}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:03:58.187841Z  INFO utsushi::net::server: last 10 s frames=66 dirty_rects=159 move_rects=0 clients=1
+2026-12-21T03:04:08.187965Z  INFO utsushi::net::server: last 10 s frames=15 dirty_rects=33 move_rects=0 clients=1
+2026-12-21T03:04:18.177562Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=129 move_rects=0 clients=1
+2026-12-21T03:04:28.176044Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-21T03:04:38.194137Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-21T03:04:43.447753Z  INFO connection{id=13 peer=192.168.1.6:52364}: utsushi::net::server: connected
+2026-12-21T03:04:43.468379Z  INFO connection{id=13 peer=192.168.1.6:52364}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T03:04:48.181305Z  INFO utsushi::net::server: last 10 s frames=27 dirty_rects=42 move_rects=0 clients=2
+2026-12-21T03:04:58.172618Z  INFO utsushi::net::server: last 10 s frames=147 dirty_rects=255 move_rects=0 clients=2
+2026-12-21T03:05:08.175729Z  INFO utsushi::net::server: last 10 s frames=67 dirty_rects=244 move_rects=0 clients=2
+2026-12-21T03:05:18.173583Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=4 move_rects=0 clients=2
+2026-12-21T03:05:28.174055Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=2
+2026-12-21T03:05:38.179020Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=2
+2026-12-21T03:05:48.180705Z  INFO utsushi::net::server: last 10 s frames=29 dirty_rects=66 move_rects=0 clients=2
+2026-12-21T03:05:58.182140Z  INFO utsushi::net::server: last 10 s frames=226 dirty_rects=708 move_rects=0 clients=2
+2026-12-21T03:06:08.177543Z  INFO utsushi::net::server: last 10 s frames=238 dirty_rects=458 move_rects=0 clients=2
+2026-12-21T03:06:18.172016Z  INFO utsushi::net::server: last 10 s frames=562 dirty_rects=1167 move_rects=0 clients=2
+2026-12-21T03:06:28.177777Z  INFO utsushi::net::server: last 10 s frames=621 dirty_rects=860 move_rects=0 clients=2
+2026-12-21T03:06:38.177658Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=739 move_rects=0 clients=2
+2026-12-21T03:06:48.173223Z  INFO utsushi::net::server: last 10 s frames=615 dirty_rects=735 move_rects=0 clients=2
+2026-12-21T03:06:50.883158Z  INFO connection{id=12 peer=192.168.1.6:49685}: utsushi::net::server: closed
+2026-12-21T03:06:58.173640Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=736 move_rects=0 clients=1
+2026-12-21T03:07:02.662808Z  INFO connection{id=14 peer=192.168.1.6:58122}: utsushi::net::server: connected
+2026-12-21T03:07:07.122914Z  INFO connection{id=14 peer=192.168.1.6:58122}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:07:08.171974Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=738 move_rects=0 clients=2
+2026-12-21T03:07:18.172595Z  INFO utsushi::net::server: last 10 s frames=616 dirty_rects=742 move_rects=0 clients=2
+2026-12-21T03:07:25.106142Z  INFO connection{id=13 peer=192.168.1.6:52364}: utsushi::net::server: closed
+2026-12-21T03:07:28.175358Z  INFO utsushi::net::server: last 10 s frames=613 dirty_rects=747 move_rects=0 clients=1
+2026-12-21T03:07:30.083538Z  INFO connection{id=14 peer=192.168.1.6:58122}: utsushi::net::server: closed
+2026-12-21T03:07:33.295827Z  INFO connection{id=15 peer=192.168.1.6:64136}: utsushi::net::server: connected
+2026-12-21T03:07:37.499629Z  INFO connection{id=15 peer=192.168.1.6:64136}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:07:38.176753Z  INFO utsushi::net::server: last 10 s frames=617 dirty_rects=730 move_rects=0 clients=1
+2026-12-21T03:07:48.175705Z  INFO utsushi::net::server: last 10 s frames=615 dirty_rects=737 move_rects=0 clients=1
+2026-12-21T03:07:58.178008Z  INFO utsushi::net::server: last 10 s frames=616 dirty_rects=731 move_rects=0 clients=1
+2026-12-21T03:08:08.177932Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=742 move_rects=0 clients=1
+2026-12-21T03:08:18.172426Z  INFO utsushi::net::server: last 10 s frames=618 dirty_rects=734 move_rects=0 clients=1
+2026-12-21T03:08:28.171834Z  INFO utsushi::net::server: last 10 s frames=618 dirty_rects=733 move_rects=0 clients=1
+2026-12-21T03:08:37.402980Z  INFO connection{id=15 peer=192.168.1.6:64136}: utsushi::net::server: closed
+2026-12-21T03:08:38.180880Z  INFO utsushi::net::server: last 10 s frames=609 dirty_rects=723 move_rects=0 clients=0
+2026-12-21T03:08:48.181457Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=988 move_rects=0 clients=0
+2026-12-21T03:08:58.184987Z  INFO utsushi::net::server: last 10 s frames=611 dirty_rects=697 move_rects=0 clients=0
+2026-12-21T03:09:08.186168Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=704 move_rects=0 clients=0
+2026-12-21T03:09:18.172692Z  INFO utsushi::net::server: last 10 s frames=607 dirty_rects=697 move_rects=0 clients=0
+2026-12-21T03:09:28.171793Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=692 move_rects=0 clients=0
+2026-12-21T03:09:38.173440Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=705 move_rects=0 clients=0
+2026-12-21T03:09:42.441870Z  INFO connection{id=16 peer=192.168.1.6:57759}: utsushi::net::server: connected
+2026-12-21T03:09:47.750602Z  INFO connection{id=16 peer=192.168.1.6:57759}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:09:48.177408Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=702 move_rects=0 clients=1
+2026-12-21T03:09:58.176568Z  INFO utsushi::net::server: last 10 s frames=643 dirty_rects=1041 move_rects=0 clients=1
+2026-12-21T03:10:08.172455Z  INFO utsushi::net::server: last 10 s frames=628 dirty_rects=766 move_rects=0 clients=1
+2026-12-21T03:10:18.179477Z  INFO utsushi::net::server: last 10 s frames=619 dirty_rects=859 move_rects=0 clients=1
+2026-12-21T03:10:28.172569Z  INFO utsushi::net::server: last 10 s frames=610 dirty_rects=746 move_rects=0 clients=1
+2026-12-21T03:10:38.172738Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=728 move_rects=0 clients=1
+2026-12-21T03:10:45.332154Z  INFO connection{id=17 peer=192.168.1.6:50126}: utsushi::net::server: connected
+2026-12-21T03:10:45.348733Z  INFO connection{id=17 peer=192.168.1.6:50126}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T03:10:48.174267Z  INFO utsushi::net::server: last 10 s frames=615 dirty_rects=754 move_rects=0 clients=2
+2026-12-21T03:10:58.186425Z  INFO utsushi::net::server: last 10 s frames=641 dirty_rects=1220 move_rects=0 clients=2
+2026-12-21T03:11:08.172900Z  INFO utsushi::net::server: last 10 s frames=621 dirty_rects=1196 move_rects=0 clients=2
+2026-12-21T03:11:18.173107Z  INFO utsushi::net::server: last 10 s frames=619 dirty_rects=1113 move_rects=0 clients=2
+2026-12-21T03:11:28.175453Z  INFO utsushi::net::server: last 10 s frames=615 dirty_rects=716 move_rects=0 clients=2
+2026-12-21T03:11:38.176354Z  INFO utsushi::net::server: last 10 s frames=615 dirty_rects=727 move_rects=0 clients=2
+2026-12-21T03:11:48.178287Z  INFO utsushi::net::server: last 10 s frames=616 dirty_rects=738 move_rects=0 clients=2
+2026-12-21T03:11:58.174524Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=749 move_rects=0 clients=2
+2026-12-21T03:12:08.177458Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=1093 move_rects=0 clients=2
+2026-12-21T03:12:18.172247Z  INFO utsushi::net::server: last 10 s frames=614 dirty_rects=698 move_rects=0 clients=2
+2026-12-21T03:12:28.179785Z  INFO utsushi::net::server: last 10 s frames=612 dirty_rects=1031 move_rects=0 clients=2
+2026-12-21T03:12:38.185338Z  INFO utsushi::net::server: last 10 s frames=611 dirty_rects=1159 move_rects=0 clients=2
+2026-12-21T03:12:48.173128Z  INFO utsushi::net::server: last 10 s frames=611 dirty_rects=1673 move_rects=0 clients=2
+2026-12-21T03:12:58.172218Z  INFO utsushi::net::server: last 10 s frames=618 dirty_rects=2069 move_rects=0 clients=2
+2026-12-21T03:13:08.175675Z  INFO utsushi::net::server: last 10 s frames=631 dirty_rects=2083 move_rects=0 clients=2
+2026-12-21T03:13:18.177469Z  INFO utsushi::net::server: last 10 s frames=618 dirty_rects=1400 move_rects=0 clients=2
+2026-12-21T03:13:28.176095Z  INFO utsushi::net::server: last 10 s frames=401 dirty_rects=717 move_rects=0 clients=2
+2026-12-21T03:13:38.181398Z  INFO utsushi::net::server: last 10 s frames=361 dirty_rects=470 move_rects=0 clients=2
+2026-12-21T03:13:48.184873Z  INFO utsushi::net::server: last 10 s frames=147 dirty_rects=235 move_rects=0 clients=2
+2026-12-21T03:13:58.188444Z  INFO utsushi::net::server: last 10 s frames=457 dirty_rects=1225 move_rects=0 clients=2
+2026-12-21T03:14:08.185700Z  INFO utsushi::net::server: last 10 s frames=503 dirty_rects=1945 move_rects=0 clients=2
+2026-12-21T03:14:18.179227Z  INFO utsushi::net::server: last 10 s frames=402 dirty_rects=1577 move_rects=0 clients=2
+2026-12-21T03:14:28.173116Z  INFO utsushi::net::server: last 10 s frames=297 dirty_rects=1083 move_rects=0 clients=2
+2026-12-21T03:14:38.186265Z  INFO utsushi::net::server: last 10 s frames=418 dirty_rects=1584 move_rects=0 clients=2
+2026-12-21T03:14:48.185504Z  INFO utsushi::net::server: last 10 s frames=260 dirty_rects=870 move_rects=0 clients=2
+2026-12-21T03:14:58.181058Z  INFO utsushi::net::server: last 10 s frames=406 dirty_rects=1190 move_rects=0 clients=2
+2026-12-21T03:15:08.175648Z  INFO utsushi::net::server: last 10 s frames=481 dirty_rects=732 move_rects=0 clients=2
+2026-12-21T03:15:18.172971Z  INFO utsushi::net::server: last 10 s frames=408 dirty_rects=1017 move_rects=0 clients=2
+2026-12-21T03:15:28.176423Z  INFO utsushi::net::server: last 10 s frames=443 dirty_rects=1051 move_rects=0 clients=2
+2026-12-21T03:15:38.181828Z  INFO utsushi::net::server: last 10 s frames=336 dirty_rects=1198 move_rects=0 clients=2
+2026-12-21T03:15:48.176012Z  INFO utsushi::net::server: last 10 s frames=269 dirty_rects=835 move_rects=0 clients=2
+2026-12-21T03:15:58.184606Z  INFO utsushi::net::server: last 10 s frames=367 dirty_rects=1423 move_rects=0 clients=2
+2026-12-21T03:16:08.175144Z  INFO utsushi::net::server: last 10 s frames=326 dirty_rects=1221 move_rects=0 clients=2
+2026-12-21T03:16:18.178226Z  INFO utsushi::net::server: last 10 s frames=291 dirty_rects=1012 move_rects=0 clients=2
+2026-12-21T03:16:28.175726Z  INFO utsushi::net::server: last 10 s frames=371 dirty_rects=1470 move_rects=0 clients=2
+2026-12-21T03:16:38.175143Z  INFO utsushi::net::server: last 10 s frames=457 dirty_rects=1703 move_rects=0 clients=2
+2026-12-21T03:16:48.171893Z  INFO utsushi::net::server: last 10 s frames=292 dirty_rects=972 move_rects=0 clients=2
+2026-12-21T03:16:58.176792Z  INFO utsushi::net::server: last 10 s frames=472 dirty_rects=1580 move_rects=0 clients=2
+2026-12-21T03:17:08.174059Z  INFO utsushi::net::server: last 10 s frames=244 dirty_rects=791 move_rects=0 clients=2
+2026-12-21T03:17:18.176914Z  INFO utsushi::net::server: last 10 s frames=243 dirty_rects=777 move_rects=0 clients=2
+2026-12-21T03:17:28.184163Z  INFO utsushi::net::server: last 10 s frames=426 dirty_rects=1197 move_rects=0 clients=2
+2026-12-21T03:17:38.172533Z  INFO utsushi::net::server: last 10 s frames=475 dirty_rects=522 move_rects=0 clients=2
+2026-12-21T03:17:48.172079Z  INFO utsushi::net::server: last 10 s frames=274 dirty_rects=300 move_rects=0 clients=2
+2026-12-21T03:17:58.175638Z  INFO utsushi::net::server: last 10 s frames=320 dirty_rects=799 move_rects=0 clients=2
+2026-12-21T03:18:08.179320Z  INFO utsushi::net::server: last 10 s frames=280 dirty_rects=953 move_rects=0 clients=2
+2026-12-21T03:18:18.172546Z  INFO utsushi::net::server: last 10 s frames=388 dirty_rects=1633 move_rects=0 clients=2
+2026-12-21T03:18:28.173569Z  INFO utsushi::net::server: last 10 s frames=292 dirty_rects=765 move_rects=0 clients=2
+2026-12-21T03:18:38.176993Z  INFO utsushi::net::server: last 10 s frames=280 dirty_rects=319 move_rects=0 clients=2
+2026-12-21T03:18:48.179835Z  INFO utsushi::net::server: last 10 s frames=244 dirty_rects=244 move_rects=0 clients=2
+2026-12-21T03:18:58.182458Z  INFO utsushi::net::server: last 10 s frames=255 dirty_rects=267 move_rects=0 clients=2
+2026-12-21T03:19:08.184668Z  INFO utsushi::net::server: last 10 s frames=404 dirty_rects=811 move_rects=0 clients=2
+2026-12-21T03:19:18.174260Z  INFO utsushi::net::server: last 10 s frames=460 dirty_rects=1786 move_rects=0 clients=2
+2026-12-21T03:19:28.186565Z  INFO utsushi::net::server: last 10 s frames=429 dirty_rects=1776 move_rects=0 clients=2
+2026-12-21T03:19:38.171897Z  INFO utsushi::net::server: last 10 s frames=425 dirty_rects=1805 move_rects=0 clients=2
+2026-12-21T03:19:48.171986Z  INFO utsushi::net::server: last 10 s frames=268 dirty_rects=869 move_rects=0 clients=2
+2026-12-21T03:19:58.173683Z  INFO utsushi::net::server: last 10 s frames=242 dirty_rects=790 move_rects=0 clients=2
+2026-12-21T03:20:08.175803Z  INFO utsushi::net::server: last 10 s frames=292 dirty_rects=997 move_rects=0 clients=2
+2026-12-21T03:20:18.178535Z  INFO utsushi::net::server: last 10 s frames=246 dirty_rects=793 move_rects=0 clients=2
+2026-12-21T03:20:28.181184Z  INFO utsushi::net::server: last 10 s frames=246 dirty_rects=797 move_rects=0 clients=2
+2026-12-21T03:20:38.177596Z  INFO utsushi::net::server: last 10 s frames=243 dirty_rects=787 move_rects=0 clients=2
+2026-12-21T03:20:48.176280Z  INFO utsushi::net::server: last 10 s frames=277 dirty_rects=943 move_rects=0 clients=2
+2026-12-21T03:20:58.181081Z  INFO utsushi::net::server: last 10 s frames=245 dirty_rects=795 move_rects=0 clients=2
+2026-12-21T03:21:08.173509Z  INFO utsushi::net::server: last 10 s frames=244 dirty_rects=797 move_rects=0 clients=2
+2026-12-21T03:21:18.172979Z  INFO utsushi::net::server: last 10 s frames=463 dirty_rects=1536 move_rects=0 clients=2
+2026-12-21T03:21:28.177082Z  INFO utsushi::net::server: last 10 s frames=454 dirty_rects=1505 move_rects=0 clients=2
+2026-12-21T03:21:38.184877Z  INFO utsushi::net::server: last 10 s frames=383 dirty_rects=1304 move_rects=0 clients=2
+2026-12-21T03:21:48.172553Z  INFO utsushi::net::server: last 10 s frames=378 dirty_rects=1283 move_rects=0 clients=2
+2026-12-21T03:21:58.180489Z  INFO utsushi::net::server: last 10 s frames=441 dirty_rects=1478 move_rects=0 clients=2
+2026-12-21T03:22:08.185108Z  INFO utsushi::net::server: last 10 s frames=442 dirty_rects=1476 move_rects=0 clients=2
+2026-12-21T03:22:18.172092Z  INFO utsushi::net::server: last 10 s frames=447 dirty_rects=1489 move_rects=0 clients=2
+2026-12-21T03:22:28.183930Z  INFO utsushi::net::server: last 10 s frames=385 dirty_rects=1304 move_rects=0 clients=2
+2026-12-21T03:22:38.184723Z  INFO utsushi::net::server: last 10 s frames=520 dirty_rects=1250 move_rects=0 clients=2
+2026-12-21T03:22:48.180770Z  INFO utsushi::net::server: last 10 s frames=355 dirty_rects=441 move_rects=0 clients=2
+2026-12-21T03:22:58.186888Z  INFO utsushi::net::server: last 10 s frames=220 dirty_rects=420 move_rects=0 clients=2
+2026-12-21T03:23:08.180525Z  INFO utsushi::net::server: last 10 s frames=207 dirty_rects=606 move_rects=0 clients=2
+2026-12-21T03:23:18.182942Z  INFO utsushi::net::server: last 10 s frames=89 dirty_rects=189 move_rects=0 clients=2
+2026-12-21T03:23:28.174919Z  INFO utsushi::net::server: last 10 s frames=142 dirty_rects=317 move_rects=0 clients=2
+2026-12-21T03:23:38.186093Z  INFO utsushi::net::server: last 10 s frames=106 dirty_rects=241 move_rects=0 clients=2
+2026-12-21T03:23:48.177298Z  INFO utsushi::net::server: last 10 s frames=232 dirty_rects=655 move_rects=0 clients=2
+2026-12-21T03:23:58.182443Z  INFO utsushi::net::server: last 10 s frames=59 dirty_rects=191 move_rects=0 clients=2
+2026-12-21T03:24:08.173439Z  INFO utsushi::net::server: last 10 s frames=19 dirty_rects=61 move_rects=0 clients=2
+2026-12-21T03:24:18.172439Z  INFO utsushi::net::server: last 10 s frames=145 dirty_rects=356 move_rects=0 clients=2
+2026-12-21T03:24:28.175074Z  INFO utsushi::net::server: last 10 s frames=233 dirty_rects=618 move_rects=0 clients=2
+2026-12-21T03:24:31.372688Z  WARN utsushi_helper::capture::worker: capture error function="IDXGIOutputDuplication::AcquireNextFrame" error=DXGI_ERROR_ACCESS_LOST
+2026-12-21T03:24:31.481057Z  INFO utsushi_helper::capture::dxgi: desktop duplication created method="DuplicateOutput1" adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1366 height=768
+2026-12-21T03:24:31.518800Z  INFO utsushi_helper::capture::worker: capture recovered desktop=Default
+2026-12-21T03:24:31.521951Z  INFO utsushi::net::hub: frame size changed width=1366 height=768
+2026-12-21T03:24:38.179883Z  INFO utsushi::net::server: last 10 s frames=258 dirty_rects=571 move_rects=0 clients=2
+2026-12-21T03:24:48.176193Z  INFO utsushi::net::server: last 10 s frames=88 dirty_rects=172 move_rects=0 clients=2
+2026-12-21T03:24:58.180481Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=2
+2026-12-21T03:25:08.177946Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=3 move_rects=0 clients=2
+2026-12-21T03:25:18.187549Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=2
+2026-12-21T03:25:28.172772Z  INFO utsushi::net::server: last 10 s frames=271 dirty_rects=624 move_rects=0 clients=2
+2026-12-21T03:25:38.177479Z  INFO utsushi::net::server: last 10 s frames=121 dirty_rects=263 move_rects=0 clients=2
+2026-12-21T03:25:48.197696Z  INFO utsushi::net::server: last 10 s frames=19 dirty_rects=19 move_rects=0 clients=2
+2026-12-21T03:25:58.178346Z  INFO utsushi::net::server: last 10 s frames=19 dirty_rects=19 move_rects=0 clients=2
+2026-12-21T03:26:08.184228Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=21 move_rects=0 clients=2
+2026-12-21T03:26:10.082996Z  INFO connection{id=17 peer=192.168.1.6:50126}: utsushi::net::server: closed
+2026-12-21T03:26:18.175502Z  INFO utsushi::net::server: last 10 s frames=194 dirty_rects=534 move_rects=0 clients=1
+2026-12-21T03:26:28.180821Z  INFO utsushi::net::server: last 10 s frames=334 dirty_rects=663 move_rects=0 clients=1
+2026-12-21T03:26:38.177325Z  INFO utsushi::net::server: last 10 s frames=269 dirty_rects=437 move_rects=0 clients=1
+2026-12-21T03:26:45.019904Z  INFO connection{id=18 peer=192.168.1.6:63025}: utsushi::net::server: connected
+2026-12-21T03:26:48.182064Z  INFO utsushi::net::server: last 10 s frames=66 dirty_rects=81 move_rects=0 clients=2
+2026-12-21T03:26:48.707459Z  INFO connection{id=18 peer=192.168.1.6:63025}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:26:54.460254Z  INFO connection{id=19 peer=192.168.1.6:63030}: utsushi::net::server: connected
+2026-12-21T03:26:58.173034Z  INFO utsushi::net::server: last 10 s frames=26 dirty_rects=50 move_rects=0 clients=3
+2026-12-21T03:26:58.479516Z  INFO connection{id=19 peer=192.168.1.6:63030}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:27:08.176273Z  INFO utsushi::net::server: last 10 s frames=85 dirty_rects=190 move_rects=0 clients=3
+2026-12-21T03:27:18.178063Z  INFO utsushi::net::server: last 10 s frames=104 dirty_rects=207 move_rects=0 clients=3
+2026-12-21T03:27:28.190473Z  INFO utsushi::net::server: last 10 s frames=96 dirty_rects=197 move_rects=0 clients=3
+2026-12-21T03:27:38.186298Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=23 move_rects=0 clients=3
+2026-12-21T03:27:48.182915Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=33 move_rects=0 clients=3
+2026-12-21T03:27:51.226026Z  INFO connection{id=16 peer=192.168.1.6:57759}: utsushi::net::server: closed
+2026-12-21T03:27:58.177566Z  INFO utsushi::net::server: last 10 s frames=81 dirty_rects=184 move_rects=0 clients=2
+2026-12-21T03:28:08.180813Z  INFO utsushi::net::server: last 10 s frames=58 dirty_rects=104 move_rects=0 clients=2
+2026-12-21T03:28:18.188567Z  INFO utsushi::net::server: last 10 s frames=5 dirty_rects=6 move_rects=0 clients=2
+2026-12-21T03:28:28.190700Z  INFO utsushi::net::server: last 10 s frames=3 dirty_rects=4 move_rects=0 clients=2
+2026-12-21T03:28:38.181201Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=2 move_rects=0 clients=2
+2026-12-21T03:28:48.178226Z  INFO utsushi::net::server: last 10 s frames=14 dirty_rects=25 move_rects=0 clients=2
+2026-12-21T03:28:58.180794Z  INFO utsushi::net::server: last 10 s frames=3 dirty_rects=6 move_rects=0 clients=2
+2026-12-21T03:29:08.178155Z  INFO utsushi::net::server: last 10 s frames=137 dirty_rects=317 move_rects=0 clients=2
+2026-12-21T03:29:18.178104Z  INFO utsushi::net::server: last 10 s frames=88 dirty_rects=222 move_rects=0 clients=2
+2026-12-21T03:29:21.117888Z  INFO connection{id=18 peer=192.168.1.6:63025}: utsushi::net::server: closed error=既存の接続はリモート ホストに強制的に切断されました。 (os error 10054)
+2026-12-21T03:29:21.119515Z  INFO connection{id=19 peer=192.168.1.6:63030}: utsushi::net::server: closed error=既存の接続はリモート ホストに強制的に切断されました。 (os error 10054)
+2026-12-21T03:29:28.184204Z  INFO utsushi::net::server: last 10 s frames=13 dirty_rects=21 move_rects=0 clients=0
+2026-12-21T03:29:38.176102Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=2 move_rects=0 clients=0
+2026-12-21T03:29:47.950718Z  INFO connection{id=20 peer=192.168.1.6:63060}: utsushi::net::server: connected
+2026-12-21T03:29:48.177849Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=4 move_rects=0 clients=1
+2026-12-21T03:29:52.973462Z  INFO connection{id=20 peer=192.168.1.6:63060}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:29:58.172796Z  INFO utsushi::net::server: last 10 s frames=90 dirty_rects=228 move_rects=0 clients=1
+2026-12-21T03:30:08.178313Z  INFO utsushi::net::server: last 10 s frames=2 dirty_rects=4 move_rects=0 clients=1
+2026-12-21T03:30:18.171613Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=2 move_rects=0 clients=1
+2026-12-21T03:30:28.176456Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=2 move_rects=0 clients=1
+2026-12-21T03:30:38.187421Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=2 move_rects=0 clients=1
+2026-12-21T03:30:44.371439Z  INFO utsushi_solo::run: stopping (Ctrl+C)

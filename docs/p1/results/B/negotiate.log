@@ -1,0 +1,53 @@
+2026-12-21T03:32:55.530348Z  INFO utsushi_solo::run: utsushi-solo starting version="0.0.0"
+2026-12-21T03:32:55.530627Z  WARN utsushi_solo::run: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13) bind=0.0.0.0:5900
+2026-12-21T03:32:55.531316Z  INFO utsushi_helper::desktop: attached to the input desktop desktop=Default previous=
+2026-12-21T03:32:55.566661Z  INFO utsushi_helper::capture::dxgi: desktop duplication created method="DuplicateOutput1" adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1366 height=768
+2026-12-21T03:32:55.583128Z  INFO utsushi_helper::capture::worker: capture back end backend="dxgi"
+2026-12-21T03:32:55.590453Z  INFO utsushi::net::server: listening address=0.0.0.0:5900
+2026-12-21T03:33:05.602558Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=624 move_rects=0 clients=0
+2026-12-21T03:33:06.883002Z  INFO connection{id=1 peer=192.168.1.6:60336}: utsushi::net::server: connected
+2026-12-21T03:33:11.721565Z  INFO connection{id=1 peer=192.168.1.6:60336}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:33:11.753182Z DEBUG connection{id=1 peer=192.168.1.6:60336}: utsushi::net::connection: encodings list=[-314, 1464686180, -239, -240, 1464686182, -223, -308, -261, 1464686184, -307, -224, -1063131698, -313, -312, -258, -316, 7, 1, 50, 21, 16, 5, 2, 1, 0, -254, -24]
+2026-12-21T03:33:12.869528Z  INFO utsushi_helper::desktop: attached to the input desktop desktop=Default previous=
+2026-12-21T03:33:15.596453Z  INFO utsushi::net::server: last 10 s frames=606 dirty_rects=656 move_rects=0 clients=1
+2026-12-21T03:33:23.314549Z  INFO connection{id=1 peer=192.168.1.6:60336}: utsushi::net::server: closed
+2026-12-21T03:33:25.593509Z  INFO utsushi::net::server: last 10 s frames=617 dirty_rects=735 move_rects=0 clients=0
+2026-12-21T03:33:35.609029Z  INFO utsushi::net::server: last 10 s frames=601 dirty_rects=601 move_rects=0 clients=0
+2026-12-21T03:33:45.597415Z  INFO utsushi::net::server: last 10 s frames=599 dirty_rects=599 move_rects=0 clients=0
+2026-12-21T03:33:53.381169Z  INFO connection{id=2 peer=192.168.1.6:60346}: utsushi::net::server: connected
+2026-12-21T03:33:55.594349Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=1
+2026-12-21T03:33:57.924940Z  INFO connection{id=2 peer=192.168.1.6:60346}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-21T03:33:57.961945Z DEBUG connection{id=2 peer=192.168.1.6:60346}: utsushi::net::connection: pixel format format=PixelFormat { bits_per_pixel: 8, depth: 6, big_endian: false, true_colour: true, red_max: 3, green_max: 3, blue_max: 3, red_shift: 4, green_shift: 2, blue_shift: 0 }
+2026-12-21T03:33:57.962184Z DEBUG connection{id=2 peer=192.168.1.6:60346}: utsushi::net::connection: encodings list=[-314, 1464686180, -239, -240, 1464686182, -223, -308, -261, 1464686184, -307, -224, -1063131698, -313, -312, -258, -316, 7, 1, 50, 21, 16, 5, 2, 1, 0, -254, -24]
+2026-12-21T03:34:05.596485Z  INFO utsushi::net::server: last 10 s frames=596 dirty_rects=786 move_rects=0 clients=1
+2026-12-21T03:34:11.163459Z  INFO connection{id=2 peer=192.168.1.6:60346}: utsushi::net::server: closed
+2026-12-21T03:34:15.603726Z  INFO utsushi::net::server: last 10 s frames=608 dirty_rects=660 move_rects=0 clients=0
+2026-12-21T03:34:25.594348Z  INFO utsushi::net::server: last 10 s frames=596 dirty_rects=596 move_rects=0 clients=0
+2026-12-21T03:34:35.596675Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=0
+2026-12-21T03:34:45.593609Z  INFO utsushi::net::server: last 10 s frames=597 dirty_rects=597 move_rects=0 clients=0
+2026-12-21T03:34:55.599394Z  INFO utsushi::net::server: last 10 s frames=599 dirty_rects=599 move_rects=0 clients=0
+2026-12-21T03:35:05.596271Z  INFO utsushi::net::server: last 10 s frames=599 dirty_rects=601 move_rects=0 clients=0
+2026-12-21T03:35:15.593327Z  INFO utsushi::net::server: last 10 s frames=598 dirty_rects=598 move_rects=0 clients=0
+2026-12-21T03:35:19.867764Z  INFO connection{id=3 peer=192.168.1.6:52818}: utsushi::net::server: connected
+2026-12-21T03:35:19.887636Z  INFO connection{id=3 peer=192.168.1.6:52818}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T03:35:19.890578Z DEBUG connection{id=3 peer=192.168.1.6:52818}: utsushi::net::connection: pixel format format=PixelFormat { bits_per_pixel: 32, depth: 24, big_endian: false, true_colour: true, red_max: 255, green_max: 255, blue_max: 255, red_shift: 16, green_shift: 8, blue_shift: 0 }
+2026-12-21T03:35:19.890887Z DEBUG connection{id=3 peer=192.168.1.6:52818}: utsushi::net::connection: encodings list=[16, 9, -65527, 1, 5, 6, 4, 2, 0, -253, -240, -239, -232, -131072, -223, -308, -131071, -131070, -131069, -309, -258]
+2026-12-21T03:35:24.231067Z DEBUG connection{id=3 peer=192.168.1.6:52818}: utsushi::net::connection: client cut text dropped bytes=32
+2026-12-21T03:35:24.231218Z DEBUG connection{id=3 peer=192.168.1.6:52818}: utsushi::net::connection: client cut text dropped bytes=32
+2026-12-21T03:35:24.231352Z DEBUG connection{id=3 peer=192.168.1.6:52818}: utsushi::net::connection: client cut text dropped bytes=32
+2026-12-21T03:35:25.602830Z  INFO utsushi::net::server: last 10 s frames=605 dirty_rects=616 move_rects=0 clients=1
+2026-12-21T03:35:32.840423Z  INFO connection{id=3 peer=192.168.1.6:52818}: utsushi::net::server: closed error=既存の接続はリモート ホストに強制的に切断されました。 (os error 10054)
+2026-12-21T03:35:35.594686Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=0
+2026-12-21T03:35:45.596777Z  INFO utsushi::net::server: last 10 s frames=597 dirty_rects=597 move_rects=0 clients=0
+2026-12-21T03:35:55.594403Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=0
+2026-12-21T03:36:05.591958Z  INFO utsushi::net::server: last 10 s frames=597 dirty_rects=599 move_rects=0 clients=0
+2026-12-21T03:36:08.478209Z  INFO connection{id=4 peer=192.168.1.6:65254}: utsushi::net::server: connected
+2026-12-21T03:36:12.797956Z  INFO connection{id=4 peer=192.168.1.6:65254}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-21T03:36:12.810007Z DEBUG connection{id=4 peer=192.168.1.6:65254}: utsushi::net::connection: pixel format format=PixelFormat { bits_per_pixel: 32, depth: 24, big_endian: false, true_colour: true, red_max: 255, green_max: 255, blue_max: 255, red_shift: 0, green_shift: 8, blue_shift: 16 }
+2026-12-21T03:36:12.810609Z DEBUG connection{id=4 peer=192.168.1.6:65254}: utsushi::net::connection: encodings list=[1, 50, 7, -260, 16, 21, 5, 2, 6, 0, -26, -254, -223, -224, -258, -261, -308, -309, -312, -313, -307, -1063131698, -316, 1464686180, -239]
+2026-12-21T03:36:15.595799Z  INFO utsushi::net::server: last 10 s frames=603 dirty_rects=608 move_rects=0 clients=1
+2026-12-21T03:36:25.602479Z  INFO utsushi::net::server: last 10 s frames=605 dirty_rects=658 move_rects=0 clients=1
+2026-12-21T03:36:28.811637Z  INFO connection{id=4 peer=192.168.1.6:65254}: utsushi::net::server: closed
+2026-12-21T03:36:35.602198Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=0
+2026-12-21T03:36:45.605297Z  INFO utsushi::net::server: last 10 s frames=600 dirty_rects=600 move_rects=0 clients=0
+2026-12-21T03:36:53.482884Z  INFO utsushi_solo::run: stopping (Ctrl+C)
