@@ -12,7 +12,7 @@ Capture used `dxgi` (`DuplicateOutput1`) throughout. Smart App Control did not b
 | # | Check | Clients | Result | Evidence |
 |---|---|---|---|---|
 | 2 | Picture | TigerVNC, Guacamole | pass, both followed | Owner; log below |
-| 3 | Pointer | TigerVNC | actions pass; **I-beam invisible: fail** | Owner, two photos (not committed) |
+| 3 | Pointer | TigerVNC | actions pass; I-beam invisible: fail, then **pass after the fix** (retest below) | Owner, photos (not committed); retest log below |
 | 4 | Keyboard | — | skipped: same layout as B | — |
 | 5 | Resolution change | TigerVNC, Guacamole | pass, both followed both ways | log below |
 
@@ -48,6 +48,18 @@ Which type each machine delivers is not logged; it may depend on the driver or t
 
 The pointer actions of check 3 (click, double-click, right-click, drag, wheel) all worked (Owner).
 
+## Check 3 retest (PR #25)
+
+Same machine and client, 2026-12-21 09:34–09:36 UTC, with the PR #25 build (CI run 50761714939) and `UTSUSHI_LOG=debug`. The new debug line gives the shape type:
+
+    09:35:22.038929 pointer shape shape_type=Color width=57 height=55
+    09:35:22.152928 pointer shape shape_type=MaskedColor width=48 height=48
+
+- The arrow is a **colour** cursor (57×55). Its conversion did not change, and it looked as before (Owner photo).
+- The I-beam is a **masked-colour** cursor (48×48), as inferred above. Over Notepad's white text area TigerVNC now shows it **black** and clearly visible (Owner photo).
+
+Every shape change was followed by an update to the client (for example `rects=0 bytes=9520` for the I-beam). No errors or warnings apart from the usual non-loopback warning; `move_rects` stayed 0. Check 3 passes on A.
+
 ## Check 5
 
 TigerVNC (connection 4) and Guacamole (connection 5) were connected through both changes. Neither got a `closing` line:
@@ -63,5 +75,5 @@ Each change went through `DXGI_ERROR_ACCESS_LOST`, re-creation and `capture reco
 
    A possible answer: draw an XOR pixel as it would look over white, that is, as the complement of its colour. XOR with black stays invisible, as now. XOR with white becomes black, the same as the monochrome invert rule.
 
-   This changes the behaviour checked by the unit test `masked_colour_rule`. The Owner approved it on 2026-12-21 and asked for it to be implemented and retested on A at once (PR #25).
+   This changes the behaviour checked by the unit test `masked_colour_rule`. The Owner approved it on 2026-12-21. It was implemented in PR #25 and passed the retest on A the same day (above), so this finding is closed.
 2. **No move rectangles on A either.** No platform in P0 or P1 has reported a move rectangle. CopyRect output has never reached a real client; only the CI test client has received it. This bears on the CopyRect decision in P5 (design §17 item 7).
