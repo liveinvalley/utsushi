@@ -135,7 +135,7 @@ To test on hardware at the next opportunity (check 3 again): no start into the e
 | F7 | The end of the network thread, or a panic of the supervisor, gives a non-zero exit code | Review only |
 | F8 | The helper takes a section handle only if it names a `Section`, and then owns it on every path | `process/handles.rs`, in CI on Windows |
 | F9 | Equal handle values are refused | `process/handles.rs`, in CI on Windows |
-| F10 | — | `tests/service.rs` counts the helper's handles before and after 10 000 pointer events, in CI on Windows |
+| F10 | None needed: no handle leaks. 10 000 pointer events left the count as it was, 150 on x64 and 153 on arm64 (CI of pull request #48). | `tests/service.rs` counts the helper's handles before and after, in CI on Windows |
 | F11 | `MapVirtualKeyExW` with the foreground window's layout, read once for each event | Review only |
 | F12 | Keys (`keyboard.rs`) and buttons (`buttons.rs`) are recorded as `SendInput` inserted them. A refused press is not released and not tried again; a refused release stays recorded. | Unit tests |
 | F13 | The part of a move's destination inside the frame is damage, whatever its source | `capture/dxgi.rs`, in CI on Windows |
