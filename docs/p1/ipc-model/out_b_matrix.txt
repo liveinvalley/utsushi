@@ -1,0 +1,110 @@
+[CORE] ack=direct pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=126140 transitions=422769  both-hold=0 token-lost=0 deadlock/stuck terminal=656 (terminal states 776)
+  --- shortest counterexample: deadlock ---
+     1. env:resize(helper will send Resized)
+     2. env:Ping queued
+     3. H.capture: pipe write R
+     4. env:cursor shape (capture thread will send big)
+     5. S.pump: read R
+     6. H.capture: pipe write B
+     7. S.writer: pipe write Pi
+     8. env:Key queued
+     9. H.reader: read Pi
+    10. S.pump: pipe write ('S', 1)
+    11. S.writer: pipe write K
+    state: gen=1 hgen=0 tok=True pend=1 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('send', ('St',))
+      blocked/pending: H.reader blocked writing Pong
+      blocked/pending: h2s=('B',)
+      blocked/pending: s2h=(('S', 1), 'K')
+[CORE] ack=direct pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=126140 transitions=437771  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 120)
+[CORE] ack=queue pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=159322 transitions=515187  both-hold=0 token-lost=0 deadlock/stuck terminal=369 (terminal states 489)
+  --- shortest counterexample: deadlock ---
+     1. env:resize(helper will send Resized)
+     2. env:Ping queued
+     3. H.capture: pipe write R
+     4. env:cursor shape (capture thread will send big)
+     5. S.pump: read R
+     6. H.capture: pipe write B
+     7. S.writer: pipe write Pi
+     8. env:Key queued
+     9. H.reader: read Pi
+    10. S.writer: pipe write K
+    11. env:Key queued
+    12. S.writer: pipe write K
+    13. S.pump: enqueue ('S', 1)
+    state: gen=1 hgen=0 tok=True pend=1 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('send', ('St',))
+      blocked/pending: S.writer queue=(('S', 1),)
+      blocked/pending: H.reader blocked writing Pong
+      blocked/pending: h2s=('B',)
+      blocked/pending: s2h=('K', 'K')
+[CORE] ack=queue pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=159322 transitions=534919  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 120)
+[CORE] ack=slot pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=215668 transitions=759178  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 120)
+[CORE] ack=slot pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=215668 transitions=784470  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 120)
+[FLOOD] ack=direct pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=195256 transitions=711763  both-hold=0 token-lost=0 deadlock/stuck terminal=762 (terminal states 890)
+  --- shortest counterexample: deadlock ---
+     1. env:resize(helper will send Resized)
+     2. env:Ping queued
+     3. H.capture: pipe write R
+     4. env:cursor shape (capture thread will send big)
+     5. S.pump: read R
+     6. H.capture: pipe write B
+     7. S.writer: pipe write Pi
+     8. env:Key queued
+     9. H.reader: read Pi
+    10. S.pump: pipe write ('S', 1)
+    11. S.writer: pipe write K
+    state: gen=1 hgen=0 tok=True pend=1 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('send', ('St',))
+      blocked/pending: H.reader blocked writing Pong
+      blocked/pending: h2s=('B',)
+      blocked/pending: s2h=(('S', 1), 'K')
+[FLOOD] ack=direct pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=195256 transitions=736381  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 128)
+[FLOOD] ack=queue pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=236046 transitions=838680  both-hold=0 token-lost=0 deadlock/stuck terminal=402 (terminal states 530)
+  --- shortest counterexample: deadlock ---
+     1. env:resize(helper will send Resized)
+     2. env:Ping queued
+     3. H.capture: pipe write R
+     4. env:cursor shape (capture thread will send big)
+     5. S.pump: read R
+     6. H.capture: pipe write B
+     7. S.writer: pipe write Pi
+     8. env:Key queued
+     9. H.reader: read Pi
+    10. S.writer: pipe write K
+    11. env:Key queued
+    12. S.writer: pipe write K
+    13. env:Key queued
+    state: gen=1 hgen=0 tok=True pend=1 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('send', (('S', 1), 'St'))
+      blocked/pending: S.writer queue=('K',)
+      blocked/pending: H.reader blocked writing Pong
+      blocked/pending: h2s=('B',)
+      blocked/pending: s2h=('K', 'K')
+[FLOOD] ack=queue pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=236046 transitions=868603  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 128)
+[FLOOD] ack=slot pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=294146 transitions=1118800  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 128)
+[FLOOD] ack=slot pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 0, 3, 1, 0, 0, 1, 1, 0, 0)
+  states=294146 transitions=1154543  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 128)
+[STARTS] ack=direct pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=43706 transitions=131497  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)
+[STARTS] ack=direct pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=43706 transitions=131497  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)
+[STARTS] ack=queue pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=47522 transitions=137564  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)
+[STARTS] ack=queue pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=47522 transitions=137564  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)
+[STARTS] ack=slot pong=reader gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=58842 transitions=177077  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)
+[STARTS] ack=slot pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(2, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0)
+  states=58842 transitions=177077  both-hold=0 token-lost=0 deadlock/stuck terminal=0 (terminal states 180)

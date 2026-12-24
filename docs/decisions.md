@@ -85,6 +85,73 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Rejected.** Lock-free triple buffering (damage merging across skipped frames is complex). Named pipes and named sections (squatting, ACL design).
 
+**Amended (2026-12-21, P1 review).** Two changes.
+
+- **Moves are not carried.**
+  - No GPU tested reported a move rectangle in P0 or P1: AMD, Intel, Adreno and the Basic Display Adapter, also while windows were dragged and pages scrolled.
+  - So the helper adds each move's destination to the damage list and copies its pixels like any other change. It counts the moves in its log.
+  - The control pipe carries no moves, so the pipe and the section need no common frame order.
+  - The proved CopyRect logic in `utsushi-fb` stays. If a platform reports moves, P5 decides on that count whether to carry them.
+- **Two anonymous pipes**, one in each direction, instead of one duplex pipe. Windows anonymous pipes are one-way and do not support overlapped I/O; each end uses threads of its own. They are still inherited, not named.
+
+**Amended (2026-12-24, IPC review).** The transport was reviewed against alternatives in two adversarial rounds ([docs/p1/stage-7-report.md](p1/stage-7-report.md), "IPC review"; models in [docs/p1/ipc-model/](p1/ipc-model/README.md)). The decision stands: pixels and the damage list in one section under a mutex, an event to signal, two anonymous pipes. The review found gaps, and these rules close them.
+
+*Liveness.*
+
+1. **Heartbeat.**
+   - The service sends `Ping` every second.
+   - `Pong` carries a counter that only the helper's capture thread advances, at least once a second in every state.
+   - A helper whose counter has not advanced over 5 pings is terminated.
+   - Why the capture thread: a bare ping is answered by the pipe thread while the capture thread is stuck in a driver call, so it would show nothing.
+2. **The watchdog is a thread of its own.** It never waits on the mutex, a queue or a pipe. On the frame thread the check would not run in the one case it is for: a helper hung while holding the mutex (model A: 150 stuck states).
+3. **The mutex wait has no time-out.**
+   - Terminating the helper abandons the mutex and wakes the waiter.
+   - A time-out was rejected: page faults or CPU starvation can hold the lock for seconds in a healthy helper, and the restart adds load when the machine is already short.
+4. **The helper ends at once on a panic** (a panic hook that aborts the process). Otherwise a thread that unwinds while it holds the mutex releases it with the pixels half written and no damage recorded (model A: 1640 such states). The service's own panic behaviour does not change.
+5. **`WAIT_ABANDONED` with the helper's process still alive:** terminate it.
+6. **Death is decided from the process handle.** A pipe stays open as long as any copy of its other end exists, so end-of-file alone is not proof.
+
+*Threads and pipes.*
+
+7. **A thread that reads a pipe waits for nothing else.** It writes to no pipe and blocks on no queue. If its queue is full, the other side is flooding or stuck, and the helper is ended.
+8. **Messages the frame thread must send** (`Section`) go into a slot that never blocks and that the writer drains first.
+
+   Without rules 7 and 8 the two pipes and the queues can form a cycle in which every thread waits for the next (model A: 22 steps, on a resolution change with large messages in transit).
+9. **The input queue is bounded.** When it is full the helper is terminated; `ReleaseAll` to the next helper puts the key state right.
+10. **After a helper has ended,** the service cancels pending I/O on its pipe ends and joins the threads. A thread that does not end is logged as a handle leak.
+
+*Handles.*
+
+11. **Every process the service starts** gets an explicit list of the handles it inherits, or none. This matters most for the Ctrl+Alt+Del process of ADR-016, which runs with the user's token: without a list it would inherit the pipes and the section.
+12. **The pipes come from `std::io::pipe()`** (`CreatePipe`). The only pipe-specific `unsafe` is making the helper's two ends inheritable. The reader and writer code is plain `Read` and `Write`, so the Linux tests run the product's code.
+
+**Considered and not adopted (2026-12-24).**
+
+- **Token passing.**
+  - *What:* pixels only in the section; the helper sends `Published` with the damage list over the pipe and leaves the section alone until `Ack`.
+  - *For it:* no mutex, one thread and three handles fewer per helper, one ordered stream, natural back-pressure.
+  - *Against it:*
+    - every frame depends on both pipes (four thread hops, two of them in the user's session, not measured);
+    - large messages such as the clipboard would delay frames;
+    - one token does not fit one capture thread per output (§7.1);
+    - its weak points would show late, under load on real hardware, where the chosen design's show in the P2 CI tests.
+  - *Reopen if:* the `Published`-to-`Ack` round trip is measured with p99 under about 2 ms on platforms A and B, all cores busy and a 1 MB message in transit.
+- **Pixels through the pipe, no shared memory.** Excluded by the Owner: the copy cost is several times that of shared memory, and it is the first to reach its limit at high resolutions.
+- **Lock-free triple buffering** (rejected before) and **a ring buffer of changes in shared memory.** More verified code than the section, with no gain over it.
+- **A pipe with a random name from `CreateNamedPipe`,** both ends opened by the service.
+  - *For it:* overlapped I/O through documented calls.
+  - *Against it:* a visible name, set-up code that must be right (name, first instance, one instance, access rights), and design §13 would no longer be true as written.
+- **An unnamed pipe with an overlapped service end from `NtCreateNamedPipeFile`,** as the Rust standard library and Windows Terminal create theirs.
+  - *For it:* no name, overlapped I/O on the service side.
+  - *Against it:*
+    - the create with an empty name is not described in Microsoft's documentation;
+    - the function is not in the `windows` crate;
+    - the overlapped reads and writes would be 100 to 150 lines of hand-written `unsafe` in the service.
+  - *First candidate if the pipe kind is reopened.* Reopen if:
+    - the service stops using a blocking thread per helper;
+    - or the number of sessions makes the threads a measured problem;
+    - or a CI test shows that a blocked synchronous read or write cannot be released in bounded time by ending the helper and cancelling the I/O.
+
 ---
 
 ## ADR-008: Scaling in the service as shared Views
@@ -106,6 +173,28 @@ Each record can be split into its own file under `docs/adr/` later.
 **Consequences.** Deterministic, testable mapping with correct behaviour on unexpected layouts. Server-side IME is the operating assumption.
 
 **Rejected.** Fixed `ja-jp` table as default (wrong on non-JIS servers). Unicode injection for all printable keys (breaks IME and shortcuts).
+
+**Amended (2026-12-21, P1 review).** The keysym measurement of P1 ([docs/p1/keysyms.md](p1/keysyms.md)) confirms the handling order and adds these rules for P4:
+
+1. **Guacamole sends keysyms only**, although guacd lists the Extended Key Event. The layout table is therefore the main path for the main gateway, not a fallback. Shifted symbols arrive as the character's keysym with Shift held as the client pressed it, from a JIS and from a US client layout. Modifier compensation is needed both ways: adding Shift (a US `'` on a JIS server) and removing it (a US `:`, typed with Shift, on a JIS server).
+2. **Japanese function keysyms** 0xff21 to 0xff30 are mapped explicitly to their keys: `Zenkaku_Hankaku`, `Henkan_Mode`, `Muhenkan`, `Hiragana`, `Katakana`, `Hiragana_Katakana`, `Eisu_toggle`. Guacamole from Edge sends `Hiragana` 0xff25 for all five Japanese keys. It maps to the Katakana/Hiragana key, which turns the IME on in hiragana mode; P4 confirms this on the server.
+3. **Repeats without a key-up.** When the browser delivers no key-up, Guacamole repeats the key as down/up pairs every 50 ms until the next key. A key that sets a state, like Katakana/Hiragana, is harmless to repeat; a key that toggles one is not. So toggling keys are debounced on the keysym path (rule 6). The Extended Key Event path is not debounced: its clients send real key-ups.
+4. **`Meta_L`/`Meta_R`** (0xffe7/0xffe8) map to the Windows keys, like `Super_L`/`Super_R`. Guacamole sends `Meta_L` for the Windows key from Edge.
+5. **Yen and Ro** both arrive as 0x5c from Guacamole. This is a client limit: both type U+005C on a JIS layout, and their shifted forms arrive as different keysyms. The table maps 0x5c to whichever key the live layout gives.
+
+6. **Rules follow what arrives, not who sends it.** RFB does not identify the client, so no rule names a client and the server never guesses one. The answers above are built from three general parts:
+   - **Table data.** Rules 2, 4 and 5 are entries of the keysym table. They serve every client that sends those keysyms.
+   - **A key attribute.** Each key of the table says whether it *toggles* a state: Hankaku/Zenkaku, Eisu, Caps Lock, Num Lock, Scroll Lock. The attribute belongs to the key, not to a keysym.
+   - **A debounce stage.** A pure function in `utsushi-rfb`, placed before the mapping, with the time passed in as a value. On the keysym path it drops a press of a toggling key that comes less than the debounce interval after the previous release of the same key from the same connection.
+7. **Two listener settings** (added to the list of ADR-004):
+   - `keysym_toggle_debounce_ms`, default 200; 0 switches the debounce off. Guacamole's repeats are 50 ms apart.
+   - `keysym_overrides`: a table from keysym to a key of the layout table. It is applied before the built-in entries. Example: a site that wants Guacamole's 0xff25 to switch the IME on and off maps it to Hankaku/Zenkaku; the debounce then keeps the repeats from toggling it. An entry that names an unknown key stops the service at start. The P4 instruction fixes how keys are written.
+
+   With the defaults, Guacamole can switch the IME on but not off (rule 2). The override is the answer for sites that need both.
+
+**Rejected (2026-12-21).** Client profiles, set by hand (`client = "guacamole"`) or detected from the encodings a client lists. Detection is a guess that a client update can break, and a profile helps no other client with the same behaviour.
+
+Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are ever sent was not measured; they are mapped because the table is cheap and the cost of a wrong guess is one dropped key.
 
 ---
 
