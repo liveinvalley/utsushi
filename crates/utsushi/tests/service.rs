@@ -194,11 +194,13 @@ fn freeze(pid: u32) -> usize {
     suspended
 }
 
-fn cursor() -> (i32, i32) {
+/// Where the pointer is. `None` while the call fails, as it does now and
+/// then with "access denied" (also in P1's loopback test, which retried).
+fn cursor() -> Option<(i32, i32)> {
     let mut p = POINT::default();
     // SAFETY: the out pointer is valid for the call.
-    unsafe { GetCursorPos(&mut p) }.unwrap();
-    (p.x, p.y)
+    unsafe { GetCursorPos(&mut p) }.ok()?;
+    Some((p.x, p.y))
 }
 
 /// Reads updates, asking for each, until one has pixels that are not all
@@ -300,7 +302,7 @@ async fn the_service_survives_its_helper() {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let at = cursor();
-            if at == (i32::from(x), i32::from(y)) {
+            if at == Some((i32::from(x), i32::from(y))) {
                 break;
             }
             assert!(
