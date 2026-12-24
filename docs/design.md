@@ -297,7 +297,7 @@ One per session.
 
 - Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
 - Modifier compensation uses the **session-wide** key state, not the sending client's.
-- All keys are released on: last holder leaving, desktop switch, rebind, helper restart.
+- What utsushi holds is released on: last holder leaving, desktop switch, rebind, helper restart. Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
 - `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
 
 ### 12.3 Pointer, SAS, clipboard
@@ -336,7 +336,7 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
-| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation |
+| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
 | Binding evaluation | Kani, property tests | one binding per listener; no binding to a dead session |
 
 Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.
