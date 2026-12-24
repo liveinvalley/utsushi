@@ -92,8 +92,8 @@ The counter advanced 6 to 8 times a second, so the watchdog's 5 pings leave a wi
 
 Places where the instruction left a choice.
 
-1. **One picture at the helper's start, without `StartCapture`.** A helper captures until it has published one picture, then waits for `StartCapture`. Otherwise the first client would always connect to the black 1024×768 frame of stage 3 reading 1 and get a size change right after. A client without DesktopSize is closed on a size change. Continuous capture still runs only while a client is connected (design §5).
-2. **Win+L in stage 5 check 1**: on a Windows client device Windows does not pass Win+L to any program. It locks the client device. The procedure locks the tested machine from its Start menu instead.
+1. **One picture at the helper's start, without `StartCapture`.** *Approved by the Owner.* A helper captures until it has published one picture, then waits for `StartCapture`. Otherwise the first client would always connect to the black 1024×768 frame of stage 3 reading 1 and get a size change right after. A client without DesktopSize is closed on a size change. Continuous capture still runs only while a client is connected (design §5).
+2. **Win+L in stage 5 check 1**: *Approved by the Owner.* on a Windows client device Windows does not pass Win+L to any program. It locks the client device. The procedure locks the tested machine from its Start menu instead.
 3. **`ReleaseAll`** releases every key and button any connection holds, then every modifier key (left and right Shift, Ctrl, Alt, Win) and the three held mouse buttons. The helper also does it when it ends, as `utsushi-solo` did.
 4. **Ticks.** The capture thread calls the output's `tick` before every capture call and in steps of at most 250 ms in every wait. `AcquireNextFrame` waits 200 ms instead of P1's 500 ms. So the counter advances about every 200 ms or faster, in every state (§3.3).
 5. **Queue sizes in the helper**: outbound 1024 messages (`OUTBOX_CAPACITY` of stage 3), injection 1024, capture commands 64.
@@ -149,5 +149,5 @@ No new external crate. `cargo deny check` passes.
 
 ## Open questions (Owner)
 
-1. Reading 1 (one picture at the helper's start without a client) and reading 2 (locking from the Start menu in check 1) depart from the words of design §5 and of stage 5. Are they acceptable?
+1. ~~Reading 1 (one picture at the helper's start without a client) and reading 2 (locking from the Start menu in check 1) depart from the words of design §5 and of stage 5. Are they acceptable?~~ Both approved by the Owner (2026-12-24).
 2. The commits of this branch are unsigned, as before.
