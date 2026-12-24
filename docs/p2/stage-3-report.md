@@ -4,7 +4,7 @@ Date: 2026-12-24. Branch: `p2/stage-3-ends`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: tests pass in the container and in CI. They pass in the container; CI is pending on the pull request.
+Ready for the Owner's review. Exit criterion: tests pass in the container and in CI (pull request #30).
 
 ## Done
 
@@ -58,7 +58,8 @@ Places where the instruction left the code a choice.
 8. **"A session that has ended"** is read as: when the exit arrives, the console session is no longer the helper's session. Stage 4 therefore sends `Input::Console` with a fresh `WTSGetActiveConsoleSessionId` right before every `Exited` and `StartFailed`. Without that, an exit seen before its notification would count.
 9. **The watchdog** checks `Hello` at the 5th ping. A counter that has not arrived yet counts as not advanced.
 10. **`ReleaseAll`**: what is held is forgotten when a helper ends. Input that arrives before the next helper starts is dropped, so a key pressed in that gap never reaches a helper and needs no release.
-11. **Service-to-helper messages are at most 25 bytes**, so in the trace test the service's direction fills its pipe with many small messages rather than one large one.
+11. **"Does not raise the back-off"** is tested as "the delay is not higher afterwards". An exit after a logoff of a helper that has run 60 s lowers it to 1 s, because the 60 s row of the table applies as well. The first CI run found this case: the property test had asserted an unchanged delay.
+12. **Service-to-helper messages are at most 25 bytes**, so in the trace test the service's direction fills its pipe with many small messages rather than one large one.
 
 ## Changes outside the new module
 
