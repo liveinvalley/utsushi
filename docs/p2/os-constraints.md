@@ -215,16 +215,16 @@ In scope, as the Owner asked: the helper's life and the following of the console
 | L-4 | A helper is started only in the session of the token it is created with, and never in session `0xFFFFFFFF`. | 3.1 token, console |
 | L-5 | No helper is started while another helper process exists (has not exited). After stop, every job is closed, so no helper process remains. | 3.1 TerminateProcess, job close |
 | L-6 | A job is closed only after its helper has exited, or at stop. | 3.1 job |
-| L-7 | The status is reported only after registration. No controls are accepted while start is pending. Nothing is reported after `STOPPED`. The console is read only after session notifications are accepted. | 3.3, F1, F6 |
-| L-8 | Whatever the order of notifications, exits and console readings: while the console is `None`, a reading is pending within 1 s; while the console is some *s* and no helper runs, a start in *s* is pending within 30 s. | 3.3, F2 |
+| L-7 | The status is reported only after registration. No controls are accepted while start is pending. Nothing is reported after `STOPPED`. The console is read only after session notifications are accepted. After a failure, `STOPPED` carries a non-zero exit code. | 3.3, 3.6, F1, F6, F7 |
+| L-8 | Whatever the order of notifications, exits and console readings: while the console is `None`, a reading is pending within 1 s; while the console is some *s* and no helper runs, a start in *s* is pending within 30 s. Every start uses a console reading made after the last input that could change it. | 3.3, 3.6, F2, F15 |
 | L-9 | A section handle is closed remotely only if it was duplicated into the current helper and never handed to the writer. | 3.2 DuplicateHandle |
 | L-10 | A lock acquired as abandoned gives no data to the frame. | 3.2 mutex |
 
-These properties are proposed beyond that scope. They are rated high in section 3, and they are on the helper side.
+These properties go beyond that scope. They are rated high in section 3, and they are on the helper side. **All three are in scope (Owner, 2026-12-24).**
 
 | # | Property, in words | Rows |
 |---|---|---|
-| H-1 | Every `INPUT` built for a key or pointer event meets the field rules of `KEYBDINPUT` and `MOUSEINPUT`, and the pointer coordinates are in 0..65535. **And every injected release is of a key or button that utsushi pressed and has not released**, across helpers: what a dead helper held is released by the next one, and nothing else (F16, F12). **In scope (Owner, 2026-12-24).** | 3.4, 3.6 |
+| H-1 | Every `INPUT` built for a key or pointer event meets the field rules of `KEYBDINPUT` and `MOUSEINPUT`, and the pointer coordinates are in 0..65535. **And every injected release is of a key or button that utsushi pressed and has not released**, across helpers: what a dead helper held is released by the next one, and nothing else (F16, F12). | 3.4, 3.6 |
 | H-2 | Desktop duplication: no acquire while a frame is held; frame metadata only while held; no release without a frame; nothing used after `ACCESS_LOST`; a staging texture is read only after a full copy; every copy box lies inside both textures; every read of a mapped texture lies inside the mapping. | 3.5 |
 | H-3 | The desktop handle a thread is on is never closed. The previous handle is closed only after the switch has succeeded. | 3.4 CloseDesktop |
 
@@ -238,7 +238,7 @@ These properties are proposed beyond that scope. They are rated high in section 
 
 ### 4.4 Code changes the proof needs
 
-- F1, F2, F5 and F6 are needed for L-7, L-8 and L-2 to hold. F3 changes L-8's back-off only if the Owner chooses the option.
+- F1, F2, F5, F6, F7 and F15 are needed for L-7, L-8 and L-2 to hold. F12 and F16 are needed for H-1. F3 changes L-8's back-off only if the Owner chooses the option.
 - Moving `Follower` changes no behaviour. Its stage 3 tests move with it.
 
 ### 4.5 Which properties guard against bugs of the F16 kind
@@ -250,7 +250,7 @@ F16 is a call that met every precondition and whose effect the design took to be
 | H-1 | **High**: every injection is an input event that a person or a program sees. F16 and F12 are of this kind. | The release rule must be stated over the **sequence of injections**, not over the resulting set of keys down: in a set model a release with no press changes nothing, so F16 would pass. The same holds for the input arbiter's property of design §14 (P4), which is corrected with this. Not covered: swapped buttons (3.6, a test). |
 | H-2 | **Low**: the duplication calls read the screen. Their one effect on the system, using up a duplication, is handled (3.6). | Still recommended, for another reason: memory safety of the reads of a mapped texture, copy boxes inside both textures, and no stale or garbage picture. These are rated high in 3.5. |
 | H-3 | **Low**: desktop handles have no effect a user sees. The risk is a leak (F10, which a handle count in CI shows) or a failed switch. | Recommended, as it is small: the order of switch and close across all paths. |
-| L-1 to L-10 | **Medium**, on the service side. The effects of this kind are F7 (exit code 0 suppresses recovery) and F15 (a start into an ending session lives). | Add to L-7: after a failure, `STOPPED` carries a non-zero exit code (F7). Add to L-8: a start uses a console reading made after the last input that could change it (F15). |
+| L-1 to L-10 | **Medium**, on the service side. The effects of this kind are F7 (exit code 0 suppresses recovery) and F15 (a start into an ending session lives). | Added to L-7: after a failure, `STOPPED` carries a non-zero exit code (F7). Added to L-8: a start uses a console reading made after the last input that could change it (F15). |
 | P4's input arbiter (not P2) | **High**: two connections pressing one button send it twice, and one release ends the other's drag (P1 stage 5 report, item 6). | Same kind as F16. The property of design §14, stated over the sequence of injections, covers it. |
 
 ## 5. Questions for the Owner
@@ -259,5 +259,5 @@ F16 is a call that met every precondition and whose effect the design took to be
 2. **F3, the logoff that arrives after the exit.** There are two options.
    - (a) Keep the current rule: the exit counts, and the follower waits at most 30 s.
    - (b) A later `Logoff(s)` undoes the count and starts at once.
-3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3. *Decided for H-1 (2026-12-24): in scope, with the release rule.* Open: H-2 and H-3 (recommended in 4.5), and the additions to L-7 and L-8 (4.5).
+3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3. *Decided (2026-12-24): H-1 (with the release rule), H-2 and H-3 are in scope, and L-7 and L-8 have the additions of 4.5.*
 4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row.
