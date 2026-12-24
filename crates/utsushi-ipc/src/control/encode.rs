@@ -6,7 +6,341 @@
 //! the start of its buffer.
 
 use super::*;
+use crate::bytes::*;
+use utsushi_fb::cursor::PointerShapeType;
 use vstd::prelude::*;
+
+/// Appends the frame header of a message of type `t` with `len` bytes of
+/// payload.
+#[verus_spec(
+    ensures
+        final(out)@ == old(out)@ + (crate::bytes::le16(t as int) + crate::bytes::le16(0)
+            + crate::bytes::le32(len as int)),
+)]
+fn push_header(out: &mut Vec<u8>, t: u16, len: u32) {
+    proof_decl! { let ghost before = out@; }
+    push_u16(out, t);
+    push_u16(out, 0);
+    push_u32(out, len);
+    proof! {
+        assert(out@ =~= before + (le16(t as int) + le16(0) + le32(len as int)));
+    }
+}
+
+/// Appends `bytes`.
+#[verus_spec(
+    ensures
+        final(out)@ == old(out)@ + bytes@,
+)]
+fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    proof_decl! { let ghost before = out@; }
+    out.extend_from_slice(bytes);
+    proof! {
+        assert forall|i: int| 0 <= i < bytes@.len() implies #[trigger] out@[before.len() + i]
+            == bytes@[i] by {
+            assert(cloned(bytes@[i], out@[before.len() + i]));
+        }
+        assert(out@ =~= before + bytes@);
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Hello,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_hello(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::Hello {
+        codec_version,
+        session_id,
+        process_id,
+    } = m
+    {
+        push_header(out, 1, 12);
+        push_u32(out, *codec_version);
+        push_u32(out, *session_id);
+        push_u32(out, *process_id);
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Pong,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_pong(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::Pong { counter } = m {
+        push_header(out, 2, 8);
+        push_u64(out, *counter);
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Resized,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_resized(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::Resized { width, height } = m {
+        push_header(out, 3, 8);
+        push_u32(out, *width);
+        push_u32(out, *height);
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is BackendChanged,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_backend_changed(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::BackendChanged(b) = m {
+        push_header(out, 4, 4);
+        push_u32(
+            out,
+            match b {
+                Backend::Dxgi => 0,
+                Backend::Gdi => 1,
+            },
+        );
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is DesktopSwitched,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_desktop_switched(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::DesktopSwitched(d) = m {
+        push_header(out, 5, 4);
+        push_u32(
+            out,
+            match d {
+                Desktop::Default => 0,
+                Desktop::Winlogon => 1,
+                Desktop::Other => 2,
+            },
+        );
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_verify(spinoff_prover)]
+#[verus_spec(
+    requires
+        m is CursorShape,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_cursor_shape(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::CursorShape { info, buffer } = m {
+        push_header(out, 6, (CURSOR_SHAPE_FIXED + buffer.len()) as u32);
+        push_u32(
+            out,
+            match info.shape_type {
+                PointerShapeType::Monochrome => 1,
+                PointerShapeType::Color => 2,
+                PointerShapeType::MaskedColor => 4,
+            },
+        );
+        push_u32(out, info.width);
+        push_u32(out, info.height);
+        push_u32(out, info.pitch);
+        push_u32(out, info.hot_x);
+        push_u32(out, info.hot_y);
+        proof! {
+            let h = le16(6) + le16(0) + le32((CURSOR_SHAPE_FIXED + buffer@.len()) as int);
+            let fixed = le32(shape_code(info.shape_type)) + le32(info.width as int) + le32(
+                info.height as int,
+            ) + le32(info.pitch as int) + le32(info.hot_x as int) + le32(info.hot_y as int);
+            assert(out@ =~= before + (h + fixed));
+        }
+        proof_decl! { let ghost middle = out@; }
+        push_bytes(out, buffer.as_slice());
+        proof! {
+            let h = le16(6) + le16(0) + le32((CURSOR_SHAPE_FIXED + buffer@.len()) as int);
+            let fixed = le32(shape_code(info.shape_type)) + le32(info.width as int) + le32(
+                info.height as int,
+            ) + le32(info.pitch as int) + le32(info.hot_x as int) + le32(info.hot_y as int);
+            assert(helper_payload(*m) == fixed + buffer@);
+            assert(out@ =~= before + (h + (fixed + buffer@)));
+        }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is CursorPos,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_cursor_pos(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::CursorPos { x, y, visible } = m {
+        push_header(out, 7, 12);
+        push_i32(out, *x);
+        push_i32(out, *y);
+        push_u32(out, if *visible { 1 } else { 0 });
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Log,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_log(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::Log { level, text } = m {
+        push_header(out, 8, (4 + text.len()) as u32);
+        push_u32(
+            out,
+            match level {
+                LogLevel::Error => 0,
+                LogLevel::Warn => 1,
+                LogLevel::Info => 2,
+                LogLevel::Debug => 3,
+                LogLevel::Trace => 4,
+            },
+        );
+        push_bytes(out, text.as_slice());
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Error,
+        helper_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + helper_encoding(*m),
+)]
+fn encode_error(m: &HelperMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let HelperMessage::Error { code, text } = m {
+        push_header(out, 9, (4 + text.len()) as u32);
+        push_u32(out, *code);
+        push_bytes(out, text.as_slice());
+        proof! { assert(out@ =~= before + helper_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Section,
+    ensures
+        final(out)@ == old(out)@ + service_encoding(*m),
+)]
+fn encode_service_section(m: &ServiceMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let ServiceMessage::Section {
+        handle,
+        generation,
+        width,
+        height,
+    } = m
+    {
+        push_header(out, 1, 20);
+        push_u64(out, *handle);
+        push_u32(out, *generation);
+        push_u32(out, *width);
+        push_u32(out, *height);
+        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Key,
+    ensures
+        final(out)@ == old(out)@ + service_encoding(*m),
+)]
+fn encode_service_key(m: &ServiceMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let ServiceMessage::Key {
+        connection,
+        keysym,
+        scancode,
+        down,
+    } = m
+    {
+        push_header(out, 6, 17);
+        push_u64(out, *connection);
+        push_u32(out, *keysym);
+        let (code, present): (u32, u8) = match scancode {
+            Some(c) => (*c, 2),
+            None => (0, 0),
+        };
+        push_u32(out, code);
+        out.push(present + if *down { 1 } else { 0 });
+        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is Pointer,
+    ensures
+        final(out)@ == old(out)@ + service_encoding(*m),
+)]
+fn encode_service_pointer(m: &ServiceMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let ServiceMessage::Pointer {
+        connection,
+        x,
+        y,
+        buttons,
+    } = m
+    {
+        push_header(out, 7, 13);
+        push_u64(out, *connection);
+        push_u16(out, *x);
+        push_u16(out, *y);
+        out.push(*buttons);
+        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    }
+}
+
+#[verus_spec(
+    requires
+        m is ConnectionClosed,
+    ensures
+        final(out)@ == old(out)@ + service_encoding(*m),
+)]
+fn encode_service_connection_closed(m: &ServiceMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let ServiceMessage::ConnectionClosed { connection } = m {
+        push_header(out, 8, 8);
+        push_u64(out, *connection);
+        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    }
+}
 
 #[verus_verify]
 impl HelperMessage {
@@ -18,7 +352,17 @@ impl HelperMessage {
             final(out)@ == old(out)@ + helper_encoding(*self),
     )]
     pub fn encode(&self, out: &mut Vec<u8>) {
-        unimplemented!()
+        match self {
+            HelperMessage::Hello { .. } => encode_hello(self, out),
+            HelperMessage::Pong { .. } => encode_pong(self, out),
+            HelperMessage::Resized { .. } => encode_resized(self, out),
+            HelperMessage::BackendChanged(_) => encode_backend_changed(self, out),
+            HelperMessage::DesktopSwitched(_) => encode_desktop_switched(self, out),
+            HelperMessage::CursorShape { .. } => encode_cursor_shape(self, out),
+            HelperMessage::CursorPos { .. } => encode_cursor_pos(self, out),
+            HelperMessage::Log { .. } => encode_log(self, out),
+            HelperMessage::Error { .. } => encode_error(self, out),
+        }
     }
 }
 
@@ -30,6 +374,36 @@ impl ServiceMessage {
             final(out)@ == old(out)@ + service_encoding(*self),
     )]
     pub fn encode(&self, out: &mut Vec<u8>) {
-        unimplemented!()
+        proof_decl! { let ghost before = out@; }
+        match self {
+            ServiceMessage::Section { .. } => encode_service_section(self, out),
+            ServiceMessage::Key { .. } => encode_service_key(self, out),
+            ServiceMessage::Pointer { .. } => encode_service_pointer(self, out),
+            ServiceMessage::ConnectionClosed { .. } => encode_service_connection_closed(self, out),
+            ServiceMessage::Ping => {
+                push_header(out, 2, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+            ServiceMessage::StartCapture => {
+                push_header(out, 3, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+            ServiceMessage::StopCapture => {
+                push_header(out, 4, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+            ServiceMessage::RequestFull => {
+                push_header(out, 5, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+            ServiceMessage::ReleaseAll => {
+                push_header(out, 9, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+            ServiceMessage::Shutdown => {
+                push_header(out, 10, 0);
+                proof! { assert(out@ =~= before + service_encoding(*self)); }
+            }
+        }
     }
 }

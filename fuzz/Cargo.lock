@@ -208,19 +208,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "utsushi-fb"
+version = "0.0.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "utsushi-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "utsushi-ipc",
+ "utsushi-rfb",
+]
+
+[[package]]
+name = "utsushi-ipc"
+version = "0.0.0"
+dependencies = [
+ "utsushi-fb",
+ "vstd",
+]
+
+[[package]]
 name = "utsushi-rfb"
 version = "0.0.0"
 dependencies = [
  "des",
  "vstd",
-]
-
-[[package]]
-name = "utsushi-rfb-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "utsushi-rfb",
 ]
 
 [[package]]

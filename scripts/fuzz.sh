@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../fuzz"
 
 seconds="${1:-60}"
-targets=(parser handshake)
+targets=(parser handshake helper_messages service_messages section_reader)
 
 for target in "${targets[@]}"; do
   echo "== fuzz $target for ${seconds}s"

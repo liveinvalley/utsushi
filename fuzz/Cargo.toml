@@ -1,6 +1,6 @@
 [package]
-name = "utsushi-rfb-fuzz"
-description = "cargo-fuzz targets for utsushi-rfb (P1 instruction 3.5)"
+name = "utsushi-fuzz"
+description = "cargo-fuzz targets for utsushi-rfb and utsushi-ipc (P1 instruction 3.5, P2 stage 2)"
 version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+utsushi-ipc = { path = "../crates/utsushi-ipc" }
 utsushi-rfb = { path = "../crates/utsushi-rfb" }
 
 # A workspace of its own: the targets need a nightly compiler and libFuzzer,
@@ -31,6 +32,27 @@ bench = false
 [[bin]]
 name = "handshake"
 path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_messages"
+path = "fuzz_targets/helper_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "service_messages"
+path = "fuzz_targets/service_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "section_reader"
+path = "fuzz_targets/section_reader.rs"
 test = false
 doc = false
 bench = false
