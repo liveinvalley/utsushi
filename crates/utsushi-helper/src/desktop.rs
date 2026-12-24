@@ -29,7 +29,14 @@ fn object_name(object: HANDLE) -> Res<String> {
 fn close(desktop: HDESK) {
     // SAFETY: the callers own `desktop` and do not use it afterwards. A failure
     // leaks one handle and changes nothing else.
-    let _ = unsafe { CloseDesktop(desktop) };
+    if let Err(e) = unsafe { CloseDesktop(desktop) } {
+        // P2 stage 5, finding F10: whether closing a handle to the initial
+        // desktop fails. Logged once per process.
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(error = %e, "CloseDesktop failed (logged once)");
+        }
+    }
 }
 
 /// The input desktop that the current thread was last attached to.
@@ -84,7 +91,9 @@ impl Drop for Attached {
         // Fails while the thread still uses the desktop; the handle is then
         // released when the thread exits.
         if let Some(desktop) = self.desktop.take() {
-            close(desktop);
+            // SAFETY: owned and not used afterwards. Not through `close`: this
+            // failure is expected and is not the one F10 asks about.
+            let _ = unsafe { CloseDesktop(desktop) };
         }
     }
 }

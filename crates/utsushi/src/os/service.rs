@@ -267,13 +267,21 @@ fn serve_until_stopped(
         })
         .map_err(|e| format!("network thread: {e}"))?;
 
+    // P2 stage 5, assumption A2: a helper would join the service's job.
+    match super::spawn::in_job() {
+        Ok(in_job) => info!(in_job, "service process job"),
+        Err(e) => warn!("IsProcessInJob: {e}"),
+    }
+    // Running, and so accepting session notifications, before the
+    // supervisor reads the console: a change in between is then queued, not
+    // lost (P2 stage 5, finding F1).
+    set_status(SERVICE_RUNNING, None);
+    info!("running");
     let supervisor = Supervisor::new(received, events, exe, sink, links);
     let supervisor = thread::Builder::new()
         .name("supervisor".into())
         .spawn(move || supervisor.run())
         .map_err(|e: io::Error| format!("supervisor thread: {e}"))?;
-    set_status(SERVICE_RUNNING, None);
-    info!("running");
     let _ = supervisor.join();
     Ok(())
 }
