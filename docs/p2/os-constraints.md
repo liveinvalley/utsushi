@@ -1,0 +1,234 @@
+# Windows API constraints
+
+For the Owner and the Architect. P2 stage 5 found a bug that a sentence in the Windows documentation describes: on platform B, check 3 (sign out, sign in), every helper start in the new console session failed with access denied, because all helpers shared one job object and "All processes within a job must run within the same session as the job" ([AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)). Pull request #35 gave each helper its own job.
+
+This document lists the documented constraints of every Windows API that the service and the helper call, checks the code against each, and says for each whether a formal proof would help. Section 4 proposes what to prove, for the Owner's approval (ADR-015).
+
+Status: for review. Code as of `main` f32eb2c.
+
+## 1. How it was made
+
+- Five audits, one per area: process, token and job; mutex, event, section and pipes; service control and session notifications; desktops and input; capture.
+- Each constraint comes from the Microsoft Learn page of the API, read for this document, and quotes the sentence it rests on. A statement that comes from no page read is marked *(not read)*. No page that was asked for failed to load.
+- Each was checked against the code that calls the API, in these situations: the console session changes (sign-out, switch user, restart); the helper dies at any moment, including while it holds the mutex; the service stops; the input desktop switches; the resolution changes; a handle value is wrong.
+- Test-only code (`crates/utsushi/tests/service.rs`, the probe) is not covered.
+
+Each row has a kind and a proof value.
+
+| Kind | Meaning | Where it goes |
+|---|---|---|
+| **P** | A rule about the state or order of our own calls | A precondition (`requires`) of the trusted interface: a proof shows every call meets it |
+| **N** | OS behaviour or timing that we cannot choose: an order of events, a failure, a value | Nondeterminism in the model: a proof shows the code copes with every case |
+| **T** | Only a test shows it: undocumented, contradicted by the documentation, hardware, policy | A test (CI or hardware); listed as a trusted assumption |
+
+The proof value (high, medium, low) weighs what a proof would add over the code as it is, review and tests. Low means one of these:
+- the arguments are constant, and the first run shows any mistake;
+- Rust ownership already guarantees it;
+- a proof cannot reach it (real time, the inside of a driver).
+
+## 2. Findings
+
+Ordered by what they can break. "Checks" are the stage 5 checks that can show them.
+
+### 2.1 To fix
+
+| # | Finding | Where | Documentation | Failure | Proposal | Kind |
+|---|---|---|---|---|---|---|
+| F1 | The console is read, and the first helper started, before the service accepts session notifications. A notification in between is lost. | `os/service.rs:270-275`, `os/supervisor.rs:146` | Notifications go only to a service that accepts `SERVICE_ACCEPT_SESSIONCHANGE`; "a service will only be notified of a user logon if it is fully loaded before the logon attempt is made" ([HandlerEx](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex)) | At boot (check 8) the read gives `0xFFFFFFFF` (console being attached), the follower stays `Idle`, and the console connect arrives before `RUNNING`. No helper starts until the next notification. | Report `RUNNING`, then read the console | P |
+| F2 | While the console is `None`, nothing wakes the follower. | `helper/follow.rs:212-223` | `WTSGetActiveConsoleSessionId` returns `0xFFFFFFFF` while the console "is in the process of being attached or detached" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid)); no page promises another notification afterwards | The last notification of a sign-out is handled while the read still gives `None`. No helper until some later notification (checks 3, 4, 8). | While the console is `None`, read it again every second | N |
+| F3 | A helper killed by the sign-out counts toward the back-off when its exit arrives before `WTS_SESSION_LOGOFF`. | `helper/follow.rs:160-171, 239-247` | No page states the order of the logoff notification and the death of the session's processes. "The shutdown or logoff then proceeds asynchronously" ([ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex)). | Seen in check 3: the exit came 4 s before the notification and was counted; the next helper waits the raised delay, and a start into the ending session may count again (at most 30 s). | Owner's decision (section 5, question 2). Option: a `Logoff(s)` while waiting after an exit of a helper of *s* undoes the count and starts at once. | N |
+| F4 | When a section cannot be created or passed on, nothing recovers. | `helper/source.rs:155-161` | `CreateFileMappingW` "fails" without enough committable pages ([page](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)) | A resolution change under memory pressure. The helper keeps answering pings, so the watchdog never fires, and the picture stays frozen until the next resize. | End the helper as a fault; the follower starts a new one | N |
+| F5 | The result of `ResumeThread` is ignored. | `os/spawn.rs:300` | "If the function fails, the return value is (DWORD) -1" ([page](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-resumethread)) | The helper stays suspended, is logged as started, and is ended 5 s later as `NoHello`. The real error is never logged. | `u32::MAX` is a failed start: terminate, then `StartFailed` | P |
+| F6 | `SetServiceStatus` can run after `SERVICE_STOPPED`. | `os/service.rs:139, 181` | "call SetServiceStatus [with STOPPED] one time only … any subsequent calls can cause the process to crash" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-setservicestatus)) | The network thread fails, and the service reports `STOPPED` while a stop control arrives: `STOP_PENDING` follows `STOPPED`. | Take the status handle when reporting `STOPPED` | P |
+| F7 | A failure after start is reported as a clean stop. | `os/service.rs:173-181, 263-266` | "Enter the stopped state with an appropriate exit code if ServiceMain fails" (same page) | The listener fails, the exit code is 0, and the service control manager's recovery actions do not run. | Carry the error to the exit code | P |
+| F8 | The helper closes a handle value it has not checked. On one error path it leaks it. | `utsushi-helper/src/process/section.rs:27`; `process/publish.rs:173-179` | Closing a handle another thread waits on: "the function's behavior is undefined" ([WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)) | A wrong value from the service names the helper's pipe or mutex, which the helper then closes. | Check the object type (`Section`) as for the other handles; close on every path | P |
+| F9 | The same value is accepted for two handle arguments. | `utsushi-helper/src/process/handles.rs:30-52` | Close each handle once ([CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle)) | `--input 5 --output 5` gives two owners of one handle. Latent: the helper ends with `process::exit`. | Reject equal values | P |
+| F10 | The input thread opens and closes the input desktop for each event. The result of `CloseDesktop` is ignored. | `utsushi-helper/src/desktop.rs:32, 63` | `CloseDesktop` fails "if the handle refers to the initial desktop of the calling process" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-closedesktop)). Whether that means this handle or any handle to that desktop is not stated. | If it means the desktop, every pointer move on Default leaks a handle, without limit and without a trace. | Log a `CloseDesktop` failure once. In CI, count the helper's handles before and after 10 000 pointer events (T). | T |
+| F11 | The scan code is mapped with the helper's keyboard layout, the virtual key with the foreground window's. | `utsushi-helper/src/input.rs:368, 401` | To map with a given layout, "use the MapVirtualKeyEx function" ([MapVirtualKeyW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapvirtualkeyw)) | A shortcut on a layout whose scan codes differ (for example AZERTY Ctrl+A): programs that read scan codes see another key. | `MapVirtualKeyExW` with the same layout | P |
+| F12 | The button state is recorded before `SendInput`. | `utsushi-helper/src/input.rs:163` | `SendInput` "returns the number of events that it successfully inserted"; zero when "blocked by another thread" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)) | After a refused send, the recorded state differs from Windows': a later button-up that was never down. | Record what was inserted | P |
+| F13 | A move rectangle with negative or empty parts is dropped, not sent as damage. | `utsushi-helper/src/capture/dxgi.rs:436-451` | No page limits the values of a move ([GetFrameMoveRects](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-getframemoverects)) | The client keeps stale pixels in that area until it changes again. | Send the clipped destination as damage, as for moves outside the frame | N |
+| F14 | After `DXGI_ERROR_UNSUPPORTED`, DXGI is tried again only when the desktop or the output's place changes. | `utsushi-helper/src/capture/worker.rs:255-268` | "wait for system notification of desktop switches and mode changes and then call … again" ([DuplicateOutput1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_5/nf-dxgi1_5-idxgioutput5-duplicateoutput1)) | A mode change that keeps the place (for example a colour depth change). The helper stays on GDI until the next desktop switch. | Also retry every few seconds | N |
+
+### 2.2 Trusted assumptions, with the test that shows each
+
+| # | Assumption | Documentation | Test |
+|---|---|---|---|
+| A1 | A process started in another session inherits handles. The helper gets its mutex, event and pipes this way. | Contradicted: "**Terminal Services:** You cannot inherit handles across sessions. Additionally, if this parameter is TRUE, you must create the process in the same session as the caller." ([CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw)) | Works in CI (session 2, design §17 item 11) and on B, checks 1 and 2. Check 3 with the fixed build shows it after a sign-out. If a Windows build ever enforced the sentence, every start would fail, as in check 3. Not inheriting at all (`DuplicateHandle` into the suspended helper, as for the section) is an alternative to put next to the current design if it ever fails. |
+| A2 | The service process is not in a job. If it were, the helper would also join that job, which is in session 0: the same conflict as the bug. | A child is associated "with every job in the job chain of its parent process" ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)); that services are not in a job is *(not read)* | Log `IsProcessInJob` at service start |
+| A3 | `CancelIoEx` releases a blocked synchronous pipe read or write in another thread. | Only implied ([CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)); [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile) points to `CancelSynchronousIo` | The two `os/link.rs` tests, in CI on both architectures |
+| A4 | `NtQueryObject` gives the type names `Mutant`, `Event`, `File`. | "may be changed or removed from Windows without further notice"; the names are on no page ([NtQueryObject](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryobject)) | Every helper start in CI and on hardware |
+| A5 | `GetSystemMetrics` gives physical pixels in a per-monitor-aware thread. | "should not be used if the calling thread is per-monitor DPI aware" ([GetSystemMetrics](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics)) | Only a mixed-DPI multi-monitor test. The design assumes one monitor at 100 % (P1 stage 7). |
+| A6 | Neither D3D nor a driver creates a window on the capture thread. | `SetThreadDesktop` "will fail if the calling thread has any windows or hooks on its current desktop" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setthreaddesktop)) | Checks 1 and 2: lock and UAC after DXGI ran |
+| A7 | The desktop texture has one mip level, one array slice and no multisampling, so a staging copy with those values matches it. | Not stated; `CopyResource` needs "identical dimensions" ([page](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copyresource)) | Log the source description once per duplication |
+| A8 | A start into a session that is ending fails or dies, and does not hang. | No page | Checks 3, 4, 8 |
+| A9 | The manifest's PerMonitorV2 takes effect, so `DuplicateOutput1` is allowed. | The requirement is only in a comment of Microsoft's sample, on no Learn page | Log the thread's DPI awareness at helper start |
+
+### 2.3 Known and accepted
+
+- Rotation: "the surface … is always in the un-rotated orientation" ([Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api)). The helper only warns (`capture/dxgi.rs:196-203`). This is a P1 limitation.
+- The service waits on the mutex with no time-out. A helper that is hostile, not just buggy, could hold the mutex while answering pings. This is a question for the trust model, not for the code.
+
+## 3. Constraint tables
+
+Rows are kept short. A row whose status is OK means the code meets the constraint in every situation of section 1.
+
+### 3.1 Process, token, job (service)
+
+| API ([page]) | Constraint | Code | Status | Kind | Value |
+|---|---|---|---|---|---|
+| [CreateJobObjectW](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-createjobobjectw) | "All processes associated with a job must run in the same session. A job is associated with the session of the first process to be assigned" | `os/spawn.rs` (one job per helper) | OK since #35 | P | **high**: the bug's own rule |
+| [AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject) | "All processes within a job must run within the same session as the job" | `os/spawn.rs:291` | OK since #35 | P | **high** |
+| [Process creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) | `CREATE_SUSPENDED`: "does not run until the ResumeThread function is called" | `os/spawn.rs:275, 291, 300` | OK: assign, then resume; no resume when assign fails | P | **high**: the helper never runs outside its job |
+| [ResumeThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-resumethread) | failure returns `(DWORD) -1` | `os/spawn.rs:300` | F5 | P | medium |
+| [UpdateProcThreadAttribute](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) | handle list: handles "must be created as inheritable handles and must not include pseudo handles"; bInheritHandles TRUE; the value "must persist until the attribute list is destroyed" | `os/spawn.rs:148-176, 206-213` | OK | P | **high**: inheritable, real and distinct at the call, cleared on every path |
+| [SetHandleInformation](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation) | an inheritable handle goes to any child created with bInheritHandles TRUE | `os/handle.rs:41`, `os/spawn.rs:213-222` | OK: only the supervisor thread creates processes | P | medium |
+| [InitializeProcThreadAttributeList](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-initializeprocthreadattributelist) | the first call fails by design; delete when finished | `os/spawn.rs:155-190` | OK | P | medium |
+| [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) | "You cannot inherit handles across sessions" | `os/spawn.rs:273` | A1 | T | none: a proof cannot settle it |
+| CreateProcessAsUserW | the token needs `TOKEN_QUERY`, `TOKEN_DUPLICATE`, `TOKEN_ASSIGN_PRIMARY` | `os/spawn.rs:111-115` | OK | P | low: a constant |
+| CreateProcessAsUserW | "The process is run in the session specified in the token" | `os/spawn.rs:133-139, 268` | OK: a new token for each start | P | medium: token session = start session |
+| CreateProcessAsUserW | lpDesktop: full access to the window station and desktop | `os/spawn.rs:255` | OK for SYSTEM; a session being created: A8 | T | low |
+| CreateProcessAsUserW | "returns before the process has finished initialization" | `os/link.rs:276` (the exit is seen) | OK | N | low |
+| [SetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-settokeninformation), [TOKEN_INFORMATION_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class) | `TokenSessionId` needs the Act As Part Of the Operating System privilege | `os/spawn.rs:133` | OK as LocalSystem *(not read: that LocalSystem holds it)* | T | low: configuration |
+| [DuplicateTokenEx](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-duplicatetokenex) | NULL attributes: "the handle cannot be inherited" | `os/spawn.rs:118-126` | OK | P | low |
+| [SetInformationJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-setinformationjobobject) | `KILL_ON_JOB_CLOSE` needs the extended structure | `os/spawn.rs:65-75` | OK | P | low |
+| [Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs) | a child joins its parent's job chain | `os/spawn.rs:267` | A2 | T | medium as an assumption |
+| [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) | "asynchronous; it initiates termination and returns immediately" | `os/spawn.rs:95`; `helper/follow.rs:149-155` (`Stopping` until `Exited`) | OK | P / N | **high**: no start while a helper process exists |
+| TerminateProcess | fails with access denied after the process has ended | `os/spawn.rs:95` (ignored) | OK | N | low |
+| [GetExitCodeProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess) | `STILL_ACTIVE` while running | `os/link.rs:328` (after the handle is signalled) | OK | P | low |
+| [WaitForMultipleObjects](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects) | a handle closed during the wait: "undefined"; no duplicate handles; the smallest index wins | `os/link.rs:273-281` | OK: the waiter owns both; process at index 0 | P | low: ownership |
+| [CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle) | close once; closing a process handle does not end the process | `Handle` drop; `os/spawn.rs:295, 301` | OK | P | low: ownership |
+| [WTSGetActiveConsoleSessionId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid) | `0xFFFFFFFF` during attach or detach | `os/supervisor.rs:45-49` | OK as a value; F2 for what follows | P / N | medium: never `Start(0xFFFFFFFF)` |
+
+### 3.2 Mutex, event, section, pipes
+
+| API ([page]) | Constraint | Code | Status | Kind | Value |
+|---|---|---|---|---|---|
+| [WaitForSingleObject](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject), [Mutex objects](https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects) | `WAIT_ABANDONED`: the caller owns the mutex, and the protected data "is in an undefined state" | `os/section.rs:79-93`; `helper/source.rs:103-131`; helper `process/handles.rs:129-135` | OK: the service drops the section's data | P | **high**: no data from an abandoned lock is used |
+| [ReleaseMutex](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasemutex) | fails if the caller does not own it; once per acquisition | `os/section.rs:83, 88`; helper `process/handles.rs:135` | OK: same function and thread, no nesting | P | medium |
+| WaitForSingleObject | INFINITE returns only when signalled | `os/section.rs:79` | §2.3 (hostile helper) | N | low |
+| [CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw), [SetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent) | auto-reset; "Setting an event that is already set has no effect" | helper `process/publish.rs:251`; `os/link.rs:273` | OK: the reader collects all damage since the last collection (I-4) | N | medium: already in the section's proof (I-4); the event only wakes |
+| [CreateFileMappingW](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw) | page-file backed: "initial contents … are 0 (zero)"; a size is required; can fail for lack of commit | `os/section.rs:38-47`; `helper/source.rs:111, 155-161` | OK; F4 | P / N | **high** for zero-filling: "sequence 0 = not yet published" rests on it |
+| [MapViewOfFile](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile) | "All bytes must be within the maximum size"; offset aligned; `FILE_MAP_WRITE` needs `PAGE_READWRITE` | `os/section.rs:52`; helper `process/section.rs:24` | OK | P | medium: success means `len` bytes mapped, the premise of `RawSection::new` |
+| [UnmapViewOfFile](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-unmapviewoffile) | the address returned by the map | both `section.rs` | OK | P | low: ownership |
+| [DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle) | into the helper: `PROCESS_DUP_HANDLE`; the value is passed by IPC; `DUPLICATE_CLOSE_SOURCE` closes "regardless of any error status" | `os/link.rs:101-127`; `helper/source.rs:166-174` | OK: a value is closed remotely only if it never reached the helper | P | **high**: closing a reused value in the helper would be silent |
+| CloseHandle (helper) | a valid handle | helper `process/section.rs:27` | F8 | P | medium |
+| [CreatePipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createpipe), [Anonymous pipe operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations) | synchronous only; default buffer size when 0 | Rust `std::io::pipe` (`os/spawn.rs:202-203`) | OK | P / N | low |
+| [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile) | a read returns what one write completed (short reads); a closed write end gives `ERROR_BROKEN_PIPE` | `helper/wire.rs:89-97` | OK: framing reads any split | N | medium: already tested by stage 3 |
+| [WriteFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-writefile) | blocks while the pipe is full; a closed read end gives `ERROR_BROKEN_PIPE` | `helper/wire.rs:110` | OK: neither reader waits on anything else | N | medium: stage 3 rule 1 |
+| [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex), [CancelSynchronousIo](https://learn.microsoft.com/en-us/windows/win32/fileio/cancelsynchronousio-func) | synchronous cancellation is documented for `CancelSynchronousIo` | `os/link.rs:303, 315` | A3 | T | none |
+| [NtQueryObject](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryobject) | "may be changed or removed" | helper `process/handles.rs:55-101` | A4 | T | none |
+| [GetFileType](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype) | `FILE_TYPE_PIPE` covers sockets and named and anonymous pipes | helper `process/handles.rs:93-98` | OK | P | low |
+| helper arguments | each handle closed once | helper `process/handles.rs:30-52` | F9 | P | medium |
+
+### 3.3 Service control and sessions
+
+| API ([page]) | Constraint | Code | Status | Kind | Value |
+|---|---|---|---|---|---|
+| [StartServiceCtrlDispatcherW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw) | call it "within 30 seconds" of start | `main.rs`, `os/service.rs:60-76` | OK | P | low |
+| [RegisterServiceCtrlHandlerExW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-registerservicectrlhandlerexw) | before the first `SetServiceStatus` | `os/service.rs:94-96, 166-172` | OK | P | medium |
+| [SetServiceStatus](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-setservicestatus) | no controls accepted during `START_PENDING`; `STOPPED` once, nothing after; an exit code on failure | `os/service.rs:93-121, 139, 181` | OK, F6, F7 | P | **high** for "nothing after `STOPPED`" |
+| SetServiceStatus, [SERVICE_STATUS](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_status) | the next report before `dwWaitHint` elapses | `os/service.rs:113-118` (10 s) | OK if start and stop take less than 10 s; stop is 2 s plus one supervisor step | N | low: seconds are outside a proof |
+| [HandlerEx](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex) | return at once, avoid locks; return values per control; for session change the data is a `WTSSESSION_NOTIFICATION` | `os/service.rs:131-160` | OK: two short locks, no blocking | P | medium |
+| HandlerEx | logon notified only "if it is fully loaded before the logon attempt" | `os/service.rs:270-275` | F1 | P | **high** |
+| HandlerEx, [Service control handler](https://learn.microsoft.com/en-us/windows/win32/services/service-control-handler-function) | after STOP, no more controls; SHUTDOWN: "about 20 seconds" | `os/supervisor.rs:271-302` | OK: about 2 s | P / N | medium |
+| [WM_WTSSESSION_CHANGE](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) | the codes; no order, delivery or timing is promised | `os/supervisor.rs:166-178` | OK for console changes (the console is read again each time); F3 for logoff | N | **high**: the interleaving the follower must cope with |
+| [ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex), [Logging off](https://learn.microsoft.com/en-us/windows/win32/shutdown/logging-off), [HandlerRoutine](https://learn.microsoft.com/en-us/windows/console/handlerroutine) | logoff "proceeds asynchronously"; interactive processes end before the console's logoff signal | — | the helper's death at sign-out is undocumented; exit code `0x40010004` is `DBG_TERMINATE_PROCESS` ([MS-ERREF](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)), and that sign-out uses it is *(not read)* | T | low: model it as "the helper may die at any time" |
+| [ProcessIdToSessionId](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-processidtosessionid) | 0 on failure | helper `process/mod.rs:94-96` (logged only) | OK | P | low |
+
+### 3.4 Desktops and input (helper)
+
+| API ([page]) | Constraint | Code | Status | Kind | Value |
+|---|---|---|---|---|---|
+| [OpenInputDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop) | the process needs a window station that receives input | `desktop.rs:48`; the service passes `winsta0\default` | OK | P | medium: a precondition of the service's start |
+| [Desktops](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops) | the Winlogon desktop admits few accounts, "including the LocalSystem account" | the helper's token is SYSTEM | OK | P | medium |
+| [SetThreadDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setthreaddesktop) | fails if the thread has windows or hooks; the desktop must be of the process's window station | `desktop.rs:67` | OK for our code; A6 for D3D | P / T | medium: a lint against window and hook creation is cheaper |
+| [CloseDesktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-closedesktop) | fails if a thread uses the handle, or for the initial desktop | `desktop.rs:58-87` | OK in order (the old handle is closed after the switch); F10 | P / T | **high** for the order across paths |
+| [GetUserObjectInformationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw) | a short buffer copies nothing | `desktop.rs:16-24` | OK | P | low |
+| [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) | UIPI fails silently; returns the count inserted; "does not reset the keyboard's current state" | `input.rs:163, 239-259`; service `helper/sink.rs:83-91` (`ReleaseAll`) | F12; the warning text names the wrong cause | P / N | medium |
+| [KEYBDINPUT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-keybdinput) | `KEYEVENTF_UNICODE` needs wVk 0 and combines only with `KEYEVENTF_KEYUP`; wVk in 1..254 | `input.rs:351-389` | OK | P | **high**: a pure, total function |
+| [MOUSEINPUT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput) | `VIRTUALDESK` with `ABSOLUTE`; 0..65535; mouseData only with wheel or X buttons | `input.rs:266-323` | OK | P | **high**: pure arithmetic |
+| [GetSystemMetrics](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics) | not for per-monitor-aware threads; 0 on failure | `input.rs:288-291`; `capture/gdi.rs:14` | A5; OK for 0 (no division by zero) | T / P | low |
+| [MapVirtualKeyW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapvirtualkeyw) | uses the calling thread's layout | `input.rs:368` | F11 | P | medium |
+| [GetKeyboardLayout](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeyboardlayout), [VkKeyScanExW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-vkkeyscanexw) | another process's thread; -1 when no key | `input.rs:397-404` | OK for -1; a layout from another process is *(not read)* | T | low |
+| [GetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow), [GetWindowThreadProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid) | may be NULL; 0 for an invalid window | `input.rs:397-399` | OK | N | low |
+| [GetCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos) | "The input desktop must be the current desktop" | `input.rs:408-413`, not called | OK (unused) | P | — |
+| [Default DPI awareness](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process) | the manifest's PerMonitorV2 | `utsushi-helper.manifest` | A9 | T | low |
+
+### 3.5 Capture (helper)
+
+| API ([page]) | Constraint | Code | Status | Kind | Value |
+|---|---|---|---|---|---|
+| [AcquireNextFrame](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-acquirenextframe), [ReleaseFrame](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-releaseframe) | "must release the frame before it acquires the next"; no release without a frame | `capture/dxgi.rs:220-238` | OK | P | **high**: a held/not-held state that a later early return would break |
+| GetFrameMoveRects, GetFrameDirtyRects, GetFramePointerShape | only while the frame is held; buffer of `TotalMetadataBufferSize` | `capture/dxgi.rs:322, 406-469` | OK | P | **high** (same state) |
+| all duplication calls | `DXGI_ERROR_ACCESS_LOST`: "must release the IDXGIOutputDuplication interface and create a new" one | `capture/worker.rs:138-157` | OK | P | **high**: a lost object is never used |
+| [DuplicateOutput](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutput1-duplicateoutput), [DuplicateOutput1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_5/nf-dxgi1_5-idxgioutput5-duplicateoutput1) | one duplication per output per process; the device from the output's adapter | `capture/worker.rs:138-147`; `capture/dxgi.rs:65-87` | OK | P | medium |
+| DuplicateOutput(1) | errors: `E_ACCESSDENIED` (secure desktop), `UNSUPPORTED`, `NOT_CURRENTLY_AVAILABLE` (limit of four), `SESSION_DISCONNECTED` | `capture/worker.rs:158-173` | OK; F14 | N | medium: each is handled and nothing spins, which a proof can show; whether capture recovers it cannot |
+| [D3D11CreateDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-d3d11createdevice), [CreateDXGIFactory1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-createdxgifactory1), [EnumAdapters1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1), [EnumOutputs](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiadapter-enumoutputs) | adapter given → driver type UNKNOWN; no mixing of DXGI 1.0 and 1.1; a new factory after adapter changes; session 0 gives `NOT_CURRENTLY_AVAILABLE` | `capture/dxgi.rs:60-154` | OK | P / N | low: constants |
+| [DXGI_OUTDUPL_FRAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_frame_info), [POINTER_POSITION](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ns-dxgi1_2-dxgi_outdupl_pointer_position) | `LastPresentTime` 0: no new image; position valid only if visible | `capture/dxgi.rs:248-265`; `process/publish.rs:355` | OK | P | medium |
+| move and dirty rectangles | process moves before dirty | `capture/dxgi.rs:322-362`; `process/publish.rs:322-339` | OK: moves are sent as damage; F13 | P | medium |
+| [CreateTexture2D](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createtexture2d) | without initial data the content is undefined until written | `capture/dxgi.rs:286-320` (`has_picture`) | OK | P | **high**: a stale or garbage picture after a refactor |
+| [CopyResource](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copyresource) | identical dimensions, compatible formats, not mapped | `capture/dxgi.rs:313` | OK; A7 | P | medium |
+| [CopySubresourceRegion](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copysubresourceregion) | the box inside the source; outside the destination "undefined … might result in … removal of the rendering device" | `capture/dxgi.rs:324-356, 499-512` | OK: clipped | P | **high**: boxes come from Windows' data |
+| [Map](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-map) | `DEVICE_REMOVED`; the pointer is valid until Unmap; rows by `RowPitch` | `capture/dxgi.rs:371-402` | OK; `RowPitch ≥ width × 4` is *(not read)* | P / N | **high**: memory safety of the reads |
+| [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) | rotated modes need explicit code | `capture/dxgi.rs:196-203` | §2.3 | P | low now |
+| [GetDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc), [ReleaseDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-releasedc), [DeleteDC](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-deletedc), [CreateCompatibleDC](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createcompatibledc) | release on the same thread; never delete a `GetDC` DC | `capture/gdi.rs:27-35` | OK | P | low: one function |
+| [SelectObject](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-selectobject), [DeleteObject](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-deleteobject), [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection) | restore the old object before deleting; flush GDI before reading the bits | `capture/gdi.rs:60-83` | OK | P | medium |
+| [BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt) | `CAPTUREBLT` includes layered windows; another desktop or a left monitor is not covered | `capture/gdi.rs:64-75` | not documented | T | low |
+
+## 4. Proposal: what to prove
+
+### 4.1 Approach
+
+1. **Trusted interface.** In a new Verus-checked crate, a trait for the Windows calls of the service: start a helper (token, handle list, create suspended, job, assign, resume), terminate, close a job, create and duplicate a section, close remotely, report a service status, read the console.
+   - Its model state is ghost: for each job, whether a process was assigned and in which session; for each process, its session, its job, whether it was resumed, whether it has exited; for each handle, whether it is inheritable; and the service status.
+   - Each method's `requires` is a P row of section 3, with the row's source. Its `ensures` gives only what the page promises; a result the OS chooses is left arbitrary (N rows).
+2. **Verified code.** The decisions of `os/supervisor.rs` and `os/spawn.rs` move into that crate as exec code over the trait, next to `Follower`, which moves there too. This is the code that runs, so the proof covers what runs.
+3. **Windows side.** `os/` implements the trait, one API call per method. That this implementation matches the model is the trusted part. It is listed as an escape with its reason, as `RawSection` is (P2 specifications §3.3).
+4. **Tool: Verus.** The properties are about sequences of operations on state (design §14.3). Kani over short sequences could be kept as a cross-check (§14.3); it is not needed as evidence.
+
+### 4.2 Properties (to be written as formal text and approved)
+
+In scope, as the Owner asked: the helper's life and the following of the console session.
+
+| # | Property, in words | Rows |
+|---|---|---|
+| L-1 | Every assignment to a job is the first assignment to that job. So all processes of a job are in one session. | 3.1 job rows |
+| L-2 | A helper is resumed only after its assignment succeeded. If assignment or resumption fails, it is terminated and never resumed. | 3.1 suspended, F5 |
+| L-3 | When a helper is created, every handle in its handle list is real, distinct and inheritable. After the start, on every path, no handle of the service is inheritable. | 3.1 handle list |
+| L-4 | A helper is started only in the session of the token it is created with, and never in session `0xFFFFFFFF`. | 3.1 token, console |
+| L-5 | No helper is started while another helper process exists (has not exited). After stop, every job is closed, so no helper process remains. | 3.1 TerminateProcess, job close |
+| L-6 | A job is closed only after its helper has exited, or at stop. | 3.1 job |
+| L-7 | The status is reported only after registration. No controls are accepted while start is pending. Nothing is reported after `STOPPED`. The console is read only after session notifications are accepted. | 3.3, F1, F6 |
+| L-8 | Whatever the order of notifications, exits and console readings: while the console is `None`, a reading is pending within 1 s; while the console is some *s* and no helper runs, a start in *s* is pending within 30 s. | 3.3, F2 |
+| L-9 | A section handle is closed remotely only if it was duplicated into the current helper and never handed to the writer. | 3.2 DuplicateHandle |
+| L-10 | A lock acquired as abandoned gives no data to the frame. | 3.2 mutex |
+
+These properties are proposed beyond that scope. They are rated high in section 3, and they are on the helper side.
+
+| # | Property, in words | Rows |
+|---|---|---|
+| H-1 | Every `INPUT` built for a key or pointer event meets the field rules of `KEYBDINPUT` and `MOUSEINPUT`, and the pointer coordinates are in 0..65535. | 3.4 |
+| H-2 | Desktop duplication: no acquire while a frame is held; frame metadata only while held; no release without a frame; nothing used after `ACCESS_LOST`; a staging texture is read only after a full copy; every copy box lies inside both textures; every read of a mapped texture lies inside the mapping. | 3.5 |
+| H-3 | The desktop handle a thread is on is never closed. The previous handle is closed only after the switch has succeeded. | 3.4 CloseDesktop |
+
+### 4.3 Not proposed, and why
+
+- **Constant arguments.** Examples: device creation flags, access masks, buffer sizes. The first run shows a mistake, and a proof adds nothing.
+- **What Rust ownership already guarantees.** Examples: one close per handle, no wait on a closed handle, unmapping the address that was mapped.
+- **Real time.** Examples: the 30 s dispatcher limit, the 20 s shutdown, `dwWaitHint`. Verus has no clock.
+- **Behaviour the documentation does not describe, or contradicts (the T rows).** Examples: A1 to A9, the helper's death at sign-out, the GPU and the secure desktop. A proof would only restate the assumption. These need tests.
+- **Two rows a lint would cover more cheaply.** "The capture and input threads create no windows or hooks" (a `disallowed-methods` list), and the GDI pairs in one function (review).
+
+### 4.4 Code changes the proof needs
+
+- F1, F2, F5 and F6 are needed for L-7, L-8 and L-2 to hold. F3 changes L-8's back-off only if the Owner chooses the option.
+- Moving `Follower` changes no behaviour. Its stage 3 tests move with it.
+
+## 5. Questions for the Owner
+
+1. **Fixes.** May F1, F2 and F4 to F14 be fixed now, in one pull request, before checks 3 to 6 and 8 continue? F1 and F2 can break checks 3, 4 and 8. The tests for F10, A2, A7 and A9 (log lines, and the handle count in CI) would come with it.
+2. **F3, the logoff that arrives after the exit.** There are two options.
+   - (a) Keep the current rule: the exit counts, and the follower waits at most 30 s.
+   - (b) A later `Logoff(s)` undoes the count and starts at once.
+3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3.
+4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row.
