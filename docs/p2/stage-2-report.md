@@ -4,7 +4,7 @@ Date: 2026-12-24. Branch: `p2/stage-2-ipc`. Role: Implementer.
 
 ## Status
 
-Ready for the Owner's review. Exit criterion: `scripts/verify.sh`, `cargo test -p utsushi-ipc` and the fuzz job pass in the container and in CI. All three pass in the container; CI runs on the pull request.
+Ready for the Owner's review. Exit criterion: `scripts/verify.sh`, `cargo test -p utsushi-ipc` and the fuzz job pass in the container and in CI. All three pass in the container and in CI (pull request #29: `linux`, `verify`, `fuzz`, `windows-x64`, `windows-arm64` green).
 
 ## Done
 
