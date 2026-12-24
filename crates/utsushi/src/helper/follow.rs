@@ -547,7 +547,9 @@ mod tests {
                 let delay = w.f.delay();
                 w.apply(&Event::Logoff(session));
                 w.apply(&Event::Crash);
-                prop_assert_eq!(w.f.delay(), delay);
+                // Not raised; lowered if the helper ran 60 s (that row of
+                // the table applies too).
+                prop_assert!(w.f.delay() <= delay, "{:?} > {:?}", w.f.delay(), delay);
                 prop_assert_eq!(w.f.last_exit(), Some(ExitCounted::AfterLogoff));
                 prop_assert_eq!(w.process, w.f.console);
             }

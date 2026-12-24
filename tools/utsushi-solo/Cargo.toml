@@ -17,4 +17,5 @@ utsushi-helper = { path = "../../crates/utsushi-helper" }
 [target.'cfg(windows)'.dev-dependencies]
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 utsushi-fb = { path = "../../crates/utsushi-fb" }
+utsushi-ipc = { path = "../../crates/utsushi-ipc" }
 utsushi-rfb = { path = "../../crates/utsushi-rfb" }

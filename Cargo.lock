@@ -631,6 +631,7 @@ dependencies = [
  "utsushi",
  "utsushi-fb",
  "utsushi-helper",
+ "utsushi-ipc",
  "utsushi-rfb",
 ]
 
