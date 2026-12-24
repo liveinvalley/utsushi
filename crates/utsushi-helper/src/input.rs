@@ -12,13 +12,14 @@
 //! never waits on it (P2 instruction §3.4 rule 1): [`Injector::queue`]
 //! reports a full queue instead.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 
 use tracing::{info, warn};
 use utsushi::net::ConnectionId;
+use utsushi_ipc::control::HeldKey;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -28,27 +29,19 @@ use crate::buttons::{
 };
 use crate::capture::Geometry;
 use crate::desktop::Attached;
-use crate::keyboard::{ConnectionKeys, Injection, Step, vk};
+use crate::keyboard::{ConnectionKeys, Injection, Step};
 
 /// Commands the queue holds: some seconds of a client's input (P2
 /// specifications §5).
 pub const INPUT_QUEUE: usize = 1024;
 
-/// The modifier keys `ReleaseAll` releases.
-const MODIFIERS: [u16; 8] = [
-    vk::LSHIFT,
-    vk::RSHIFT,
-    vk::LCONTROL,
-    vk::RCONTROL,
-    vk::LMENU,
-    vk::RMENU,
-    vk::LWIN,
-    vk::RWIN,
-];
+/// Stands for the last helper's connections: what they left down is held
+/// here until it is released. The server numbers connections from 1.
+const LAST_HELPER: ConnectionId = ConnectionId(0);
 
 /// What the injection thread does: the service's input messages (P2
 /// instruction §3.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// An RFB key event as received; with the scancode of a QEMU Extended
     /// Key Event if there was one.
@@ -67,9 +60,12 @@ pub enum Command {
     },
     /// Releases what the connection holds.
     Closed(ConnectionId),
-    /// Releases what every connection holds, every modifier key and every
-    /// mouse button.
-    ReleaseAll,
+    /// Releases these keys, in this order, and these mouse buttons: what the
+    /// last helper held when it ended. Nothing else, since a release is an
+    /// input event even if nothing was down (P2 stage 5, finding F16).
+    ReleaseAll { keys: Vec<HeldKey>, buttons: u8 },
+    /// The helper ends: releases what every connection holds.
+    End,
 }
 
 /// The queue to the injection thread.
@@ -175,19 +171,28 @@ impl Inject {
         self.buttons.retain(|c, b| *c != conn || !b.is_empty());
     }
 
-    fn release_all(&mut self) {
-        let conns: Vec<ConnectionId> = self.keyboards.keys().copied().collect();
+    /// Releases what the last helper held.
+    fn release_all(&mut self, keys: Vec<HeldKey>, buttons: u8) {
+        let layout = foreground_layout();
+        let held = self.keyboards.entry(LAST_HELPER).or_default();
+        // Released last first.
+        for key in keys.into_iter().rev() {
+            held.adopt(key, |unit| virtual_key_for(unit, layout));
+        }
+        self.buttons.entry(LAST_HELPER).or_default().adopt(buttons);
+        self.closed(LAST_HELPER);
+    }
+
+    fn end(&mut self) {
+        let conns: BTreeSet<ConnectionId> = self
+            .keyboards
+            .keys()
+            .chain(self.buttons.keys())
+            .copied()
+            .collect();
         for conn in conns {
             self.closed(conn);
         }
-        self.buttons.clear();
-        let layout = foreground_layout();
-        let mut inputs: Vec<INPUT> = MODIFIERS
-            .iter()
-            .map(|&vk| key_input(Injection::Virtual(vk), false, layout))
-            .collect();
-        inputs.extend([LEFT, MIDDLE, RIGHT].map(|bit| button_input(Button { bit, down: false })));
-        self.sender.send(&inputs);
     }
 }
 
@@ -213,7 +218,8 @@ fn run(commands: Receiver<Command>, geometry: Geometry) {
             } => inject.key(conn, keysym, scancode, down),
             Command::Pointer { conn, x, y, mask } => inject.pointer(conn, x, y, mask),
             Command::Closed(conn) => inject.closed(conn),
-            Command::ReleaseAll => inject.release_all(),
+            Command::ReleaseAll { keys, buttons } => inject.release_all(keys, buttons),
+            Command::End => inject.end(),
         }
     }
 }

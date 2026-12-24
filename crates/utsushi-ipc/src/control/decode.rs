@@ -104,6 +104,7 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
             Decoded::Message(m, n) => {
                 &&& 1 <= n <= buf.len()
                 &&& buf@.subrange(0, n as int) == service_encoding(m)
+                &&& service_valid(m)
             },
             // C-2
             Decoded::NeedMore(k) => buf.len() < k <= MAX_CONTROL_MESSAGE,
@@ -115,24 +116,27 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
         buf.len() >= FRAME_HEADER && service_type_defined(crate::bytes::le_u16(buf@, 0))
             && crate::bytes::le_u32(buf@, 4) > service_limit(crate::bytes::le_u16(buf@, 0))
             ==> r is Invalid,
-        // C-3
+        // C-3: as for the helper messages.
         forall|m: ServiceMessage|
-            #[trigger] service_encoding(m).len() <= buf.len() && buf@.subrange(
-                0,
-                service_encoding(m).len() as int,
-            ) == service_encoding(m) ==> r == Decoded::Message(m, service_encoding(m).len() as usize),
+            service_valid(m) && #[trigger] service_encoding(m).len() <= buf.len()
+                && buf@.subrange(0, service_encoding(m).len() as int) == service_encoding(m)
+                ==> match r {
+                Decoded::Message(m2, n2) => same_service_message(m2, m) && n2
+                    == service_encoding(m).len(),
+                _ => false,
+            },
 )]
 pub fn decode_service_message(buf: &[u8]) -> Decoded<ServiceMessage> {
     let r = decode_service(buf);
     proof! {
         assert forall|m: ServiceMessage|
-            #[trigger] service_encoding(m).len() <= buf.len() && buf@.subrange(
-                0,
-                service_encoding(m).len() as int,
-            ) == service_encoding(m) implies r == Decoded::Message(
-            m,
-            service_encoding(m).len() as usize,
-        ) by {
+            service_valid(m) && #[trigger] service_encoding(m).len() <= buf.len()
+                && buf@.subrange(0, service_encoding(m).len() as int) == service_encoding(m)
+                implies match r {
+                Decoded::Message(m2, n2) => same_service_message(m2, m) && n2
+                    == service_encoding(m).len(),
+                _ => false,
+            } by {
             lemma_service_encoded(buf@, m);
             if let Decoded::Message(m2, n2) = r {
                 lemma_service_unique(m, m2);
@@ -195,9 +199,30 @@ spec fn helper_refused(b: Seq<u8>) -> bool {
 }
 
 /// The payload `p` of a service message of type `t` holds a value outside its
-/// range: the `Key` flags.
+/// range: the flags of `Key`, or of a key of `ReleaseAll`.
 spec fn service_value_refused(t: int, p: Seq<u8>) -> bool {
-    t == 6 && (p[16] > 3 || (p[16] < 2 && le_u32(p, 12) != 0))
+    ||| t == 6 && key_refused(p, 8)
+    ||| t == 9 && exists|i: int|
+        0 <= i < (p.len() - 1) / (HELD_KEY_LEN as int) && #[trigger] held_key_refused(p, i)
+}
+
+/// Of keysym, scancode and flags at `p[at..at + 9]`: undefined flags, or a
+/// scancode without its flag.
+spec fn key_refused(p: Seq<u8>, at: int) -> bool {
+    p[at + 8] > 3 || (p[at + 8] < 2 && le_u32(p, at + 4) != 0)
+}
+
+spec fn held_key_refused(p: Seq<u8>, i: int) -> bool {
+    key_refused(p, 1 + HELD_KEY_LEN * i)
+}
+
+/// A payload of a service message of type `t` can be `len` bytes long.
+spec fn service_length_ok(t: int, len: int) -> bool {
+    if t == 9 {
+        1 <= len <= service_limit(t) && (len - 1) % (HELD_KEY_LEN as int) == 0
+    } else {
+        len == service_limit(t)
+    }
 }
 
 /// The first bytes of `b` show a service message that is refused.
@@ -206,7 +231,7 @@ spec fn service_refused(b: Seq<u8>) -> bool {
     b.len() >= FRAME_HEADER && {
         ||| !service_type_defined(t)
         ||| le_u16(b, 2) != 0
-        ||| le_u32(b, 4) != service_limit(t)
+        ||| !service_length_ok(t, le_u32(b, 4))
         ||| (b.len() >= needed(b) && service_value_refused(t, payload_of(b)))
     }
 }
@@ -609,7 +634,7 @@ spec fn service_payload_ok(m: ServiceMessage) -> bool {
     let p = service_payload(m);
     let t = service_type(m);
     &&& service_type_defined(t)
-    &&& p.len() == service_limit(t)
+    &&& service_length_ok(t, p.len() as int)
     &&& !service_value_refused(t, p)
 }
 
@@ -706,9 +731,130 @@ proof fn lemma_pointer_payload(m: ServiceMessage)
     }
 }
 
+/// Each key of a `ReleaseAll` takes `HELD_KEY_LEN` bytes.
+pub(super) proof fn lemma_held_keys_len(keys: Seq<HeldKey>)
+    ensures
+        held_keys_bytes(keys).len() == HELD_KEY_LEN * keys.len(),
+    decreases keys.len(),
+{
+    if keys.len() > 0 {
+        lemma_held_keys_len(keys.drop_last());
+    }
+}
+
+/// Key `i` of a `ReleaseAll` lies at its place.
+#[verifier::spinoff_prover]
+proof fn lemma_held_key_at(keys: Seq<HeldKey>, i: int)
+    requires
+        0 <= i < keys.len(),
+    ensures
+        HELD_KEY_LEN * i + HELD_KEY_LEN <= held_keys_bytes(keys).len(),
+        held_keys_bytes(keys).subrange(HELD_KEY_LEN * i, HELD_KEY_LEN * i + HELD_KEY_LEN)
+            == held_key_bytes(keys[i]),
+    decreases keys.len(),
+{
+    let init = keys.drop_last();
+    let all = held_keys_bytes(keys);
+    lemma_held_keys_len(keys);
+    lemma_held_keys_len(init);
+    if i < keys.len() - 1 {
+        lemma_held_key_at(init, i);
+        assert(init[i] == keys[i]);
+        assert(all.subrange(HELD_KEY_LEN * i, HELD_KEY_LEN * i + HELD_KEY_LEN)
+            =~= held_keys_bytes(init).subrange(HELD_KEY_LEN * i, HELD_KEY_LEN * i + HELD_KEY_LEN));
+    } else {
+        assert(all.subrange(HELD_KEY_LEN * i, HELD_KEY_LEN * i + HELD_KEY_LEN) =~= held_key_bytes(
+            keys[i],
+        ));
+    }
+}
+
+/// What the bytes of a key read back as, wherever they lie.
+#[verifier::spinoff_prover]
+proof fn lemma_held_key_reads(p: Seq<u8>, at: int, k: HeldKey)
+    requires
+        0 <= at,
+        at + HELD_KEY_LEN <= p.len(),
+        p.subrange(at, at + HELD_KEY_LEN) == held_key_bytes(k),
+    ensures
+        !key_refused(p, at),
+        le_u32(p, at) == k.keysym,
+        le_u32(p, at + 4) == match k.scancode {
+            Some(c) => c as int,
+            None => 0,
+        },
+        p[at + 8] == key_flags(k.scancode, k.shortcut),
+{
+    let c = match k.scancode {
+        Some(c) => c as int,
+        None => 0,
+    };
+    let b = held_key_bytes(k);
+    lemma_le32(k.keysym as int);
+    lemma_le32(c);
+    assert forall|j: int| 0 <= j < HELD_KEY_LEN implies #[trigger] p[at + j] == b[j] by {
+        assert(p.subrange(at, at + HELD_KEY_LEN)[j] == p[at + j]);
+    }
+    lemma_fields_at(p, at, le32(k.keysym as int));
+    assert forall|j: int| 0 <= j < 4 implies #[trigger] p[at + 4 + j] == le32(c)[j] by {
+        assert(p[at + (4 + j)] == b[4 + j]);
+    }
+    lemma_fields_at(p, at + 4, le32(c));
+    assert(p[at + 8] == b[8]);
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_release_all_payload(m: ServiceMessage)
+    requires
+        m is ReleaseAll,
+        service_valid(m),
+    ensures
+        service_payload_ok(m),
+{
+    if let ServiceMessage::ReleaseAll { keys, buttons } = m {
+        let p = service_payload(m);
+        lemma_held_keys_len(keys@);
+        assert forall|i: int|
+            0 <= i < (p.len() - 1) / (HELD_KEY_LEN as int) implies !#[trigger] held_key_refused(
+            p,
+            i,
+        ) by {
+            lemma_held_key_at(keys@, i);
+            let at = 1 + HELD_KEY_LEN * i;
+            assert(p.subrange(at, at + HELD_KEY_LEN) =~= held_keys_bytes(keys@).subrange(
+                HELD_KEY_LEN * i,
+                HELD_KEY_LEN * i + HELD_KEY_LEN,
+            ));
+            lemma_held_key_reads(p, at, keys@[i]);
+        }
+    }
+}
+
+/// Keys with the same bytes are the same keys.
+#[verifier::spinoff_prover]
+proof fn lemma_held_keys_unique(a: Seq<HeldKey>, b: Seq<HeldKey>)
+    requires
+        held_keys_bytes(a) == held_keys_bytes(b),
+    ensures
+        a == b,
+{
+    lemma_held_keys_len(a);
+    lemma_held_keys_len(b);
+    assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
+        lemma_held_key_at(a, i);
+        lemma_held_key_at(b, i);
+        lemma_held_key_reads(held_keys_bytes(a), HELD_KEY_LEN * i, a[i]);
+        lemma_held_key_reads(held_keys_bytes(a), HELD_KEY_LEN * i, b[i]);
+        assert(a[i].scancode == b[i].scancode);
+    }
+    assert(a =~= b);
+}
+
 /// What the payload of a service message reads back as.
 #[verifier::spinoff_prover]
 proof fn lemma_service_payload(m: ServiceMessage)
+    requires
+        service_valid(m),
     ensures
         service_payload_ok(m),
         service_payload_reads(m),
@@ -719,6 +865,8 @@ proof fn lemma_service_payload(m: ServiceMessage)
         lemma_key_payload(m);
     } else if m is Pointer {
         lemma_pointer_payload(m);
+    } else if m is ReleaseAll {
+        lemma_release_all_payload(m);
     } else if let ServiceMessage::ConnectionClosed { connection } = m {
         lemma_le64(connection as int);
     }
@@ -728,6 +876,7 @@ proof fn lemma_service_payload(m: ServiceMessage)
 #[verifier::spinoff_prover]
 proof fn lemma_service_encoded(b: Seq<u8>, m: ServiceMessage)
     requires
+        service_valid(m),
         service_encoding(m).len() <= b.len(),
         b.subrange(0, service_encoding(m).len() as int) == service_encoding(m),
     ensures
@@ -738,13 +887,15 @@ proof fn lemma_service_encoded(b: Seq<u8>, m: ServiceMessage)
     lemma_frame_prefix(b, service_type(m), service_payload(m));
 }
 
-/// Two service messages with the same encoding are the same message.
+/// Two valid service messages with the same encoding are the same message.
 #[verifier::spinoff_prover]
 proof fn lemma_service_unique(m: ServiceMessage, m2: ServiceMessage)
     requires
+        service_valid(m),
+        service_valid(m2),
         service_encoding(m) == service_encoding(m2),
     ensures
-        m2 == m,
+        same_service_message(m2, m),
 {
     lemma_service_payload(m);
     lemma_service_payload(m2);
@@ -758,6 +909,16 @@ proof fn lemma_service_unique(m: ServiceMessage, m2: ServiceMessage)
             ServiceMessage::Key { scancode: b, down: db, .. },
         ) => {
             assert(a == b && da == db);
+        },
+        (
+            ServiceMessage::ReleaseAll { keys: a, buttons: ba },
+            ServiceMessage::ReleaseAll { keys: b, buttons: bb },
+        ) => {
+            let (p, p2) = (service_payload(m), service_payload(m2));
+            assert(p[0] == ba && p2[0] == bb);
+            assert(p.subrange(1, p.len() as int) =~= held_keys_bytes(a@));
+            assert(p2.subrange(1, p2.len() as int) =~= held_keys_bytes(b@));
+            lemma_held_keys_unique(a@, b@);
         },
         _ => {},
     }
@@ -1111,15 +1272,78 @@ fn decode_helper(buf: &[u8]) -> Decoded<HelperMessage> {
     }
 }
 
-/// The payload `p` of a service message of type `t`, whose length is the
-/// type's: the message, or `None` if a field is out of range.
+verus! {
+
+/// The keys of the payload `p` of a `ReleaseAll`; `None` if the flags of one
+/// are out of range.
+fn decode_held_keys(p: &[u8]) -> (r: Option<Vec<HeldKey>>)
+    requires
+        service_length_ok(9, p.len() as int),
+    ensures
+        match r {
+            Some(keys) => keys@.len() <= MAX_HELD_KEYS && held_keys_bytes(keys@) == p@.subrange(
+                1,
+                p.len() as int,
+            ),
+            None => service_value_refused(9, p@),
+        },
+{
+    let n = (p.len() - 1) / HELD_KEY_LEN;
+    let mut keys: Vec<HeldKey> = Vec::new();
+    let mut i: usize = 0;
+    proof {
+        assert(p@.subrange(1, 1) =~= held_keys_bytes(keys@));
+    }
+    while i < n
+        invariant
+            i <= n <= MAX_HELD_KEYS,
+            n == (p.len() - 1) / (HELD_KEY_LEN as int),
+            p.len() == 1 + HELD_KEY_LEN * n,
+            keys@.len() == i,
+            held_keys_bytes(keys@) == p@.subrange(1, 1 + HELD_KEY_LEN * i),
+        decreases n - i,
+    {
+        let at = 1 + HELD_KEY_LEN * i;
+        let f = p[at + 8];
+        let code = read_u32(p, at + 4);
+        if f > 3 || (f < 2 && code != 0) {
+            proof {
+                assert(held_key_refused(p@, i as int));
+            }
+            return None;
+        }
+        let key = HeldKey {
+            keysym: read_u32(p, at),
+            scancode: if f >= 2 { Some(code) } else { None },
+            shortcut: f % 2 == 1,
+        };
+        let ghost before = keys@;
+        keys.push(key);
+        proof {
+            lemma_le32_of(p@, at as int);
+            lemma_le32_of(p@, at + 4);
+            assert(key_flags(key.scancode, key.shortcut) == f);
+            assert(held_key_bytes(key) =~= p@.subrange(at as int, at + HELD_KEY_LEN));
+            assert(keys@.drop_last() =~= before);
+            assert(p@.subrange(1, at as int) + p@.subrange(at as int, at + HELD_KEY_LEN)
+                =~= p@.subrange(1, at + HELD_KEY_LEN));
+        }
+        i += 1;
+    }
+    Some(keys)
+}
+
+} // verus!
+
+/// The payload `p` of a service message of type `t`, whose length is one the
+/// type can have: the message, or `None` if a field is out of range.
 #[verus_spec(r =>
     requires
         service_type_defined(t as int),
-        p.len() == service_limit(t as int),
+        service_length_ok(t as int, p.len() as int),
     ensures
         match r {
-            Some(m) => service_type(m) == t && service_payload(m) == p@,
+            Some(m) => service_type(m) == t && service_payload(m) == p@ && service_valid(m),
             None => service_value_refused(t as int, p@),
         },
 )]
@@ -1183,6 +1407,13 @@ fn service_payload_decode(t: u16, p: &[u8]) -> Option<ServiceMessage> {
         Some(ServiceMessage::ConnectionClosed {
             connection: read_u64(p, 0),
         })
+    } else if t == 9 {
+        let keys = decode_held_keys(p)?;
+        proof! { assert(p@ =~= seq![p@[0]] + p@.subrange(1, p.len() as int)); }
+        Some(ServiceMessage::ReleaseAll {
+            keys,
+            buttons: p[0],
+        })
     } else {
         proof! { assert(p@ =~= Seq::<u8>::empty()); }
         if t == 2 {
@@ -1193,8 +1424,6 @@ fn service_payload_decode(t: u16, p: &[u8]) -> Option<ServiceMessage> {
             Some(ServiceMessage::StopCapture)
         } else if t == 5 {
             Some(ServiceMessage::RequestFull)
-        } else if t == 9 {
-            Some(ServiceMessage::ReleaseAll)
         } else {
             Some(ServiceMessage::Shutdown)
         }
@@ -1208,6 +1437,7 @@ fn service_payload_decode(t: u16, p: &[u8]) -> Option<ServiceMessage> {
             Decoded::Message(m, n) => {
                 &&& 1 <= n <= buf.len()
                 &&& buf@.subrange(0, n as int) == service_encoding(m)
+                &&& service_valid(m)
                 &&& n == needed(buf@)
             },
             Decoded::NeedMore(k) => buf.len() < k <= MAX_CONTROL_MESSAGE && k == needed(buf@),
@@ -1227,18 +1457,22 @@ fn decode_service(buf: &[u8]) -> Decoded<ServiceMessage> {
     if t == 0 || t > 10 {
         return Decoded::Invalid(InvalidReason::UnknownType(t));
     }
-    let limit: u32 = if t == 1 {
-        20
+    let length_ok = if t == 1 {
+        length == 20
     } else if t == 6 {
-        17
+        length == 17
     } else if t == 7 {
-        13
+        length == 13
     } else if t == 8 {
-        8
+        length == 8
+    } else if t == 9 {
+        1 <= length
+            && length as usize <= 1 + HELD_KEY_LEN * MAX_HELD_KEYS
+            && (length as usize - 1) / HELD_KEY_LEN * HELD_KEY_LEN == length as usize - 1
     } else {
-        0
+        length == 0
     };
-    if length != limit {
+    if !length_ok {
         return Decoded::Invalid(InvalidReason::Length {
             message_type: t,
             length,

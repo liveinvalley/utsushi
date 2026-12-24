@@ -313,7 +313,7 @@ impl Supervisor {
             heartbeat: started.heartbeat,
             dog: Watchdog::new(),
         });
-        self.sink.attach(started.sender);
+        self.sink.attach(started.sender, session);
         if let Some(links) = &self.links {
             let _ = links.send(started.link);
         }

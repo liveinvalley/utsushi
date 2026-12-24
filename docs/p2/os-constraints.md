@@ -4,7 +4,7 @@ For the Owner and the Architect. P2 stage 5 found a bug that a sentence in the W
 
 This document lists the documented constraints of every Windows API that the service and the helper call, checks the code against each, and says for each whether a formal proof would help. Section 4 proposes what to prove, for the Owner's approval (ADR-015).
 
-Status: for review. The audit, its line numbers and the status columns of section 3 describe the code of `main` f32eb2c. Since then F1 and F2 were fixed in pull request #40, and F3 to F15 in the pull request of 2026-12-24 (each fix is in section 2.5). F16 is open.
+Status: for review. The audit, its line numbers and the status columns of section 3 describe the code of `main` f32eb2c. Since then F1 and F2 were fixed in pull request #40, and F3 to F16 in the two pull requests of 2026-12-24 (each fix is in section 2.5).
 
 ## 1. How it was made
 
@@ -140,6 +140,15 @@ To test on hardware at the next opportunity (check 3 again): no start into the e
 | F12 | Keys (`keyboard.rs`) and buttons (`buttons.rs`) are recorded as `SendInput` inserted them. A refused press is not released and not tried again; a refused release stays recorded. | Unit tests |
 | F13 | The part of a move's destination inside the frame is damage, whatever its source | `capture/dxgi.rs`, in CI on Windows |
 | F14 | GDI hands back to duplication after 5 s at most. If that fails again, only the changes since the last picture are sent. | Review only |
+| F16 | `ReleaseAll` carries the keys and buttons that the last helper of the session held (codec version 2); a helper that ends with the service releases only what its connections hold | `utsushi-helper/tests/release.rs` (the next helper releases exactly what the last one had pressed, for random input), `tests/helper.rs`; `tests/service.rs` in CI on Windows; check 5 again on hardware |
+
+**What F16's fix does not cover.** The service knows what it sent, not what the dead helper injected. In three cases the next helper can still release a key or button that is not down, or miss one:
+
+- the press was on its way when the helper ended (a hung helper: up to 5 s of input);
+- Windows refused the press (F12);
+- the character was pressed as a shortcut, and the keyboard layout has changed since.
+
+A helper that reported each injection to the service would narrow this, but not close it, as it can die between the injection and the report. H-1 must therefore state its rule across helpers for what the service sent, or take these cases as assumptions.
 
 For A2 the service now logs the limit flags of its own job, and for each helper whether it was in a job before the service assigned it to one.
 

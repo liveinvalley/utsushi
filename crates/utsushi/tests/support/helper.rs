@@ -187,6 +187,11 @@ impl Harness {
     /// and `Resized`, as the real one does at its start, and input goes to
     /// it.
     pub fn start(&self, width: u32, height: u32, seed: u64) -> FakeHelper {
+        self.start_in(1, width, height, seed)
+    }
+
+    /// As [`Self::start`], in this session.
+    pub fn start_in(&self, session: u32, width: u32, height: u32, seed: u64) -> FakeHelper {
         let inbox = Arc::new(Inbox::new(INBOX_CAPACITY));
         let outbox = Arc::new(Outbox::new(OUTBOX_CAPACITY));
         let terminate = Arc::new(FakeTerminate {
@@ -199,11 +204,11 @@ impl Harness {
         let sender = Sender::new(Arc::clone(&outbox), terminate.clone());
         assert!(inbox.push(HelperMessage::Hello {
             codec_version: CODEC_VERSION,
-            session_id: 1,
+            session_id: session,
             process_id: 1000,
         }));
         assert!(inbox.push(HelperMessage::Resized { width, height }));
-        self.sink.attach(sender.clone());
+        self.sink.attach(sender.clone(), session);
         self.links
             .send(FakeLink {
                 inbox: Arc::clone(&inbox),

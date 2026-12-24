@@ -25,7 +25,7 @@ pub const FRAME_HEADER: usize = 8;
 
 /// The version of this codec, sent in `Hello`.
 #[verus_verify]
-pub const CODEC_VERSION: u32 = 1;
+pub const CODEC_VERSION: u32 = 2;
 
 /// The longest pointer shape buffer: 256 × 256 pixels of 4 bytes. A larger
 /// shape is not sent (P2 instruction §3.1).
@@ -39,6 +39,14 @@ pub const MAX_LOG_TEXT: usize = 4096;
 /// Bytes of a `CursorShape` payload before the buffer.
 #[verus_verify]
 pub const CURSOR_SHAPE_FIXED: usize = 24;
+
+/// The most keys of a `ReleaseAll`. No one holds as many.
+#[verus_verify]
+pub const MAX_HELD_KEYS: usize = 256;
+
+/// Bytes of one key of a `ReleaseAll`.
+#[verus_verify]
+pub const HELD_KEY_LEN: usize = 9;
 
 /// The longest message of either direction: a `CursorShape` with the longest
 /// buffer.
@@ -83,6 +91,19 @@ pub enum LogLevel {
     Debug,
     /// 4
     Trace,
+}
+
+/// A key that a connection held when its helper ended, with what the next
+/// helper needs to release it the way it was pressed.
+#[verus_verify]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldKey {
+    /// As in the `Key` message that pressed it.
+    pub keysym: u32,
+    /// As in the `Key` message that pressed it.
+    pub scancode: Option<u32>,
+    /// Control, Alt or Super was held when it was pressed.
+    pub shortcut: bool,
 }
 
 verus! {
@@ -133,8 +154,9 @@ pub enum ServiceMessage {
     Pointer { connection: u64, x: u16, y: u16, buttons: u8 },
     /// \[8\] Release what this connection holds.
     ConnectionClosed { connection: u64 },
-    /// \[9\] Release every modifier key and every mouse button.
-    ReleaseAll,
+    /// \[9\] Release what the last helper held when it ended, and nothing
+    /// else: these keys, in this order, and the mouse buttons of this mask.
+    ReleaseAll { keys: Vec<HeldKey>, buttons: u8 },
     /// \[10\]
     Shutdown,
 }
@@ -237,7 +259,7 @@ pub open spec fn service_type(m: ServiceMessage) -> int {
         ServiceMessage::Key { .. } => 6,
         ServiceMessage::Pointer { .. } => 7,
         ServiceMessage::ConnectionClosed { .. } => 8,
-        ServiceMessage::ReleaseAll => 9,
+        ServiceMessage::ReleaseAll { .. } => 9,
         ServiceMessage::Shutdown => 10,
     }
 }
@@ -245,6 +267,28 @@ pub open spec fn service_type(m: ServiceMessage) -> int {
 /// The flags byte of `Key`: bit 0 down, bit 1 scancode present.
 pub open spec fn key_flags(scancode: Option<u32>, down: bool) -> int {
     bool_byte(down) + 2 * bool_byte(scancode is Some)
+}
+
+/// One key of `ReleaseAll`: `HELD_KEY_LEN` bytes. The flags byte is that of
+/// `Key`, with bit 0 for `shortcut`.
+pub open spec fn held_key_bytes(k: HeldKey) -> Seq<u8> {
+    crate::bytes::le32(k.keysym as int) + crate::bytes::le32(
+        match k.scancode {
+            Some(s) => s as int,
+            None => 0,
+        },
+    ) + seq![key_flags(k.scancode, k.shortcut) as u8]
+}
+
+/// The keys of `ReleaseAll`, one after another.
+pub open spec fn held_keys_bytes(keys: Seq<HeldKey>) -> Seq<u8>
+    decreases keys.len(),
+{
+    if keys.len() == 0 {
+        Seq::empty()
+    } else {
+        held_keys_bytes(keys.drop_last()) + held_key_bytes(keys.last())
+    }
 }
 
 pub open spec fn service_payload(m: ServiceMessage) -> Seq<u8> {
@@ -265,6 +309,7 @@ pub open spec fn service_payload(m: ServiceMessage) -> Seq<u8> {
             connection as int,
         ) + crate::bytes::le16(x as int) + crate::bytes::le16(y as int) + seq![buttons],
         ServiceMessage::ConnectionClosed { connection } => crate::bytes::le64(connection as int),
+        ServiceMessage::ReleaseAll { keys, buttons } => seq![buttons] + held_keys_bytes(keys@),
         _ => Seq::empty(),
     }
 }
@@ -311,6 +356,8 @@ pub open spec fn service_limit(t: int) -> int {
         13
     } else if t == 8 {
         8
+    } else if t == 9 {
+        1 + HELD_KEY_LEN * MAX_HELD_KEYS
     } else {
         0
     }
@@ -322,6 +369,14 @@ pub open spec fn helper_valid(m: HelperMessage) -> bool {
         HelperMessage::CursorShape { buffer, .. } => buffer@.len() <= MAX_CURSOR_BUFFER,
         HelperMessage::Log { text, .. } => text@.len() <= MAX_LOG_TEXT,
         HelperMessage::Error { text, .. } => text@.len() <= MAX_LOG_TEXT,
+        _ => true,
+    }
+}
+
+/// `m` is within the limits, so that it can be sent.
+pub open spec fn service_valid(m: ServiceMessage) -> bool {
+    match m {
+        ServiceMessage::ReleaseAll { keys, .. } => keys@.len() <= MAX_HELD_KEYS,
         _ => true,
     }
 }
@@ -341,6 +396,18 @@ pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool
         (HelperMessage::CursorShape { .. }, _) => false,
         (HelperMessage::Log { .. }, _) => false,
         (HelperMessage::Error { .. }, _) => false,
+        _ => a == b,
+    }
+}
+
+/// As [`same_helper_message`], for service messages.
+pub open spec fn same_service_message(a: ServiceMessage, b: ServiceMessage) -> bool {
+    match (a, b) {
+        (
+            ServiceMessage::ReleaseAll { keys: k1, buttons: b1 },
+            ServiceMessage::ReleaseAll { keys: k2, buttons: b2 },
+        ) => k1@ == k2@ && b1 == b2,
+        (ServiceMessage::ReleaseAll { .. }, _) => false,
         _ => a == b,
     }
 }

@@ -2,6 +2,8 @@
 
 Version 1.0 (2026-12-24), P2 stage 1. For approval by the Owner (design §14.1, ADR-015).
 
+Version 1.1 (2026-12-24), P2 stage 5, codec version 2: `ReleaseAll` carries what the last helper held (finding F16 of [os-constraints.md](os-constraints.md)). Changed: §2.2, C-2 and C-3 in §3.2, readings 19 to 21.
+
 This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -56,7 +58,7 @@ Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes o
 
 | Type | Message | Payload | Length | Limit |
 |---:|---|---|---|---:|
-| 1 | `Hello` | codec version `u32` (1), session id `u32`, process id `u32` | fixed | 12 |
+| 1 | `Hello` | codec version `u32` (2), session id `u32`, process id `u32` | fixed | 12 |
 | 2 | `Pong` | heartbeat counter `u64` | fixed | 8 |
 | 3 | `Resized` | width `u32`, height `u32` | fixed | 8 |
 | 4 | `BackendChanged` | `u32`: 0 DXGI, 1 GDI | fixed | 4 |
@@ -78,10 +80,10 @@ Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes o
 | 6 | `Key` | connection `u64`, keysym `u32`, scancode `u32`, flags `u8` (bit 0 down, bit 1 scancode present; other bits 0; scancode 0 when absent) | 17 |
 | 7 | `Pointer` | connection `u64`, x `u16`, y `u16`, button mask `u8` | 13 |
 | 8 | `ConnectionClosed` | connection `u64` | 8 |
-| 9 | `ReleaseAll` | — | 0 |
+| 9 | `ReleaseAll` | button mask `u8`, then the keys to release, in this order, 9 bytes each: keysym `u32`, scancode `u32`, flags `u8` (bit 0 shortcut, bit 1 scancode present; other bits 0; scancode 0 when absent) | 1 + 9 × 256 = 2305 |
 | 10 | `Shutdown` | — | 0 |
 
-All service messages have a fixed length. `MAX_CONTROL_MESSAGE` = 8 + 24 + 262 144 = 262 176 bytes, the longest `CursorShape`.
+All service messages but `ReleaseAll` have a fixed length. The number of keys in a `ReleaseAll` follows from its length, which is refused if it is not 1 + 9 × n. `MAX_CONTROL_MESSAGE` = 8 + 24 + 262 144 = 262 176 bytes, the longest `CursorShape`.
 
 ## 3. Properties
 
@@ -118,7 +120,7 @@ I-4 is stated for an **exact** memory (`SectionMemory::exact`): one that no one 
 | Id | Where | How the formal text expresses the words |
 |---|---|---|
 | C-1 | `decode_helper_message`, `decode_service_message` in `src/control/decode.rs` | No `requires`. Verus proves the absence of panics, overflow, out-of-bounds indexing and non-termination for every call. |
-| C-2 | Same | `Message(m, n)`: `1 ≤ n ≤ buf.len()` and `buf[0..n]` is exactly `helper_encoding(m)` (or `service_encoding(m)`), the bytes, not only the length; for helper messages also `helper_valid(m)`, within the limits. `NeedMore(k)`: `buf.len() < k ≤ MAX_CONTROL_MESSAGE`. With the header present, a type outside the direction's list, or a length over the type's limit, gives `Invalid`. |
+| C-2 | Same | `Message(m, n)`: `1 ≤ n ≤ buf.len()` and `buf[0..n]` is exactly `helper_encoding(m)` (or `service_encoding(m)`), the bytes, not only the length; also `helper_valid(m)` (or `service_valid(m)`), within the limits. `NeedMore(k)`: `buf.len() < k ≤ MAX_CONTROL_MESSAGE`. With the header present, a type outside the direction's list, or a length over the type's limit, gives `Invalid`. |
 | C-3 | The C-3 `ensures` of both decoders, the `ensures` of `HelperMessage::encode` and `ServiceMessage::encode` in `src/control/encode.rs`; property tests in `src/properties.rs` | An encoder appends exactly the encoding. A decoder given any buffer that starts with the encoding of a valid message returns that message (for vectors: their contents) and its length. Together: `decode(encode(m)) == Message(m, encode(m).len())`. The property tests check the same through the executable code, with up to 16 arbitrary bytes after the message, and once for the longest message. |
 
 ### 3.3 Trusted (§4.3)
@@ -153,6 +155,9 @@ Places where the words left a choice, and the reading taken.
 16. **`Key` scancode**: an `Option<u32>`, with its own flag bit, so that a scancode of 0 is not lost.
 17. **Connection ids** are `u64`, as P1's `ConnectionId`. **The section handle** is a `u64`, the width of a `HANDLE` on 64-bit Windows.
 18. **The capture thread's outbound queue** is not named in §3.4. §3.3 forbids anything that could stop the counter, so pushing into it never blocks, and a full queue ends the helper, as R1 does for the reader (§5).
+19. **`ReleaseAll`, against the words of the instruction** (§3.2 there: "releases every modifier key and every mouse button"). By the Owner's decision (2026-12-24, F16 (b)) it releases what the last helper held in the same session, and nothing else. A helper that ends because the service ends releases what its own connections hold. One that ends for a fault releases nothing: the next one does.
+20. **`shortcut`** in a key of `ReleaseAll`: the helper injects a character as a virtual key if Control, Alt or Super was held when it was pressed, and as Unicode otherwise. The next helper cannot know which, so the message says it. The virtual key itself is looked up again in the layout of that moment.
+21. **At most 256 keys** in a `ReleaseAll`; the service records no more. The buttons are sent as in `Pointer`; the helper releases only the left, middle and right ones.
 
 ## 5. Threads and queues
 

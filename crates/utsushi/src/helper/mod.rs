@@ -25,7 +25,7 @@ pub use link::{
     Fault, Heartbeat, HelperLink, Helpers, SectionHandle, Sender, Terminate, deliver_to,
 };
 pub use queue::{INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, Sent, Wake};
-pub use sink::PipeSink;
+pub use sink::{HELD_BUTTONS, PipeSink, SHORTCUT_MODIFIERS};
 pub use source::SectionSource;
 pub use watchdog::{PINGS_FOR_HELLO, PINGS_WITHOUT_PROGRESS, Verdict, Watchdog};
 pub use wire::{ReaderEnd, Wire, run_reader, run_writer};

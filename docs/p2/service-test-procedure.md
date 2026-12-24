@@ -136,7 +136,7 @@ Log:
 
 - `helper process exited … code=0x1` and `helper exited … counts_toward_back_off=true next_delay_s=…`;
 - `helper started helper=<k+1>` about 1 s later (more if there were exits shortly before);
-- `release all on the new helper`, if a key was down at the end (step 2 means it to be).
+- `release all on the new helper: what the last one held keys=<n> buttons=<mask>`, if a key was down at the end (step 2 means it to be). No menu opens (F16).
 
 ### Check 6: resolution change (B)
 

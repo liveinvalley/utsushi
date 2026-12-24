@@ -10,7 +10,8 @@
 //! own, so nothing is released whose press was refused (P2 stage 5, finding
 //! F12).
 
-use std::collections::HashMap;
+use utsushi::helper::SHORTCUT_MODIFIERS;
+use utsushi_ipc::control::HeldKey;
 
 /// One key as the system receives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,10 +53,6 @@ pub mod vk {
     pub const LMENU: u16 = 0xA4;
     pub const RMENU: u16 = 0xA5;
 }
-
-/// Keysyms of the modifiers that make printable keys shortcuts (5.3, item 3):
-/// Control, Alt and Super, left and right.
-const SHORTCUT_MODIFIERS: [u32; 6] = [0xFFE3, 0xFFE4, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC];
 
 /// The fixed table of non-printing keys (5.3, item 2): keysym to virtual key.
 fn non_printing(keysym: u32) -> Option<u16> {
@@ -122,6 +119,29 @@ fn keycode(code: u32) -> Option<Injection> {
     })
 }
 
+/// The keys for a keysym (5.3, items 2 to 4). `shortcut`: Control, Alt or
+/// Super is held.
+fn keysym(
+    keysym: u32,
+    shortcut: bool,
+    virtual_key_for: impl FnOnce(u16) -> Option<u16>,
+) -> Option<Vec<Injection>> {
+    if let Some(vk) = non_printing(keysym) {
+        return Some(vec![Injection::Virtual(vk)]);
+    }
+    let c = printable(keysym)?;
+    let mut units = [0u16; 2];
+    let units = c.encode_utf16(&mut units);
+    let vk = match units {
+        [unit] if shortcut => virtual_key_for(*unit),
+        _ => None,
+    };
+    Some(match vk {
+        Some(vk) => vec![Injection::Virtual(vk)],
+        None => units.iter().map(|&u| Injection::Unicode(u)).collect(),
+    })
+}
+
 /// What a client holds down, keyed by what it sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Held {
@@ -142,17 +162,22 @@ pub struct Step {
 pub type Steps = Option<Vec<Step>>;
 
 /// The keys of one connection: for each key the client holds, what was
-/// injected and not yet released.
+/// injected and not yet released, in the order of the presses.
 #[derive(Debug, Default)]
 pub struct ConnectionKeys {
-    held: HashMap<Held, Vec<Injection>>,
+    held: Vec<(Held, Vec<Injection>)>,
 }
 
 impl ConnectionKeys {
+    fn get(&self, held: Held) -> Option<&[Injection]> {
+        let (_, keys) = self.held.iter().find(|(h, _)| *h == held)?;
+        Some(keys)
+    }
+
     fn shortcut_held(&self) -> bool {
         SHORTCUT_MODIFIERS
             .iter()
-            .any(|k| self.held.contains_key(&Held::Keysym(*k)))
+            .any(|k| self.get(Held::Keysym(*k)).is_some())
     }
 
     /// RFB KeyEvent. `virtual_key_for` gives the virtual key that types a
@@ -167,25 +192,26 @@ impl ConnectionKeys {
         if !down {
             return Some(self.release(held));
         }
-        if let Some(keys) = self.held.get(&held) {
+        if let Some(keys) = self.get(held) {
             // Auto-repeat: press the same keys again.
             return Some(press(held, keys));
         }
-        if let Some(vk) = non_printing(keysym) {
-            return Some(press(held, &[Injection::Virtual(vk)]));
-        }
-        let c = printable(keysym)?;
-        let mut units = [0u16; 2];
-        let units = c.encode_utf16(&mut units);
-        let shortcut = match units {
-            [unit] if self.shortcut_held() => virtual_key_for(*unit),
-            _ => None,
-        };
-        let keys: Vec<Injection> = match shortcut {
-            Some(vk) => vec![Injection::Virtual(vk)],
-            None => units.iter().map(|&u| Injection::Unicode(u)).collect(),
-        };
+        let keys = self::keysym(keysym, self.shortcut_held(), virtual_key_for)?;
         Some(press(held, &keys))
+    }
+
+    /// Takes over a key that the last helper left down, as it pressed it. A
+    /// character pressed as a shortcut is looked up in the layout again.
+    pub fn adopt(&mut self, key: HeldKey, virtual_key_for: impl FnOnce(u16) -> Option<u16>) {
+        let (held, keys) = match key.scancode {
+            Some(code) => (Held::Keycode(code), keycode(code).map(|k| vec![k])),
+            None => (
+                Held::Keysym(key.keysym),
+                keysym(key.keysym, key.shortcut, virtual_key_for),
+            ),
+        };
+        // One that is not mapped was not pressed.
+        self.injected(&press(held, &keys.unwrap_or_default()));
     }
 
     /// QEMU Extended Key Event: the keycode decides; the keysym is not used.
@@ -194,7 +220,7 @@ impl ConnectionKeys {
         if !down {
             return Some(self.release(held));
         }
-        if let Some(keys) = self.held.get(&held) {
+        if let Some(keys) = self.get(held) {
             return Some(press(held, keys));
         }
         Some(press(held, &[keycode(keycode_value)?]))
@@ -203,7 +229,7 @@ impl ConnectionKeys {
     /// Releases what `held` pressed, last first; nothing if it is not held
     /// (its press was dropped or refused, or the client sent a release only).
     fn release(&self, held: Held) -> Vec<Step> {
-        let keys = self.held.get(&held).map_or(&[][..], Vec::as_slice);
+        let keys = self.get(held).unwrap_or_default();
         keys.iter()
             .rev()
             .map(|&injection| Step {
@@ -214,24 +240,35 @@ impl ConnectionKeys {
             .collect()
     }
 
-    /// Everything still held, released: for a closing connection.
+    /// Everything still held, released, the last pressed first: for a
+    /// closing connection.
     pub fn release_all(&self) -> Vec<Step> {
         self.held
-            .keys()
-            .flat_map(|&held| self.release(held))
+            .iter()
+            .rev()
+            .flat_map(|&(held, _)| self.release(held))
             .collect()
     }
 
     /// Records the steps the system took.
     pub fn injected(&mut self, steps: &[Step]) {
         for step in steps {
-            let keys = self.held.entry(step.held).or_default();
+            let at = match self.held.iter().position(|(h, _)| *h == step.held) {
+                Some(at) => at,
+                None if step.down => {
+                    self.held.push((step.held, Vec::new()));
+                    self.held.len() - 1
+                }
+                None => continue,
+            };
+            let keys = &mut self.held[at].1;
             // A repeated press holds the key once.
             keys.retain(|k| *k != step.injection);
             if step.down {
                 keys.push(step.injection);
-            } else if keys.is_empty() {
-                self.held.remove(&step.held);
+            }
+            if keys.is_empty() {
+                self.held.remove(at);
             }
         }
     }
@@ -443,10 +480,9 @@ mod tests {
             Some(vec![(Unicode(0x78), true)])
         );
         k.extended_key(0xCB, true);
-        let mut released = k.release_all();
-        released.sort_by_key(|(i, _)| format!("{i:?}"));
+        // The last pressed first: the modifier after the key it modified.
         assert_eq!(
-            released,
+            k.release_all(),
             vec![
                 (
                     Scancode {

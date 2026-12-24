@@ -4,7 +4,9 @@
 //! 1. Create the service, start it, connect over loopback.
 //! 2. A frame arrives; pointer events move the cursor.
 //!    10 000 of them leak no handle in the helper (P2 stage 5, finding F10).
-//! 3. Kill the helper: the connection stays, a frame arrives again.
+//! 3. Kill the helper while the client holds Shift: the connection stays, a
+//!    frame arrives again, and the next helper releases Shift and nothing else
+//!    (finding F16).
 //! 4. Suspend the helper's threads (from this test, not a hook in the
 //!    product): the watchdog replaces it within 10 s, the connection stays,
 //!    and the log has no line about a thread that did not end.
@@ -42,6 +44,7 @@ use windows::Win32::System::Threading::{
     OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SuspendThread,
     THREAD_SUSPEND_RESUME, TerminateProcess,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LSHIFT};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::w;
 
@@ -195,6 +198,16 @@ async fn pointer_at(x: u16, y: u16) {
             "pointer at {at:?}, expected ({x}, {y})"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until Windows has the left Shift key down, or up.
+async fn shift_is(down: bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: no preconditions. The sign bit is set while the key is down.
+    while (unsafe { GetAsyncKeyState(i32::from(VK_LSHIFT.0)) } < 0) != down {
+        assert!(Instant::now() < deadline, "Shift is not down={down}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -356,9 +369,16 @@ async fn the_service_survives_its_helper() {
     assert!(after < before + 100, "handles: {before}, then {after}");
 
     // 3. Kill the helper.
+    client.key(0xffe1, true).await;
+    shift_is(true).await;
     kill(first);
     let second = helper(Some(first), Duration::from_secs(10));
     eprintln!("helper {second} after the kill");
+    shift_is(false).await;
+    assert!(
+        log(&log_path).contains("what the last one held keys=1 buttons=0"),
+        "one key and no button in ReleaseAll"
+    );
     picture(&mut client, Duration::from_secs(30), "after the kill").await;
 
     // 4. Freeze the helper, once it has answered pings for a while: the
