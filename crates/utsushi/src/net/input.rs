@@ -7,6 +7,12 @@ pub struct ConnectionId(pub u64);
 /// Receives the input of every authenticated connection. Called from the
 /// connection tasks, so each call should return quickly.
 pub trait InputSink: Send + Sync + 'static {
+    /// A connection has passed the handshake. Called once for each, before
+    /// any other call for it.
+    fn connection_opened(&self, conn: ConnectionId) {
+        let _ = conn;
+    }
+
     /// RFB KeyEvent.
     fn key(&self, conn: ConnectionId, keysym: u32, down: bool);
 
