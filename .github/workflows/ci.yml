@@ -96,18 +96,24 @@ jobs:
           name: utsushi-probe-x64
           path: target/x86_64-pc-windows-msvc/release/utsushi-probe.exe
           if-no-files-found: error
-      # The log of utsushi-solo started by the loopback test (P1 instruction 5.5).
+      # P2 instruction stage 4: the service as installed with sc.exe, its
+      # helper in the runner's console session. Needs the release build above,
+      # which put utsushi-helper.exe next to utsushi.exe.
+      - name: Service test
+        run: cargo test -p utsushi --test service --locked --release --target x86_64-pc-windows-msvc -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: utsushi-solo-log-x64
+          name: utsushi-service-log-x64
           # CARGO_TARGET_TMPDIR of the test; where it lies depends on --target.
-          path: target/**/utsushi-solo-ci/*.log
+          path: target/**/utsushi-service-ci/*.log
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: utsushi-solo-x64
-          path: target/x86_64-pc-windows-msvc/release/utsushi-solo.exe
+          name: utsushi-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/utsushi.exe
+            target/x86_64-pc-windows-msvc/release/utsushi-helper.exe
           if-no-files-found: error
 
   windows-arm64:
@@ -137,16 +143,22 @@ jobs:
           name: utsushi-probe-arm64
           path: target/aarch64-pc-windows-msvc/release/utsushi-probe.exe
           if-no-files-found: error
-      # The log of utsushi-solo started by the loopback test (P1 instruction 5.5).
+      # P2 instruction stage 4: the service as installed with sc.exe, its
+      # helper in the runner's console session. Needs the release build above,
+      # which put utsushi-helper.exe next to utsushi.exe.
+      - name: Service test
+        run: cargo test -p utsushi --test service --locked --release --target aarch64-pc-windows-msvc -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: utsushi-solo-log-arm64
+          name: utsushi-service-log-arm64
           # CARGO_TARGET_TMPDIR of the test; where it lies depends on --target.
-          path: target/**/utsushi-solo-ci/*.log
+          path: target/**/utsushi-service-ci/*.log
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: utsushi-solo-arm64
-          path: target/aarch64-pc-windows-msvc/release/utsushi-solo.exe
+          name: utsushi-arm64
+          path: |
+            target/aarch64-pc-windows-msvc/release/utsushi.exe
+            target/aarch64-pc-windows-msvc/release/utsushi-helper.exe
           if-no-files-found: error

@@ -1,0 +1,280 @@
+//! Starting the helper in a session (P2 instruction §3.2, design §5).
+//!
+//! The service duplicates its own token, sets `TokenSessionId`, and starts
+//! `utsushi-helper.exe` with `CreateProcessAsUserW` on `winsta0\default`.
+//! The child inherits exactly the mutex, the frame event and its two pipe
+//! ends, listed with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (rule 7); their
+//! values are on its command line. It starts suspended, joins the job
+//! object, then runs.
+
+use std::fs::File;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::path::Path;
+use std::sync::Arc;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{
+    DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_QUERY, TokenPrimary, TokenSessionId,
+};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateMutexW,
+    CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+};
+use windows::core::{PCWSTR, PWSTR};
+
+use super::handle::{Handle, set_inheritable, value};
+
+/// The exit code a helper gets when the service terminates it.
+pub const TERMINATED: u32 = 0xC000_013A;
+
+/// The job object every helper runs in: it dies with the service.
+pub struct Job(Handle);
+
+impl Job {
+    pub fn create() -> io::Result<Self> {
+        // SAFETY: an unnamed job; no pointers.
+        let job = unsafe { Handle::own(CreateJobObjectW(None, PCWSTR::null())?) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the pointer and the size describe `limits`.
+        unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        }?;
+        Ok(Self(job))
+    }
+}
+
+/// A helper just started, with the service's ends of its handles.
+pub struct Spawned {
+    pub process: Arc<Handle>,
+    pub pid: u32,
+    pub mutex: Arc<Handle>,
+    pub event: Handle,
+    pub to_helper: File,
+    pub from_helper: File,
+}
+
+/// Ends a process. Never waits for it.
+pub fn terminate(process: &Handle) {
+    // SAFETY: a process handle this process owns; failing (the process has
+    // exited) changes nothing.
+    let _ = unsafe { TerminateProcess(process.raw(), TERMINATED) };
+}
+
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain([0]).collect()
+}
+
+/// This process's token for session `session`, as a primary token.
+fn session_token(session: u32) -> io::Result<Handle> {
+    let mut own = HANDLE::default();
+    // SAFETY: the out pointer is valid for the call.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own) }?;
+    // SAFETY: just opened, owned by nothing else.
+    let own = unsafe { Handle::own(own) };
+    let mut token = HANDLE::default();
+    let access: TOKEN_ACCESS_MASK = TOKEN_ASSIGN_PRIMARY
+        | TOKEN_DUPLICATE
+        | TOKEN_QUERY
+        | TOKEN_ADJUST_DEFAULT
+        | TOKEN_ADJUST_SESSIONID;
+    // SAFETY: the out pointer is valid for the call.
+    unsafe {
+        DuplicateTokenEx(
+            own.raw(),
+            access,
+            None,
+            SecurityIdentification,
+            TokenPrimary,
+            &mut token,
+        )
+    }?;
+    // SAFETY: just created, owned by nothing else.
+    let token = unsafe { Handle::own(token) };
+    // SAFETY: the pointer and the size describe `session`. Needs
+    // SeTcbPrivilege, which LocalSystem holds.
+    unsafe {
+        SetTokenInformation(
+            token.raw(),
+            TokenSessionId,
+            (&raw const session).cast(),
+            size_of::<u32>() as u32,
+        )
+    }?;
+    Ok(token)
+}
+
+/// A process-thread attribute list holding one handle list.
+struct HandleList {
+    buffer: Vec<u64>,
+    /// Kept alive while the list points to it.
+    _handles: Box<[HANDLE]>,
+}
+
+impl HandleList {
+    fn new(handles: &[HANDLE]) -> io::Result<Self> {
+        let mut size = 0usize;
+        // SAFETY: asks for the size only; fails with "insufficient buffer".
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+        let mut buffer = vec![0u64; size.div_ceil(8)];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+        // SAFETY: `buffer` holds `size` bytes, aligned for the list.
+        unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }?;
+        let handles: Box<[HANDLE]> = handles.into();
+        let this = Self {
+            buffer,
+            _handles: handles,
+        };
+        // SAFETY: the list is initialised; the handle array lives in the
+        // box, which does not move and lives as long as the list.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                this.list(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(this._handles.as_ptr().cast()),
+                size_of_val(&*this._handles),
+                None,
+                None,
+            )
+        };
+        updated?;
+        Ok(this)
+    }
+
+    fn list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.buffer.as_ptr().cast_mut().cast())
+    }
+}
+
+impl Drop for HandleList {
+    fn drop(&mut self) {
+        // SAFETY: initialised in `new`.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+/// Starts `exe` in `session`, in `job`.
+pub fn spawn(job: &Job, session: u32, exe: &Path) -> io::Result<Spawned> {
+    // SAFETY: unnamed objects; no pointers.
+    let mutex = unsafe { Handle::own(CreateMutexW(None, false, PCWSTR::null())?) };
+    // SAFETY: as above. Auto-reset, not signalled.
+    let event = unsafe { Handle::own(CreateEventW(None, false, false, PCWSTR::null())?) };
+    let (helper_reads, to_helper) = io::pipe()?;
+    let (from_helper, helper_writes) = io::pipe()?;
+    // The only pipe-specific `unsafe` is inside: the helper's ends become
+    // inheritable (§3.1). The handle list restricts what is inherited.
+    let inherited = [
+        HANDLE(mutex.raw().0),
+        HANDLE(event.raw().0),
+        HANDLE(helper_reads.as_raw_handle()),
+        HANDLE(helper_writes.as_raw_handle()),
+    ];
+    for h in inherited {
+        set_inheritable(h, true)?;
+    }
+    let result = start(job, session, exe, &inherited);
+    // The service keeps its own copies of the mutex and the event, but they
+    // are no longer to be inherited; the helper's pipe ends are closed
+    // (rule 7).
+    let _ = set_inheritable(inherited[0], false);
+    let _ = set_inheritable(inherited[1], false);
+    drop(helper_reads);
+    drop(helper_writes);
+    let (process, pid) = result?;
+    Ok(Spawned {
+        process: Arc::new(process),
+        pid,
+        mutex: Arc::new(mutex),
+        event,
+        to_helper: File::from(OwnedHandle::from(to_helper)),
+        from_helper: File::from(OwnedHandle::from(from_helper)),
+    })
+}
+
+fn start(
+    job: &Job,
+    session: u32,
+    exe: &Path,
+    inherited: &[HANDLE; 4],
+) -> io::Result<(Handle, u32)> {
+    let token = session_token(session)?;
+    let list = HandleList::new(inherited)?;
+    let app = wide(exe.as_os_str());
+    let mut command_line: Vec<u16> = format!(
+        "\"{}\" --mutex {} --event {} --input {} --output {}",
+        exe.display(),
+        value(inherited[0]),
+        value(inherited[1]),
+        value(inherited[2]),
+        value(inherited[3]),
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+    let directory = exe.parent().map(|d| wide(d.as_os_str()));
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
+    startup.lpAttributeList = list.list();
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every pointer is valid for the call: the strings are
+    // NUL-terminated buffers that outlive it, `startup` is a complete
+    // STARTUPINFOEXW (flagged with EXTENDED_STARTUPINFO_PRESENT) whose
+    // attribute list is initialised, and `info` is an out parameter.
+    unsafe {
+        CreateProcessAsUserW(
+            Some(token.raw()),
+            PCWSTR(app.as_ptr()),
+            Some(PWSTR(command_line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT,
+            None,
+            directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    }?;
+    // SAFETY: CreateProcessAsUserW returned both handles to this process.
+    let (process, thread) = unsafe { (Handle::own(info.hProcess), info.hThread) };
+    // SAFETY: both handles are valid; the thread handle is closed here and
+    // not used again.
+    let joined = unsafe { AssignProcessToJobObject(job.0.raw(), process.raw()) };
+    if let Err(e) = joined {
+        terminate(&process);
+        // SAFETY: as above.
+        let _ = unsafe { CloseHandle(thread) };
+        return Err(e.into());
+    }
+    // SAFETY: as above.
+    unsafe {
+        ResumeThread(thread);
+        let _ = CloseHandle(thread);
+    }
+    Ok((process, info.dwProcessId))
+}

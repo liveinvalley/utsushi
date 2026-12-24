@@ -1,11 +1,12 @@
 //! The capture thread: desktop duplication with the error policy of design
-//! §7.1, GDI where that policy says so.
+//! §7.1, GDI where that policy says so. Every wait outside a capture call is
+//! cut into steps of at most [`TICK_INTERVAL`], each followed by
+//! [`Output::tick`] (P2 instruction §3.3).
 
-use std::sync::mpsc::SyncSender;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::info;
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::tile::changed_tiles;
@@ -14,12 +15,13 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::core::HRESULT;
 
 use super::dxgi::{self, Duplication, Picture};
-use super::{Geometry, Msg, Place, gdi};
+use super::{Backend, Geometry, Halt, Msg, Output, Place, TICK_INTERVAL, gdi};
 use crate::desktop::Attached;
 use crate::error::{ApiError, name};
 
-/// How long one `AcquireNextFrame` waits.
-const ACQUIRE_TIMEOUT_MS: u32 = 500;
+/// How long one `AcquireNextFrame` waits: under [`TICK_INTERVAL`], so that
+/// an idle screen still ticks.
+const ACQUIRE_TIMEOUT_MS: u32 = 200;
 /// GDI frame interval: 10 frames per second.
 const GDI_INTERVAL: Duration = Duration::from_millis(100);
 /// How often GDI looks for a desktop switch or a mode change while it waits
@@ -29,21 +31,6 @@ const GDI_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`.
 const GDI_RETRY_AFTER: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Backend {
-    Dxgi,
-    Gdi,
-}
-
-impl Backend {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Dxgi => "dxgi",
-            Self::Gdi => "gdi",
-        }
-    }
-}
-
 /// When GDI hands back to duplication.
 enum Until {
     /// After this time.
@@ -52,37 +39,54 @@ enum Until {
     Change,
 }
 
-/// The receiving side is gone: stop.
-struct Closed;
+/// Runs the capture thread until its output ends it. `output` is the output
+/// number in DXGI order (`None`: the primary output).
+pub fn run(output: Option<u32>, geometry: Geometry, out: &mut impl Output) {
+    let mut worker = Worker {
+        output,
+        geometry,
+        desktop: Attached::default(),
+        backend: None,
+        last_error: None,
+        out,
+    };
+    loop {
+        if worker.out.idle().is_err() {
+            return;
+        }
+        match worker.run_until_halted() {
+            Halt::Pause => info!("capture paused"),
+            Halt::Closed => return,
+        }
+    }
+}
 
-pub(super) struct Worker {
+struct Worker<'a, O: Output> {
     output: Option<u32>,
-    sender: SyncSender<Msg>,
     geometry: Geometry,
     desktop: Attached,
     backend: Option<Backend>,
     /// The last error logged, so that a repeated error is logged once.
     last_error: Option<HRESULT>,
+    out: &'a mut O,
 }
 
-impl Worker {
-    pub(super) fn new(output: Option<u32>, sender: SyncSender<Msg>, geometry: Geometry) -> Self {
-        Self {
-            output,
-            sender,
-            geometry,
-            desktop: Attached::default(),
-            backend: None,
-            last_error: None,
+impl<O: Output> Worker<'_, O> {
+    fn send(&mut self, msg: Msg) -> Result<(), Halt> {
+        self.out.send(msg)
+    }
+
+    /// Sleeps `d`, ticking.
+    fn pause(&mut self, d: Duration) -> Result<(), Halt> {
+        let end = Instant::now() + d;
+        loop {
+            self.out.tick()?;
+            let now = Instant::now();
+            if now >= end {
+                return Ok(());
+            }
+            sleep((end - now).min(TICK_INTERVAL));
         }
-    }
-
-    pub(super) fn run(mut self) {
-        let _ = self.run_until_closed();
-    }
-
-    fn send(&self, msg: Msg) -> Result<(), Closed> {
-        self.sender.send(msg).map_err(|_| Closed)
     }
 
     fn switch(&mut self, backend: Backend) {
@@ -93,26 +97,40 @@ impl Worker {
                 "capture back end"
             );
             self.backend = Some(backend);
+            self.out.backend(backend);
         }
     }
 
     fn error(&mut self, e: &ApiError) {
         if self.last_error != Some(e.code) {
-            warn!(function = e.function, error = %name(e.code), "capture error");
+            tracing::warn!(function = e.function, error = %name(e.code), "capture error");
             self.last_error = Some(e.code);
         }
     }
 
     fn attach(&mut self, always: bool) {
+        let before = self.desktop.name.clone();
         if let Err(e) = self.desktop.attach(always) {
             self.error(&e);
         }
+        if self.desktop.name != before {
+            let name = self.desktop.name.clone();
+            self.out.desktop(&name);
+        }
     }
 
-    fn run_until_closed(&mut self) -> Result<(), Closed> {
+    fn run_until_halted(&mut self) -> Halt {
+        match self.capture() {
+            Ok(never) => match never {},
+            Err(halt) => halt,
+        }
+    }
+
+    fn capture(&mut self) -> Result<std::convert::Infallible, Halt> {
         // Start of a run of E_ACCESSDENIED, for the retry interval.
         let mut denied_since: Option<Instant> = None;
         loop {
+            self.out.tick()?;
             // Attach before every attempt: otherwise a start on the lock or
             // logon screen never succeeds (P0).
             self.attach(true);
@@ -135,15 +153,15 @@ impl Worker {
             if code == DXGI_ERROR_ACCESS_LOST {
                 // Lost again before the first frame: do not spin.
                 if pictures == 0 {
-                    sleep(Duration::from_millis(100));
+                    self.pause(Duration::from_millis(100))?;
                 }
             } else if code == E_ACCESSDENIED {
                 let since = *denied_since.get_or_insert_with(Instant::now);
-                sleep(if since.elapsed() < Duration::from_secs(1) {
+                self.pause(if since.elapsed() < Duration::from_secs(1) {
                     Duration::from_millis(100)
                 } else {
                     Duration::from_secs(1)
-                });
+                })?;
             } else if code == DXGI_ERROR_UNSUPPORTED {
                 self.gdi(Until::Change)?;
             } else if code == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE {
@@ -151,7 +169,7 @@ impl Worker {
             } else {
                 // DXGI_ERROR_NOT_FOUND (no output: keep the last picture, no
                 // GDI) and anything not in the table.
-                sleep(Duration::from_secs(1));
+                self.pause(Duration::from_secs(1))?;
             }
         }
     }
@@ -162,8 +180,9 @@ impl Worker {
         &mut self,
         duplication: &mut Duplication,
         pictures: &mut u64,
-    ) -> Result<ApiError, Closed> {
+    ) -> Result<ApiError, Halt> {
         loop {
+            self.out.tick()?;
             let captured = match duplication.next(ACQUIRE_TIMEOUT_MS) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,
@@ -175,9 +194,18 @@ impl Worker {
                     if self.last_error.take().is_some() {
                         info!(desktop = %self.desktop.name, "capture recovered");
                     }
+                    if let Picture::Full { pixels, .. } = &picture {
+                        // Design §17 item 8: is the first picture of a new
+                        // duplication black?
+                        info!(
+                            desktop = %self.desktop.name,
+                            black = all_black(pixels),
+                            "first picture after creating the duplication"
+                        );
+                    }
                 }
                 *pictures += 1;
-                self.send(match picture {
+                let msg = match picture {
                     Picture::Full { size, pixels } => Msg::Picture { size, pixels },
                     Picture::Partial {
                         moves,
@@ -188,7 +216,8 @@ impl Worker {
                         dirty,
                         patches,
                     },
-                })?;
+                };
+                self.send(msg)?;
             }
             if let Some(shape) = captured.shape {
                 self.send(Msg::Cursor(shape))?;
@@ -212,13 +241,14 @@ impl Worker {
 
     /// Captures with GDI until `until`. The first picture is sent whole, then
     /// the 64×64 tiles that changed.
-    fn gdi(&mut self, until: Until) -> Result<(), Closed> {
+    fn gdi(&mut self, until: Until) -> Result<(), Halt> {
         let mut place = self.gdi_place();
         self.geometry.set(place);
         let desktop = self.desktop.name.clone();
         let mut previous: Option<(FrameSize, Vec<u8>)> = None;
         let mut next_check = Instant::now() + GDI_CHECK_INTERVAL;
         loop {
+            self.out.tick()?;
             let start = Instant::now();
             match until {
                 Until::Time(end) if start >= end => return Ok(()),
@@ -262,6 +292,15 @@ impl Worker {
             sleep(GDI_INTERVAL.saturating_sub(start.elapsed()));
         }
     }
+}
+
+/// Every pixel has zero blue, green and red.
+fn all_black(pixels: &[u8]) -> bool {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| p[..3] == [0, 0, 0])
 }
 
 /// The tiles in which `new` differs from `old`, as a frame message; `None` if

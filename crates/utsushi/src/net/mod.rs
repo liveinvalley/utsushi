@@ -3,6 +3,8 @@
 //! (design §11). No Windows code: frames come from a [`FrameSource`] and input
 //! goes to an [`InputSink`].
 
+#![forbid(unsafe_code)]
+
 mod connection;
 mod handshake;
 mod hub;

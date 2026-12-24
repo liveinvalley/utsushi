@@ -1,14 +1,19 @@
-//! Input injection with `SendInput` (P1 instruction 5.2).
+//! Input injection with `SendInput` (P1 instruction 5.2, P2 instruction
+//! §3.5).
 //!
-//! One thread of its own, attached to the input desktop, sends every input.
-//! The pointer side keeps, per connection, the buttons it holds, and releases
-//! them when the connection closes. Which keys to send is decided by the
-//! caller (in P1 the temporary keyboard mapping of `utsushi-solo`).
+//! One thread of its own, attached to the input desktop before every input
+//! and so again after every desktop switch, sends every input. It runs the
+//! temporary keyboard mapping of P1 ([`crate::keyboard`]), which needs the
+//! session's keyboard layout, and keeps per connection the keys and buttons
+//! it holds, to release them when the connection closes.
+//!
+//! The pipe's reader thread hands it commands through a bounded queue and
+//! never waits on it (P2 instruction §3.4 rule 1): [`Injector::queue`]
+//! reports a full queue instead.
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 
 use tracing::{info, warn};
@@ -19,6 +24,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::Geometry;
 use crate::desktop::Attached;
+use crate::keyboard::{ConnectionKeys, Injection, vk};
+
+/// Commands the queue holds: some seconds of a client's input (P2
+/// specifications §5).
+pub const INPUT_QUEUE: usize = 1024;
 
 /// One key as the system receives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +39,14 @@ pub enum Key {
     Virtual(u16),
     /// One UTF-16 code unit (`KEYEVENTF_UNICODE`).
     Unicode(u16),
+}
+
+fn key_of(injection: Injection) -> Key {
+    match injection {
+        Injection::Scancode { code, extended } => Key::Scancode { code, extended },
+        Injection::Virtual(vk) => Key::Virtual(vk),
+        Injection::Unicode(unit) => Key::Unicode(unit),
+    }
 }
 
 /// Mouse buttons of an RFB button mask: bit `n` is button `n + 1`.
@@ -42,123 +60,166 @@ const WHEEL_RIGHT: u8 = 1 << 6;
 /// Buttons that stay down until released; the others are wheel steps.
 const HELD: u8 = LEFT | MIDDLE | RIGHT;
 
-enum Command {
-    Key(Key, bool),
+/// The modifier keys `ReleaseAll` releases.
+const MODIFIERS: [u16; 8] = [
+    vk::LSHIFT,
+    vk::RSHIFT,
+    vk::LCONTROL,
+    vk::RCONTROL,
+    vk::LMENU,
+    vk::RMENU,
+    vk::LWIN,
+    vk::RWIN,
+];
+
+/// What the injection thread does: the service's input messages (P2
+/// instruction §3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// An RFB key event as received; with the scancode of a QEMU Extended
+    /// Key Event if there was one.
+    Key {
+        conn: ConnectionId,
+        keysym: u32,
+        scancode: Option<u32>,
+        down: bool,
+    },
+    /// An RFB pointer event, in frame coordinates.
     Pointer {
+        conn: ConnectionId,
         x: u16,
         y: u16,
-        /// Buttons pressed and released, in the order to send.
-        pressed: u8,
-        released: u8,
+        mask: u8,
     },
-    Release(u8),
+    /// Releases what the connection holds.
+    Closed(ConnectionId),
+    /// Releases what every connection holds, every modifier key and every
+    /// mouse button.
+    ReleaseAll,
 }
 
-/// Sends input to the input desktop of the session it runs in.
+/// The queue to the injection thread.
 pub struct Injector {
-    commands: Mutex<Sender<Command>>,
-    /// The button mask each connection last sent.
-    buttons: Mutex<HashMap<ConnectionId, u8>>,
+    queue: SyncSender<Command>,
 }
 
 impl Injector {
-    /// Starts the input thread. Frame coordinates are mapped through
+    /// Starts the injection thread. Frame coordinates are mapped through
     /// `geometry`, the captured output's place on the virtual desktop.
     pub fn spawn(geometry: Geometry) -> io::Result<Self> {
-        let (sender, receiver) = channel();
+        let (queue, commands) = sync_channel(INPUT_QUEUE);
         thread::Builder::new()
             .name("input".into())
-            .spawn(move || run(receiver, geometry))?;
-        Ok(Self {
-            commands: Mutex::new(sender),
-            buttons: Mutex::new(HashMap::new()),
-        })
+            .spawn(move || run(commands, geometry))?;
+        Ok(Self { queue })
     }
 
-    fn send(&self, command: Command) {
-        // The thread ends only if it panicked; input is then dropped.
-        let _ = self
-            .commands
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(command);
-    }
-
-    /// Presses or releases a key.
-    pub fn key(&self, key: Key, down: bool) {
-        self.send(Command::Key(key, down));
-    }
-
-    /// An RFB pointer event of one connection: moves the pointer to `(x, y)`
-    /// on the frame, then presses and releases buttons as the mask changed
-    /// since that connection's last event. Buttons 4 to 7 send one wheel step
-    /// per press.
-    pub fn pointer(&self, conn: ConnectionId, x: u16, y: u16, mask: u8) {
-        let mut buttons = self.buttons.lock().unwrap_or_else(|e| e.into_inner());
-        let before = buttons.insert(conn, mask).unwrap_or(0);
-        self.send(Command::Pointer {
-            x,
-            y,
-            pressed: mask & !before,
-            released: before & !mask & HELD,
-        });
-    }
-
-    /// Releases the buttons that a closed connection held.
-    pub fn release_pointer(&self, conn: ConnectionId) {
-        let held = self
-            .buttons
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&conn)
-            .unwrap_or(0)
-            & HELD;
-        if held != 0 {
-            self.send(Command::Release(held));
-        }
-    }
-
-    /// Releases the buttons of every connection (at exit).
-    pub fn release_all_pointers(&self) {
-        let held = self
-            .buttons
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .fold(0, |all, (_, mask)| all | mask)
-            & HELD;
-        if held != 0 {
-            self.send(Command::Release(held));
+    /// Queues a command. Never waits; `false` if the queue is full.
+    pub fn queue(&self, command: Command) -> bool {
+        match self.queue.try_send(command) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => false,
+            // The thread ends only by a panic, which aborts the process.
+            Err(TrySendError::Disconnected(_)) => true,
         }
     }
 }
 
-/// The input thread.
+/// The state of the injection thread.
+struct Inject {
+    geometry: Geometry,
+    sender: Delivery,
+    keyboards: HashMap<ConnectionId, ConnectionKeys>,
+    /// The button mask each connection last sent.
+    buttons: HashMap<ConnectionId, u8>,
+}
+
+impl Inject {
+    fn keys(&mut self, injections: impl IntoIterator<Item = (Injection, bool)>) {
+        let inputs: Vec<INPUT> = injections
+            .into_iter()
+            .map(|(i, down)| key_input(key_of(i), down))
+            .collect();
+        self.sender.send(&inputs);
+    }
+
+    fn key(&mut self, conn: ConnectionId, keysym: u32, scancode: Option<u32>, down: bool) {
+        let keys = self.keyboards.entry(conn).or_default();
+        let injections = match scancode {
+            Some(code) => keys.extended_key(code, down),
+            None => keys.key(keysym, down, virtual_key_for),
+        };
+        match injections {
+            Some(injections) => self.keys(injections),
+            // The keysym itself is not logged: it may be typed text.
+            None => info!(conn = conn.0, "a key event is not mapped; dropped"),
+        }
+    }
+
+    /// Moves the pointer to `(x, y)` on the frame, then presses and releases
+    /// buttons as the mask changed since that connection's last event.
+    /// Buttons 4 to 7 send one wheel step per press.
+    fn pointer(&mut self, conn: ConnectionId, x: u16, y: u16, mask: u8) {
+        let before = self.buttons.insert(conn, mask).unwrap_or(0);
+        let (pressed, released) = (mask & !before, before & !mask & HELD);
+        let mut inputs = Vec::new();
+        match self.geometry.get() {
+            Some(place) => inputs.push(move_input(place, x, y)),
+            None => warn!("pointer event before the output was found; not moved"),
+        }
+        inputs.extend(buttons(pressed, true));
+        inputs.extend(buttons(released, false));
+        self.sender.send(&inputs);
+    }
+
+    fn closed(&mut self, conn: ConnectionId) {
+        if let Some(mut keys) = self.keyboards.remove(&conn) {
+            let released = keys.release_all();
+            self.keys(released);
+        }
+        let held = self.buttons.remove(&conn).unwrap_or(0) & HELD;
+        let inputs: Vec<INPUT> = buttons(held, false).collect();
+        self.sender.send(&inputs);
+    }
+
+    fn release_all(&mut self) {
+        let conns: Vec<ConnectionId> = self.keyboards.keys().copied().collect();
+        for conn in conns {
+            self.closed(conn);
+        }
+        self.buttons.clear();
+        let mut inputs: Vec<INPUT> = MODIFIERS
+            .iter()
+            .map(|&vk| key_input(Key::Virtual(vk), false))
+            .collect();
+        inputs.extend(buttons(HELD, false));
+        self.sender.send(&inputs);
+    }
+}
+
+/// The injection thread.
 fn run(commands: Receiver<Command>, geometry: Geometry) {
     let mut desktop = Attached::default();
-    let mut sender = Delivery::default();
+    let mut inject = Inject {
+        geometry,
+        sender: Delivery::default(),
+        keyboards: HashMap::new(),
+        buttons: HashMap::new(),
+    };
     while let Ok(command) = commands.recv() {
         if let Err(e) = desktop.attach(false) {
-            sender.failed(&e.to_string());
+            inject.sender.failed(&e.to_string());
         }
         match command {
-            Command::Key(key, down) => sender.send(&[key_input(key, down)]),
-            Command::Pointer {
-                x,
-                y,
-                pressed,
-                released,
-            } => {
-                let mut inputs = Vec::new();
-                match geometry.get() {
-                    Some(place) => inputs.push(move_input(place, x, y)),
-                    None => warn!("pointer event before the output was found; not moved"),
-                }
-                inputs.extend(buttons(pressed, true));
-                inputs.extend(buttons(released, false));
-                sender.send(&inputs);
-            }
-            Command::Release(held) => sender.send(&buttons(held, false).collect::<Vec<_>>()),
+            Command::Key {
+                conn,
+                keysym,
+                scancode,
+                down,
+            } => inject.key(conn, keysym, scancode, down),
+            Command::Pointer { conn, x, y, mask } => inject.pointer(conn, x, y, mask),
+            Command::Closed(conn) => inject.closed(conn),
+            Command::ReleaseAll => inject.release_all(),
         }
     }
 }

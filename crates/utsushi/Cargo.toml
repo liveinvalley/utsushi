@@ -14,6 +14,30 @@ utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
 utsushi-rfb = { path = "../utsushi-rfb" }
 
+# The service (P2 instruction stage 4): Windows only.
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1.54", features = ["rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
+windows = { version = "=0.101.0", features = [
+    "Win32_Security",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1.54", features = ["rt-multi-thread"] }
+
+# The CI test of the installed service (tests/service.rs).
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "=0.101.0", features = [
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

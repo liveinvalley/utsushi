@@ -1,5 +1,7 @@
 //! The temporary keyboard mapping of P1 (instruction 5.3). Replaced in P4 by
-//! the layout table of design §12.1; kept small on purpose.
+//! the layout table of design §12.1; kept small on purpose. Moved unchanged
+//! from `utsushi-solo` (P2 instruction §2 rule 5). Platform-independent, so
+//! that its tests run on Linux.
 //!
 //! Each connection has a [`ConnectionKeys`]: what it holds down and what was
 //! injected for it, so that a key is released the way it was pressed, and

@@ -1,34 +1,29 @@
 //! Capture of one output (design §7.1 and §7.2, P1 instruction 5.1).
 //!
-//! A worker thread of its own attaches to the input desktop, runs desktop
-//! duplication or, when the error table says so, GDI, and sends what changed
-//! over a channel. [`Capture`] keeps the current picture and turns those
-//! messages into [`SourceEvent`]s; the networking side drives it from the
-//! frame hub's thread.
+//! The capture thread attaches to the input desktop, runs desktop duplication
+//! or, when the error table says so, GDI, and hands what changed to an
+//! [`Output`]. In the helper process that output writes into the section
+//! (P2 instruction stage 4). The thread never waits on anything but the
+//! capture calls themselves and the section's mutex (P2 instruction §3.3,
+//! specifications §5): it asks its output at least every
+//! [`TICK_INTERVAL`] whether to go on.
 
 mod dxgi;
 mod gdi;
 mod worker;
 
-use std::collections::VecDeque;
-use std::io;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
-use tracing::warn;
-use utsushi::net::{CursorShape, FrameSource, SourceEvent};
+use utsushi::net::CursorShape;
 use utsushi_fb::damage::Move;
-use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 
-/// How long [`Capture::open`] waits for the first picture.
-pub const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
+pub use worker::run;
 
-/// Messages the worker sends ahead of the hub; a full channel holds the
-/// worker up, so a slow hub never makes memory grow.
-const CHANNEL_DEPTH: usize = 8;
+/// The longest the capture thread goes without calling [`Output::tick`],
+/// outside a capture call: a quarter of the heartbeat's second (§3.3).
+pub const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Where the captured output lies on the virtual desktop, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +34,7 @@ pub struct Place {
     pub height: u32,
 }
 
-/// The place of the captured output, kept up to date by the capture worker.
+/// The place of the captured output, kept up to date by the capture thread.
 /// The pointer injection maps frame coordinates through it (5.2).
 #[derive(Clone, Debug, Default)]
 pub struct Geometry(Arc<Mutex<Option<Place>>>);
@@ -55,8 +50,24 @@ impl Geometry {
     }
 }
 
-/// What the worker sends.
-enum Msg {
+/// The capture back end in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Dxgi,
+    Gdi,
+}
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dxgi => "dxgi",
+            Self::Gdi => "gdi",
+        }
+    }
+}
+
+/// What the capture thread hands its output.
+pub enum Msg {
     /// A whole picture: the first one, and the first after every recreation
     /// of the duplication or switch of back end. BGRA32, rows packed.
     Picture {
@@ -80,133 +91,33 @@ enum Msg {
     },
 }
 
-/// One captured output, as a [`FrameSource`].
-pub struct Capture {
-    size: FrameSize,
-    pixels: Vec<u8>,
-    messages: Receiver<Msg>,
-    pending: VecDeque<SourceEvent>,
-    geometry: Geometry,
+/// Why the capture thread stops capturing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// Capture is not wanted now: release the duplication and wait in
+    /// [`Output::idle`].
+    Pause,
+    /// The helper is ending.
+    Closed,
 }
 
-impl Capture {
-    /// Starts capturing output `output` (in the order of DXGI enumeration:
-    /// adapters, then their outputs; `None`: the primary output) and waits for the first picture, at most
-    /// [`FIRST_PICTURE_TIMEOUT`].
-    pub fn open(output: Option<u32>) -> io::Result<Self> {
-        let (sender, messages) = sync_channel(CHANNEL_DEPTH);
-        let geometry = Geometry::default();
-        let shared = geometry.clone();
-        thread::Builder::new()
-            .name("capture".into())
-            .spawn(move || worker::Worker::new(output, sender, shared).run())?;
-        let mut capture = Self {
-            size: FrameSize::new(0, 0),
-            pixels: Vec::new(),
-            messages,
-            pending: VecDeque::new(),
-            geometry,
-        };
-        loop {
-            match capture.messages.recv_timeout(FIRST_PICTURE_TIMEOUT) {
-                Ok(Msg::Picture { size, pixels }) => {
-                    capture.size = size;
-                    capture.pixels = pixels;
-                    return Ok(capture);
-                }
-                // Pointer data before the first picture is kept for later.
-                Ok(msg) => capture.apply(msg),
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "no picture from desktop duplication or GDI within 10 s; see the log",
-                    ));
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other("the capture thread ended"));
-                }
-            }
-        }
-    }
+/// Where the capture thread's pictures go, and what it asks whether to go
+/// on. None of its methods may wait for anything but the section's mutex.
+pub trait Output {
+    /// A picture, a change of it, or pointer data.
+    fn send(&mut self, msg: Msg) -> Result<(), Halt>;
 
-    /// The place of the captured output, for the pointer injection.
-    pub fn geometry(&self) -> Geometry {
-        self.geometry.clone()
-    }
+    /// Called at least every [`TICK_INTERVAL`] in every state outside a
+    /// capture call: advances the heartbeat and takes the commands that
+    /// arrived.
+    fn tick(&mut self) -> Result<(), Halt>;
 
-    fn apply(&mut self, msg: Msg) {
-        match msg {
-            Msg::Picture { size, pixels } => {
-                let resized = size != self.size;
-                self.size = size;
-                self.pixels = pixels;
-                if resized {
-                    self.pending.push_back(SourceEvent::SizeChanged);
-                } else if !size.full().is_empty() {
-                    self.pending.push_back(SourceEvent::Frame {
-                        moves: Vec::new(),
-                        dirty: vec![size.full()],
-                    });
-                }
-            }
-            Msg::Frame {
-                moves,
-                dirty,
-                patches,
-            } => {
-                let rects = moves.iter().map(Move::dst).chain(dirty.iter().copied());
-                for (rect, patch) in rects.zip(&patches) {
-                    if !self.write(rect, patch) {
-                        // The worker never sends this; if it did, resending
-                        // the whole picture keeps every client right.
-                        warn!(?rect, "patch outside the picture; sending the whole frame");
-                        self.pending.push_back(SourceEvent::Frame {
-                            moves: Vec::new(),
-                            dirty: vec![self.size.full()],
-                        });
-                        return;
-                    }
-                }
-                self.pending.push_back(SourceEvent::Frame { moves, dirty });
-            }
-            Msg::Cursor(shape) => self.pending.push_back(SourceEvent::CursorShape(shape)),
-            Msg::Position { x, y, visible } => self
-                .pending
-                .push_back(SourceEvent::CursorPosition { x, y, visible }),
-        }
-    }
+    /// Waits, ticking, until capture is wanted. `Err` once the helper ends.
+    fn idle(&mut self) -> Result<(), Halt>;
 
-    /// Copies a packed patch into `rect` of the picture. `false` if it does
-    /// not fit, and then nothing is written.
-    fn write(&mut self, rect: Rect, patch: &[u8]) -> bool {
-        let row = rect.w as usize * 4;
-        if !rect.is_inside(self.size) || patch.len() != row * rect.h as usize {
-            return false;
-        }
-        let stride = self.size.width as usize * 4;
-        for (y, line) in patch.chunks_exact(row.max(1)).enumerate() {
-            let start = (rect.y as usize + y) * stride + rect.x as usize * 4;
-            self.pixels[start..start + row].copy_from_slice(line);
-        }
-        true
-    }
-}
+    /// The back end changed.
+    fn backend(&mut self, backend: Backend);
 
-impl FrameSource for Capture {
-    fn frame(&self) -> FrameRef<'_> {
-        FrameRef::new(&self.pixels, self.size, self.size.width as usize * 4)
-            .expect("the picture holds width * height pixels")
-    }
-
-    fn next_event(&mut self) -> Option<SourceEvent> {
-        loop {
-            if let Some(event) = self.pending.pop_front() {
-                return Some(event);
-            }
-            // The worker never ends on its own; if it panicked, the last
-            // picture stays.
-            let msg = self.messages.recv().ok()?;
-            self.apply(msg);
-        }
-    }
+    /// The thread was attached to an input desktop of another name.
+    fn desktop(&mut self, name: &str);
 }
