@@ -335,3 +335,65 @@ impl Waiter {
         let _ = self.events.send(Event::Exited { id: self.id, code });
     }
 }
+
+/// Design §17 item 12, on its own: does `CancelIoEx` from another thread
+/// release a synchronous read or write on a pipe whose other end is still
+/// open? (In the service test the helper's death also breaks the pipe, which
+/// ends the I/O by itself.)
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::os::windows::io::OwnedHandle;
+
+    use super::*;
+
+    /// Runs `io` on a thread, cancels its handle with `CancelIoEx` after
+    /// 200 ms, and returns what the call returned and how long the release
+    /// took.
+    fn cancel(
+        file: Arc<File>,
+        io: impl FnOnce(&File) -> io::Result<usize> + Send + 'static,
+    ) -> (io::Result<usize>, Duration) {
+        let f = Arc::clone(&file);
+        let t = thread::spawn(move || io(&f));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!t.is_finished(), "the call blocks");
+        let start = Instant::now();
+        // SAFETY: the file is open while `file` holds it.
+        unsafe { CancelIoEx(HANDLE(file.as_raw_handle()), None) }.expect("CancelIoEx");
+        while !t.is_finished() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let took = start.elapsed();
+        assert!(
+            t.is_finished(),
+            "CancelIoEx did not release the call in 5 s"
+        );
+        (t.join().unwrap(), took)
+    }
+
+    #[test]
+    fn cancel_releases_a_blocked_pipe_read() {
+        let (r, _w) = io::pipe().unwrap();
+        let r = Arc::new(File::from(OwnedHandle::from(r)));
+        let (result, took) = cancel(r, |mut f| f.read(&mut [0u8; 64]));
+        eprintln!("read: {result:?} after {took:?}");
+        assert!(result.is_err(), "the read failed: {result:?}");
+    }
+
+    #[test]
+    fn cancel_releases_a_blocked_pipe_write() {
+        let (_r, w) = io::pipe().unwrap();
+        let w = Arc::new(File::from(OwnedHandle::from(w)));
+        // Larger than any pipe buffer: the write blocks until read or
+        // cancelled.
+        let (result, took) = cancel(w, |mut f| f.write(&vec![0u8; 16 << 20]));
+        eprintln!("write: {result:?} after {took:?}");
+        // A write cancelled after part of it went through may report that
+        // part; either way it has returned.
+        assert!(
+            result.as_ref().map_or(true, |&n| n < 16 << 20),
+            "the write did not complete: {result:?}"
+        );
+    }
+}
