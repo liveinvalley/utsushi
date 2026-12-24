@@ -11,7 +11,9 @@ getrandom = "0.4"
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1"
 utsushi-fb = { path = "../utsushi-fb" }
+utsushi-ipc = { path = "../utsushi-ipc" }
 utsushi-rfb = { path = "../utsushi-rfb" }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1.54", features = ["rt-multi-thread"] }

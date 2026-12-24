@@ -59,7 +59,7 @@ What specifications §1 leaves free, and this stage used:
 
 One change outside the crate:
 
-- **`utsushi-fb`: `FrameRef::prove_valid` is now `pub` instead of `pub(crate)`.** The writer's proof needs `FrameRef`'s type invariant (the buffer holds every row) to show that each row it copies lies inside the captured frame. The function is empty, its `ensures` restate the invariant, and its contract is unchanged; only its visibility changed. *For the Owner to confirm* (open question 1).
+- **`utsushi-fb`: `FrameRef::prove_valid` is now `pub` instead of `pub(crate)`.** The writer's proof needs `FrameRef`'s type invariant (the buffer holds every row) to show that each row it copies lies inside the captured frame. The function is empty, its `ensures` restate the invariant, and its contract is unchanged; only its visibility changed. *Approved by the Owner* (open question 1).
 
 ## Trust
 
@@ -115,5 +115,5 @@ No new external crate. `cargo deny check` passes for both workspaces.
 
 ## Open questions (Owner)
 
-1. Confirm the visibility change of `FrameRef::prove_valid` in `utsushi-fb` (above). It changes no contract, but `utsushi-fb` is a P1 crate whose public surface was approved.
+1. ~~Confirm the visibility change of `FrameRef::prove_valid` in `utsushi-fb` (above).~~ Approved by the Owner: the function becomes `pub`, with its contract unchanged.
 2. The commits of this branch are unsigned, as before (no GPG key in the container).

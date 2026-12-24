@@ -258,6 +258,7 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
     };
     // Created before the loop runs, so that its `Drop` tells the input sink
     // however the loop ends, also by a panic in the connection task.
+    shared.input.connection_opened(id);
     let _release = Release(shared, id);
     let result = connection::run(shared, id, stream, auth, leftover).await;
     match result {

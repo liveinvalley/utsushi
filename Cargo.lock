@@ -564,9 +564,11 @@ name = "utsushi"
 version = "0.0.0"
 dependencies = [
  "getrandom",
+ "proptest",
  "tokio",
  "tracing",
  "utsushi-fb",
+ "utsushi-ipc",
  "utsushi-rfb",
 ]
 

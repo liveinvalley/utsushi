@@ -18,7 +18,7 @@ pub struct Model {
 }
 
 impl Model {
-    fn new(width: u32, height: u32, t: u32) -> Self {
+    pub fn new(width: u32, height: u32, t: u32) -> Self {
         let mut m = Self {
             width,
             height,
@@ -33,7 +33,7 @@ impl Model {
     }
 
     /// Fills `r` with the pattern of time `t`.
-    fn paint(&mut self, r: Rect, t: u32) {
+    pub fn paint(&mut self, r: Rect, t: u32) {
         for y in r.y..r.y + r.h {
             for x in r.x..r.x + r.w {
                 let o = self.offset(x, y);
@@ -46,7 +46,7 @@ impl Model {
     }
 
     /// Copies `src` to `(dx, dy)` as if through a temporary buffer.
-    fn copy(&mut self, src: Rect, dx: u32, dy: u32) {
+    pub fn copy(&mut self, src: Rect, dx: u32, dy: u32) {
         let old = self.pixels.clone();
         for y in 0..src.h {
             for x in 0..src.w {

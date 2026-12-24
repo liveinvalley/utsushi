@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod client;
+pub mod helper;
 pub mod source;
 
 use std::net::SocketAddr;
@@ -79,6 +80,20 @@ pub async fn start(
         serve(listener, config, frames, input).await.unwrap();
     });
     (addr, sink)
+}
+
+/// Starts a server on a loopback port with the given input sink.
+pub async fn start_with(
+    config: ServerConfig,
+    frames: Arc<FrameHub>,
+    input: Arc<dyn InputSink>,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        serve(listener, config, frames, input).await.unwrap();
+    });
+    addr
 }
 
 pub fn config() -> ServerConfig {
