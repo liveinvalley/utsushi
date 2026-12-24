@@ -319,7 +319,9 @@ async fn the_service_survives_its_helper() {
     eprintln!("helper {second} after the kill");
     picture(&mut client, Duration::from_secs(30), "after the kill").await;
 
-    // 4. Freeze the helper.
+    // 4. Freeze the helper, once it has answered pings for a while: the
+    // watchdog is to find a counter that stops, not one that never came.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let threads = freeze(second);
     assert!(threads > 0, "no thread of the helper suspended");
     let frozen = Instant::now();
