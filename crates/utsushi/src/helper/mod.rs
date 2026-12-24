@@ -7,6 +7,8 @@
 //! [`Helpers`] over the real handles, and drives [`Follower`] and
 //! [`Watchdog`].
 
+#![forbid(unsafe_code)]
+
 mod follow;
 mod link;
 mod queue;

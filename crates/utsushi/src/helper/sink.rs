@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
-use tracing::{debug, warn};
+use tracing::{info, warn};
 use utsushi_ipc::control::ServiceMessage;
 
 use super::link::Sender;
@@ -87,7 +87,7 @@ impl PipeSink {
         state.detach();
         state.helper = Some(helper);
         if std::mem::take(&mut state.release) {
-            debug!("release all on the new helper");
+            info!("release all on the new helper");
             state.send(ServiceMessage::ReleaseAll);
         }
         if !state.open.is_empty() {

@@ -42,7 +42,7 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// The defaults of `utsushi-solo`: name `utsushi`, 8 clients, no trusted
+    /// The defaults of the command line: name `utsushi`, 8 clients, no trusted
     /// source, no key log.
     pub fn new(password: Vec<u8>) -> Self {
         Self {

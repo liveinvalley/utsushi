@@ -1,17 +1,24 @@
-//! Capture (DXGI, GDI) and input injection.
+//! The helper (design §5, P2 instruction stage 4): the process in the
+//! console session that captures into the section and injects what the pipe
+//! brings.
 //!
-//! P1 has the capture and input modules only (P1 instruction, stage 5). They
-//! run inside `tools/utsushi-solo`, in the session of the signed-in user; the
-//! helper process of design §5 arrives in P2. Windows only: elsewhere the crate
-//! is empty.
+//! [`process`] is the helper's main; [`capture`] and [`input`] are P1's
+//! modules, adapted. Windows only, but for [`keyboard`], P1's temporary
+//! keyboard mapping, which is platform-independent and tested on Linux.
 
-#![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
 mod error;
+#[cfg(windows)]
 pub mod input;
+pub mod keyboard;
+#[cfg(windows)]
+pub mod process;
 
-pub use capture::{Capture, Geometry};
+#[cfg(windows)]
 pub use error::ApiError;

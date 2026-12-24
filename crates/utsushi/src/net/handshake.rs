@@ -37,6 +37,7 @@ pub(crate) async fn run(
     // checks its delay.
     let mut gate = None;
     let mut waited = false;
+    let mut version_logged = false;
     loop {
         let n = match timeout(HANDSHAKE_READ_TIMEOUT, stream.read(&mut chunk)).await {
             Ok(read) => read?,
@@ -49,6 +50,15 @@ pub(crate) async fn run(
             return Ok(None);
         }
         input.extend_from_slice(&chunk[..n]);
+        if !version_logged && input.len() >= 12 {
+            // The client's ProtocolVersion, as sent: "RFB 003.008\n" gives
+            // "003.008" (P2 instruction §3.6).
+            info!(
+                version = %String::from_utf8_lossy(&input[4..11]).escape_debug(),
+                "client protocol version"
+            );
+            version_logged = true;
+        }
         let step = handshake.step(&input);
         input.drain(..step.consumed);
         if !step.output.is_empty() {
