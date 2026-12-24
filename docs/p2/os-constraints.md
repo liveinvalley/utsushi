@@ -37,7 +37,7 @@ Ordered by what they can break. "Checks" are the stage 5 checks that can show th
 |---|---|---|---|---|---|---|
 | F1 | The console is read, and the first helper started, before the service accepts session notifications. A notification in between is lost. | `os/service.rs:270-275`, `os/supervisor.rs:146` | Notifications go only to a service that accepts `SERVICE_ACCEPT_SESSIONCHANGE`; "a service will only be notified of a user logon if it is fully loaded before the logon attempt is made" ([HandlerEx](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex)) | At boot (check 8) the read gives `0xFFFFFFFF` (console being attached), the follower stays `Idle`, and the console connect arrives before `RUNNING`. No helper starts until the next notification. | Report `RUNNING`, then read the console | P |
 | F2 | While the console is `None`, nothing wakes the follower. | `helper/follow.rs:212-223` | `WTSGetActiveConsoleSessionId` returns `0xFFFFFFFF` while the console "is in the process of being attached or detached" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid)); no page promises another notification afterwards | The last notification of a sign-out is handled while the read still gives `None`. No helper until some later notification (checks 3, 4, 8). | While the console is `None`, read it again every second | N |
-| F3 | A helper killed by the sign-out counts toward the back-off when its exit arrives before `WTS_SESSION_LOGOFF`. | `helper/follow.rs:160-171, 239-247` | No page states the order of the logoff notification and the death of the session's processes. "The shutdown or logoff then proceeds asynchronously" ([ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex)). | Seen in check 3 (B), and at every sign-out on B with the fixed build: the exit came 1.1 to 1.5 s before the notification and was counted ([results/B](results/B/results.md), note 4); the next helper waits the raised delay, and a start into the ending session may count again (at most 30 s). | Owner's decision (section 5, question 2). Option: a `Logoff(s)` while waiting after an exit of a helper of *s* undoes the count and starts at once. | N |
+| F3 | A helper killed by the sign-out counts toward the back-off when its exit arrives before `WTS_SESSION_LOGOFF`. | `helper/follow.rs:160-171, 239-247` | No page states the order of the logoff notification and the death of the session's processes. "The shutdown or logoff then proceeds asynchronously" ([ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex)). | Seen in check 3 (B), and at every sign-out on B with the fixed build: the exit came 1.1 to 1.5 s before the notification and was counted ([results/B](results/B/results.md), note 4); the next helper waits the raised delay, and a start into the ending session may count again (at most 30 s). | **Decided (Owner, 2026-12-24): the procedure of section 2.4.** | N |
 | F4 | When a section cannot be created or passed on, nothing recovers. | `helper/source.rs:155-161` | `CreateFileMappingW` "fails" without enough committable pages ([page](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-createfilemappingw)) | A resolution change under memory pressure. The helper keeps answering pings, so the watchdog never fires, and the picture stays frozen until the next resize. | End the helper as a fault; the follower starts a new one | N |
 | F5 | The result of `ResumeThread` is ignored. | `os/spawn.rs:300` | "If the function fails, the return value is (DWORD) -1" ([page](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-resumethread)) | The helper stays suspended, is logged as started, and is ended 5 s later as `NoHello`. The real error is never logged. | `u32::MAX` is a failed start: terminate, then `StartFailed` | P |
 | F6 | `SetServiceStatus` can run after `SERVICE_STOPPED`. | `os/service.rs:139, 181` | "call SetServiceStatus [with STOPPED] one time only … any subsequent calls can cause the process to crash" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-setservicestatus)) | The network thread fails, and the service reports `STOPPED` while a stop control arrives: `STOP_PENDING` follows `STOPPED`. | Take the status handle when reporting `STOPPED` | P |
@@ -49,7 +49,7 @@ Ordered by what they can break. "Checks" are the stage 5 checks that can show th
 | F12 | The button state is recorded before `SendInput`. | `utsushi-helper/src/input.rs:163` | `SendInput` "returns the number of events that it successfully inserted"; zero when "blocked by another thread" ([page](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)) | After a refused send, the recorded state differs from Windows': a later button-up that was never down. That release is an input event with effects, as in F16: for the right button, a context menu. | Record what was inserted | P |
 | F13 | A move rectangle with negative or empty parts is dropped, not sent as damage. | `utsushi-helper/src/capture/dxgi.rs:436-451` | No page limits the values of a move ([GetFrameMoveRects](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-getframemoverects)) | The client keeps stale pixels in that area until it changes again. | Send the clipped destination as damage, as for moves outside the frame | N |
 | F14 | After `DXGI_ERROR_UNSUPPORTED`, DXGI is tried again only when the desktop or the output's place changes. | `utsushi-helper/src/capture/worker.rs:255-268` | "wait for system notification of desktop switches and mode changes and then call … again" ([DuplicateOutput1](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_5/nf-dxgi1_5-idxgioutput5-duplicateoutput1)) | A mode change that keeps the place (for example a colour depth change). The helper stays on GDI until the next desktop switch. | Also retry every few seconds | N |
-| F15 | While a helper runs, a change of the console session is seen only through `WTS_CONSOLE_CONNECT` or `WTS_CONSOLE_DISCONNECT`, or when the helper exits. | `os/supervisor.rs` (the console is read on a notification, an exit, a failed start, and every second while `None`; not before a start on a wake) | No page promises when a notification arrives ([WM_WTSSESSION_CHANGE](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)) | Measured on B, check 3: the notifications came 29 and 34 s after the read showed the new session. A start into the ending session that lives (as one did at the restart, A8) keeps its helper in the old session until then: no picture for about 30 s. | Read the console before each start on a wake: in check 3, helper 7 started into session 2 at 12:00:04.515, and a read 7 ms later gave session 5. And after `Logoff(s)` of the console session, read the console every second until it changes, as for `None`. | N |
+| F15 | While a helper runs, a change of the console session is seen only through `WTS_CONSOLE_CONNECT` or `WTS_CONSOLE_DISCONNECT`, or when the helper exits. | `os/supervisor.rs` (the console is read on a notification, an exit, a failed start, and every second while `None`; not before a start on a wake) | No page promises when a notification arrives ([WM_WTSSESSION_CHANGE](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)) | Measured on B, check 3: the notifications came 29 and 34 s after the read showed the new session. A start into the ending session that lives (as one did at the restart, A8) keeps its helper in the old session until then: no picture for about 30 s. | **Decided (Owner, 2026-12-24): read the console every second, always (section 2.4, step 1).** This replaces the earlier proposal to read only after a `Logoff`: the logoff notification may itself be late or lost. | N |
 | F16 | `ReleaseAll` sends a release for every modifier and for the left, middle and right buttons, whether down or not. | `utsushi-helper/src/input.rs:185-196`; sent by the service to a new helper, and by the helper to itself when it ends by the pipe (`process/mod.rs:167`) | A release with no press is still an input event: "The DefWindowProc function generates the WM_CONTEXTMENU message when it processes the WM_RBUTTONUP or WM_NCRBUTTONUP message" ([WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)) | Seen on B, check 5 again: Notepad's context menu opened under the pointer. An Alt or Win release alone may also open a menu bar or Start. | **(b), chosen by the Owner (2026-12-24):** the service puts in `ReleaseAll` what the dead helper held (it knows: `helper/sink.rs`), and the helper's own end releases only what its connections hold (a protocol change: codec version 2). Not chosen: (a) release only what Windows has down (`GetAsyncKeyState`): it cannot tell a key the person at the machine holds from one utsushi pressed, and it reads physical buttons while `SendInput` sends logical ones. | P |
 
 ### 2.2 Trusted assumptions, with the test that shows each
@@ -70,6 +70,58 @@ Ordered by what they can break. "Checks" are the stage 5 checks that can show th
 
 - Rotation: "the surface … is always in the un-rotated orientation" ([Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api)). The helper only warns (`capture/dxgi.rs:196-203`). This is a P1 limitation.
 - The service waits on the mutex with no time-out. A helper that is hostile, not just buggy, could hold the mutex while answering pings. This is a question for the trust model, not for the code.
+
+### 2.4 F3 and F15: how the follower handles a sign-out (decided)
+
+Decided by the Owner on 2026-12-24, after the measurements on B ([results/B](results/B/results.md), notes 3 to 5).
+
+**The facts it rests on (B):**
+
+1. The helper is killed 1.1 to 1.5 s before `WTS_SESSION_LOGOFF` arrives (3 of 3).
+2. When the logoff notification arrives, the console is still the old session.
+3. A start into an ending session is refused, or dies within 20 ms, or lives (A8).
+4. Console notifications can be about 30 s late.
+5. The code before this change ignores a console change while it waits out the back-off (`helper/follow.rs`, `Input::Console` in `Waiting`). So the new session waits for the back-off, at most 30 s.
+
+**The procedure:**
+
+1. The console is read every second, always. Notifications only make the reading earlier.
+2. When a helper exits, the exit is counted provisionally, and the next start comes after the usual delay (1 s at first). So a real failure recovers as fast as before.
+3. If a `Logoff(s)` for the helper's session, or a console change away from it, arrives within 3 s of the exit, all provisional counts of that window are undone: the delay returns to its value before the first of those exits.
+4. A session that got a `Logoff` is marked as ending, once per session, for at most 30 s. No helper is started into a marked session, whichever came first, the exit or the logoff. A helper that runs in it is not stopped: it shows the sign-out screen while it lives. The mark ends when the console changes, at a `Logon` of that session, or after 30 s. After the 30 s it is not set again for that session until the console changes or a `Logon` of it arrives.
+5. When the console changes to another session, the old helper is terminated and a helper is started there at once, without back-off.
+
+**Candidates considered, and why not:**
+
+| Candidate | Why not |
+|---|---|
+| (a) Keep counting | The new session waits for the back-off (fact 5), and starts go into the ending session |
+| (b) A later `Logoff(s)` undoes the count and starts at once | The console is still the old session then (fact 2): it starts into the ending session on purpose |
+| (c) Undo on `Logoff` or console change; start at once only if the console differs | The first delay (1 s) ends before the logoff arrives (fact 1), and only the last count is undone |
+| (d) Wait 3 s before any start after an exit | Sound, but a real failure then recovers in 3 s, not 1 s |
+| (e) Classify by exit code | The codes are on no page; `0xc0000142` also comes from a broken install, and not counting it would spin |
+| (f) Ask the session's state at the exit | Whether it changes during a sign-out is on no page |
+| (g) The helper reports the sign-out | Needs a window (A6), and whether a SYSTEM process gets the message is on no page |
+| (h) No back-off | A helper that fails at start would restart every second, for ever |
+
+**Adversarial review of the procedure.** The model: notifications may be missing, late, out of order or repeated.
+
+- Found and fixed in the steps above:
+  - a late or lost `Logoff` would leave a living helper in the old session, hence step 1 (always read);
+  - two exits before the `Logoff` (helpers 5 and 6 of check 3), hence "all provisional counts" in step 3;
+  - a repeated `Logoff(s)` would renew the mark for ever, hence "once per session" in step 4.
+- Held:
+  - a real failure (as check 5) recovers in 1 s and is counted;
+  - a helper that fails at every start is counted every time, and the delay grows;
+  - a `Logoff` of another session changes nothing;
+  - a failure that coincides with a sign-out or a switch is not counted once, which is harmless;
+  - a restart (check 8) goes as before.
+- Remaining risks:
+  - A start into an ending session that hangs. None was seen (A8, a test only). The code before this change has the same risk.
+  - The 3 s window rests on B's 1.1 to 1.5 s only. Beyond it, one exit more is counted, as before this change.
+  - A sign-out that takes more than 30 s: after the mark ends, starts go into the ending session, with back-off up to 30 s, as before this change.
+
+To test on hardware at the next opportunity (check 3 again): no start into the ending session after the `logoff` line, a helper in the new session within 1 s of the console reading that shows it, and `next_delay_s` not raised.
 
 ## 3. Constraint tables
 
@@ -216,7 +268,7 @@ In scope, as the Owner asked: the helper's life and the following of the console
 | L-5 | No helper is started while another helper process exists (has not exited). After stop, every job is closed, so no helper process remains. | 3.1 TerminateProcess, job close |
 | L-6 | A job is closed only after its helper has exited, or at stop. | 3.1 job |
 | L-7 | The status is reported only after registration. No controls are accepted while start is pending. Nothing is reported after `STOPPED`. The console is read only after session notifications are accepted. After a failure, `STOPPED` carries a non-zero exit code. | 3.3, 3.6, F1, F6, F7 |
-| L-8 | Whatever the order of notifications, exits and console readings: while the console is `None`, a reading is pending within 1 s; while the console is some *s* and no helper runs, a start in *s* is pending within 30 s. Every start uses a console reading made after the last input that could change it. | 3.3, 3.6, F2, F15 |
+| L-8 | Whatever the order of notifications, exits and console readings: while the console is `None`, a reading is pending within 1 s; the console reading in use is never older than 1 s; while the console is some *s* and no helper runs, a start in *s* is pending within 30 s, or, if *s* is marked as ending, within 30 s of the end of the mark, which itself lasts at most 30 s and is set once per session; no start goes into a marked session. A sign-out exit is not counted (2.4). | 2.4, 3.3, 3.6, F2, F3, F15 |
 | L-9 | A section handle is closed remotely only if it was duplicated into the current helper and never handed to the writer. | 3.2 DuplicateHandle |
 | L-10 | A lock acquired as abandoned gives no data to the frame. | 3.2 mutex |
 
@@ -238,7 +290,7 @@ These properties go beyond that scope. They are rated high in section 3, and the
 
 ### 4.4 Code changes the proof needs
 
-- F1, F2, F5, F6, F7 and F15 are needed for L-7, L-8 and L-2 to hold. F12 and F16 are needed for H-1. F3 changes L-8's back-off only if the Owner chooses the option.
+- F1, F2, F5, F6, F7 and F15 are needed for L-7, L-8 and L-2 to hold. F12 and F16 are needed for H-1. F3 and F15 change the follower as section 2.4 says; L-8 is stated for that.
 - Moving `Follower` changes no behaviour. Its stage 3 tests move with it.
 
 ### 4.5 Which properties guard against bugs of the F16 kind
@@ -256,8 +308,6 @@ F16 is a call that met every precondition and whose effect the design took to be
 ## 5. Questions for the Owner
 
 1. **Fixes.** May F1, F2 and F4 to F14 be fixed now, in one pull request, before checks 3 to 6 and 8 continue? F1 and F2 can break checks 3, 4 and 8. The tests for F10, A2, A7 and A9 (log lines, and the handle count in CI) would come with it.
-2. **F3, the logoff that arrives after the exit.** There are two options.
-   - (a) Keep the current rule: the exit counts, and the follower waits at most 30 s.
-   - (b) A later `Logoff(s)` undoes the count and starts at once.
+2. **F3, the logoff that arrives after the exit.** *Decided (2026-12-24): the procedure of section 2.4, which also replaces F15's proposal.*
 3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3. *Decided (2026-12-24): H-1 (with the release rule), H-2 and H-3 are in scope, and L-7 and L-8 have the additions of 4.5.*
 4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row.
