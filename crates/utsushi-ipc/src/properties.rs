@@ -17,6 +17,16 @@ fn shape_type() -> impl Strategy<Value = PointerShapeType> {
     ]
 }
 
+fn held_key() -> impl Strategy<Value = HeldKey> {
+    (any::<u32>(), any::<Option<u32>>(), any::<bool>()).prop_map(|(keysym, scancode, shortcut)| {
+        HeldKey {
+            keysym,
+            scancode,
+            shortcut,
+        }
+    })
+}
+
 fn text() -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(any::<u8>(), 0..=MAX_LOG_TEXT)
 }
@@ -118,7 +128,11 @@ fn service_message() -> impl Strategy<Value = ServiceMessage> {
             }
         ),
         any::<u64>().prop_map(|connection| ServiceMessage::ConnectionClosed { connection }),
-        Just(ServiceMessage::ReleaseAll),
+        (
+            prop::collection::vec(held_key(), 0..=MAX_HELD_KEYS),
+            any::<u8>()
+        )
+            .prop_map(|(keys, buttons)| ServiceMessage::ReleaseAll { keys, buttons }),
         Just(ServiceMessage::Shutdown),
     ]
 }

@@ -7,6 +7,8 @@
 //! of the right button, for one, opens a context menu even if the button was
 //! not down.
 
+use utsushi::helper::HELD_BUTTONS as HELD;
+
 /// Bit `n` of a mask is button `n + 1`.
 pub const LEFT: u8 = 1 << 0;
 pub const MIDDLE: u8 = 1 << 1;
@@ -15,9 +17,6 @@ pub const WHEEL_UP: u8 = 1 << 3;
 pub const WHEEL_DOWN: u8 = 1 << 4;
 pub const WHEEL_LEFT: u8 = 1 << 5;
 pub const WHEEL_RIGHT: u8 = 1 << 6;
-
-/// Buttons that stay down until released; the others are wheel steps.
-pub const HELD: u8 = LEFT | MIDDLE | RIGHT;
 
 /// One button to press or release. A wheel button is only pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +51,11 @@ impl ConnectionButtons {
         let released = self.down & !mask;
         self.mask = mask;
         bits(pressed, true).chain(bits(released, false)).collect()
+    }
+
+    /// Takes over buttons that the last helper left down.
+    pub fn adopt(&mut self, buttons: u8) {
+        self.down |= buttons & HELD;
     }
 
     /// Everything still held, released.
@@ -101,6 +105,14 @@ mod tests {
         assert_eq!(b.release_all(), [release(RIGHT)]);
         b.injected(&b.release_all());
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn adopted_buttons_are_released_and_wheels_are_not() {
+        let mut b = ConnectionButtons::default();
+        b.adopt(LEFT | WHEEL_UP | 0x80);
+        assert_eq!(b.release_all(), [release(LEFT)]);
+        assert_eq!(HELD, LEFT | MIDDLE | RIGHT);
     }
 
     #[test]

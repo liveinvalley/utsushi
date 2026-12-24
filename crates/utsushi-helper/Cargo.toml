@@ -6,15 +6,17 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Windows only: on other platforms the binary is a stub and the library holds
-# only the platform-independent keyboard mapping, so that the workspace still
-# builds and tests on Linux.
+# Windows only but for the keyboard mapping and the button masks: on other
+# platforms the binary is a stub and the library holds only those, so that the
+# workspace still builds and tests on Linux.
+[dependencies]
+utsushi = { path = "../utsushi" }
+utsushi-ipc = { path = "../utsushi-ipc" }
+
 [target.'cfg(windows)'.dependencies]
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
-utsushi = { path = "../utsushi" }
 utsushi-fb = { path = "../utsushi-fb" }
-utsushi-ipc = { path = "../utsushi-ipc" }
 windows = { version = "=0.101.0", features = [
     "Wdk_Foundation",
     "Win32_Graphics_Direct3D",
@@ -30,3 +32,6 @@ windows = { version = "=0.101.0", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

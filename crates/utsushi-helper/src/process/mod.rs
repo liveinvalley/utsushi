@@ -163,9 +163,13 @@ pub fn main() -> ExitCode {
             EXIT_PIPE
         }
     };
-    // Nothing a client holds stays pressed after the helper ends.
-    injector.queue(InputCommand::ReleaseAll);
-    thread::sleep(Duration::from_millis(100));
+    // Nothing a client holds stays pressed after the service has ended. After
+    // a fault the service goes on, and the next helper releases what this one
+    // held; released here too, it would be released twice.
+    if code == 0 {
+        injector.queue(InputCommand::End);
+        thread::sleep(Duration::from_millis(100));
+    }
     exit(code)
 }
 
@@ -249,6 +253,8 @@ fn deliver(
         ServiceMessage::ConnectionClosed { connection } => {
             injector.queue(InputCommand::Closed(ConnectionId(connection)))
         }
-        ServiceMessage::ReleaseAll => injector.queue(InputCommand::ReleaseAll),
+        ServiceMessage::ReleaseAll { keys, buttons } => {
+            injector.queue(InputCommand::ReleaseAll { keys, buttons })
+        }
     }
 }

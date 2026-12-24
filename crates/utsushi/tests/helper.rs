@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use utsushi::helper::Fault;
-use utsushi::net::SourceEvent;
+use utsushi::net::{ConnectionId, InputSink, SourceEvent};
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{HelperMessage, ServiceMessage};
+use utsushi_ipc::control::{HeldKey, HelperMessage, ServiceMessage};
 
 use support::client::{Client, FORMATS};
 use support::helper::{FakeHelper, Harness};
@@ -241,7 +241,17 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
     second.drain();
     assert_eq!(
         others(&second),
-        [ServiceMessage::ReleaseAll, ServiceMessage::StartCapture]
+        [
+            ServiceMessage::ReleaseAll {
+                keys: vec![HeldKey {
+                    keysym: 0xffe1,
+                    scancode: None,
+                    shortcut: false
+                }],
+                buttons: 0
+            },
+            ServiceMessage::StartCapture
+        ]
     );
     c.read_update().await.expect("update");
     c.check(&second.model);
@@ -315,4 +325,68 @@ async fn a_helper_without_a_section_is_ended() {
     let (third, _) = first_publish(&h, 9, 9, 3);
     assert_eq!(second.faults(), [Fault::NoSection]);
     shows(&mut c, &third.model).await;
+}
+
+/// `ReleaseAll` carries what the last helper of that session held, and nothing
+/// else (P2 stage 5, finding F16).
+#[test]
+fn release_all_carries_what_was_held_in_that_session() {
+    let h = Harness::new(FrameSize::new(8, 8));
+    let (a, b) = (ConnectionId(1), ConnectionId(2));
+    let release_alls = |helper: &mut FakeHelper| -> Vec<ServiceMessage> {
+        helper.drain();
+        let mut m = others(helper);
+        m.retain(|m| matches!(m, ServiceMessage::ReleaseAll { .. }));
+        m
+    };
+    let held = |keysym, scancode, shortcut| HeldKey {
+        keysym,
+        scancode,
+        shortcut,
+    };
+
+    let mut first = h.start_in(1, 8, 8, 1);
+    assert_eq!(release_alls(&mut first), []);
+    h.sink.key(a, 0x62, true);
+    h.sink.key(a, 0xffe3, true); // Control
+    h.sink.key(a, 0x61, true);
+    h.sink.key(a, 0x61, true); // repeated
+    h.sink.key(a, 0x63, true);
+    h.sink.key(a, 0x63, false);
+    h.sink.extended_key(b, 0x61, 0x1e, true);
+    h.sink.extended_key(b, 0x7a, 0x2c, true);
+    // Released by its scancode, whatever the keysym.
+    h.sink.extended_key(b, 0x5a, 0x2c, false);
+    h.sink.key(b, 0x62, true); // also held by the other connection
+    h.sink.pointer(a, 1, 1, 0b1001); // left, and a wheel step
+    h.sink.pointer(b, 1, 1, 0b0100);
+    h.sink.detach();
+    // Pressed without a helper: never reaches one.
+    h.sink.key(a, 0x64, true);
+
+    // Another session: nothing is down there.
+    let mut second = h.start_in(2, 8, 8, 2);
+    assert_eq!(release_alls(&mut second), []);
+    h.sink.key(a, 0x65, true);
+    h.sink.key(a, 0x65, false);
+    h.sink.pointer(a, 1, 1, 0);
+    h.sink.detach();
+
+    // Back in the first one, once.
+    let mut third = h.start_in(1, 8, 8, 3);
+    assert_eq!(
+        release_alls(&mut third),
+        [ServiceMessage::ReleaseAll {
+            keys: vec![
+                held(0x61, None, true),
+                held(0xffe3, None, false),
+                held(0x62, None, false),
+                held(0x61, Some(0x1e), false),
+            ],
+            buttons: 0b101,
+        }]
+    );
+    h.sink.detach();
+    let mut fourth = h.start_in(1, 8, 8, 4);
+    assert_eq!(release_alls(&mut fourth), []);
 }

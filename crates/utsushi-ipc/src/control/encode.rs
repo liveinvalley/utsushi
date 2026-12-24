@@ -342,6 +342,67 @@ fn encode_service_connection_closed(m: &ServiceMessage, out: &mut Vec<u8>) {
     }
 }
 
+verus! {
+
+/// Appends the keys of a `ReleaseAll`.
+fn push_held_keys(out: &mut Vec<u8>, keys: &[HeldKey])
+    ensures
+        final(out)@ == old(out)@ + held_keys_bytes(keys@),
+{
+    let ghost before = out@;
+    let mut i: usize = 0;
+    proof {
+        assert(out@ =~= before + held_keys_bytes(keys@.take(0)));
+    }
+    while i < keys.len()
+        invariant
+            i <= keys.len(),
+            out@ == before + held_keys_bytes(keys@.take(i as int)),
+        decreases keys.len() - i,
+    {
+        let key = keys[i];
+        let ghost start = out@;
+        push_u32(out, key.keysym);
+        let (code, present): (u32, u8) = match key.scancode {
+            Some(c) => (c, 2),
+            None => (0, 0),
+        };
+        push_u32(out, code);
+        out.push(present + if key.shortcut { 1 } else { 0 });
+        proof {
+            let done = keys@.take(i as int + 1);
+            assert(done.drop_last() =~= keys@.take(i as int));
+            assert(done.last() == key);
+            assert(out@ =~= start + held_key_bytes(key));
+            assert(out@ =~= before + held_keys_bytes(done));
+        }
+        i += 1;
+    }
+    proof {
+        assert(keys@.take(i as int) =~= keys@);
+    }
+}
+
+} // verus!
+
+#[verus_spec(
+    requires
+        m is ReleaseAll,
+        service_valid(*m),
+    ensures
+        final(out)@ == old(out)@ + service_encoding(*m),
+)]
+fn encode_service_release_all(m: &ServiceMessage, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    if let ServiceMessage::ReleaseAll { keys, buttons } = m {
+        proof! { super::decode::lemma_held_keys_len(keys@); }
+        push_header(out, 9, (1 + HELD_KEY_LEN * keys.len()) as u32);
+        out.push(*buttons);
+        push_held_keys(out, keys.as_slice());
+        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    }
+}
+
 #[verus_verify]
 impl HelperMessage {
     /// Appends the encoding of the message to `out`.
@@ -370,6 +431,8 @@ impl HelperMessage {
 impl ServiceMessage {
     /// Appends the encoding of the message to `out`.
     #[verus_spec(
+        requires
+            service_valid(*self),
         ensures
             final(out)@ == old(out)@ + service_encoding(*self),
     )]
@@ -396,10 +459,7 @@ impl ServiceMessage {
                 push_header(out, 5, 0);
                 proof! { assert(out@ =~= before + service_encoding(*self)); }
             }
-            ServiceMessage::ReleaseAll => {
-                push_header(out, 9, 0);
-                proof! { assert(out@ =~= before + service_encoding(*self)); }
-            }
+            ServiceMessage::ReleaseAll { .. } => encode_service_release_all(self, out),
             ServiceMessage::Shutdown => {
                 push_header(out, 10, 0);
                 proof! { assert(out@ =~= before + service_encoding(*self)); }
