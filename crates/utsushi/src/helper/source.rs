@@ -155,7 +155,10 @@ impl<H: Helpers> SectionSource<H> {
         let (mut section, handle) = match link.create_section(layout) {
             Ok(created) => created,
             Err(e) => {
+                // The next helper reports its size again, and so gets another
+                // try; the back-off spaces them.
                 error!(error = %e, width, height, "creating a section failed");
+                link.sender().terminate(Fault::NoSection);
                 return;
             }
         };
@@ -236,6 +239,10 @@ impl<H: Helpers> SectionSource<H> {
             HelperMessage::Error { code, text } => {
                 let text = String::from_utf8_lossy(&text);
                 error!(code = format_args!("{code:#010x}"), "helper error: {text}");
+                // It cannot use its section: the only failure it reports.
+                if let Some(link) = &self.link {
+                    link.sender().terminate(Fault::NoSection);
+                }
                 None
             }
         }

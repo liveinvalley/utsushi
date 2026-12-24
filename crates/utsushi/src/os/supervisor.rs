@@ -29,9 +29,9 @@ use crate::helper::{
 /// How long the service waits for its helper after `Shutdown` (stage 4).
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
-/// While there is no console session, how often it is read again. No
-/// notification is promised after the console is attached (P2 stage 5,
-/// finding F2).
+/// How often the console session is read. No notification of a change is
+/// promised, and they came up to 34 s late (P2 stage 5, findings F2 and F15);
+/// they only make the reading earlier.
 const CONSOLE_POLL: Duration = Duration::from_secs(1);
 
 /// What the supervisor is told.
@@ -69,6 +69,9 @@ fn session_event(kind: u32) -> &'static str {
         _ => "other",
     }
 }
+
+/// `WTS_SESSION_LOGON`.
+const WTS_SESSION_LOGON: u32 = 5;
 
 /// `WTS_SESSION_LOGOFF`.
 const WTS_SESSION_LOGOFF: u32 = 6;
@@ -112,6 +115,8 @@ pub struct Supervisor {
     wake: Option<Duration>,
     /// The console as last read; `None` before the first read.
     last_console: Option<Option<u32>>,
+    /// When to read the console next: [`CONSOLE_POLL`] after the last time.
+    read_console_at: Duration,
 }
 
 impl Supervisor {
@@ -135,6 +140,7 @@ impl Supervisor {
             epoch: Instant::now(),
             wake: None,
             last_console: None,
+            read_console_at: Duration::ZERO,
         }
     }
 
@@ -144,6 +150,7 @@ impl Supervisor {
 
     /// Reads the console session, and logs it when it changed.
     fn console(&mut self) -> Option<u32> {
+        self.read_console_at = self.now() + CONSOLE_POLL;
         let c = console();
         if self.last_console != Some(c) {
             info!(console = ?c, previous = ?self.last_console.flatten(), "console session");
@@ -152,13 +159,25 @@ impl Supervisor {
         c
     }
 
-    /// The next time to wake: the follower's, or the console poll.
-    fn deadline(&self) -> Option<Duration> {
-        let poll = (self.last_console == Some(None)).then(|| self.now() + CONSOLE_POLL);
-        match (self.wake, poll) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+    /// Does what is due now: reads the console, wakes the follower. The
+    /// console is read before a wake-up too, since that may start a helper.
+    fn due(&mut self) {
+        let now = self.now();
+        let wake = self.wake.is_some_and(|at| now >= at);
+        if wake || now >= self.read_console_at {
+            let c = self.console();
+            self.feed(Input::Console(c));
         }
+        if wake {
+            self.wake = None;
+            self.feed(Input::Time);
+        }
+    }
+
+    /// The next time something is due.
+    fn deadline(&self) -> Duration {
+        self.wake
+            .map_or(self.read_console_at, |at| at.min(self.read_console_at))
     }
 
     /// Runs until [`Event::Stop`]; then stops the helper.
@@ -174,31 +193,16 @@ impl Supervisor {
         info!(console = ?c, "following the console session");
         self.feed(Input::Console(c));
         loop {
-            let event = match self.deadline() {
-                Some(at) => match self.events.recv_timeout(at.saturating_sub(self.now())) {
-                    Ok(e) => Some(e),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                },
-                None => match self.events.recv() {
-                    Ok(e) => Some(e),
-                    Err(_) => return,
-                },
+            // Before the next event, so that no run of events delays it.
+            self.due();
+            let left = self.deadline().saturating_sub(self.now());
+            let event = match self.events.recv_timeout(left) {
+                Ok(e) => e,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
             };
             match event {
-                None => {
-                    if self.wake.is_some_and(|at| self.now() >= at) {
-                        self.wake = None;
-                        self.feed(Input::Time);
-                    }
-                    if self.last_console == Some(None) {
-                        let c = self.console();
-                        if c.is_some() {
-                            self.feed(Input::Console(c));
-                        }
-                    }
-                }
-                Some(Event::Session { kind, session }) => {
+                Event::Session { kind, session } => {
                     let c = self.console();
                     info!(
                         event = session_event(kind),
@@ -206,18 +210,20 @@ impl Supervisor {
                         console = ?c,
                         "session change"
                     );
-                    if kind == WTS_SESSION_LOGOFF {
-                        self.feed(Input::Logoff(session));
+                    match kind {
+                        WTS_SESSION_LOGON => self.feed(Input::Logon(session)),
+                        WTS_SESSION_LOGOFF => self.feed(Input::Logoff(session)),
+                        _ => {}
                     }
                     self.feed(Input::Console(c));
                 }
-                Some(Event::Exited { id, code }) => self.exited(id, code),
-                Some(Event::Fault { id, fault }) => {
+                Event::Exited { id, code } => self.exited(id, code),
+                Event::Fault { id, fault } => {
                     if self.current.as_ref().is_some_and(|c| c.id == id) {
                         self.feed(Input::Fault(fault));
                     }
                 }
-                Some(Event::Stop) => {
+                Event::Stop => {
                     self.stop();
                     return;
                 }
@@ -250,7 +256,18 @@ impl Supervisor {
 
     fn feed(&mut self, input: Input) {
         let now = self.now();
-        for action in self.follower.handle(now, input) {
+        let (delay, ending) = (self.follower.delay(), self.follower.ending(now));
+        let actions = self.follower.handle(now, input);
+        if matches!(input, Input::Console(_) | Input::Logoff(_)) && self.follower.delay() < delay {
+            info!(
+                next_delay_s = self.follower.delay().as_secs(),
+                "the last exits do not count: the session signed out, or the console left it"
+            );
+        }
+        if ending.is_none() && self.follower.ending(now).is_some() {
+            info!("the console session is signing out: no helper is started in it");
+        }
+        for action in actions {
             match action {
                 Action::Start(session) => {
                     if let Err(e) = self.start(session) {

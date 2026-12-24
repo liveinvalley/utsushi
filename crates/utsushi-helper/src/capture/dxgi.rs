@@ -330,12 +330,7 @@ impl Duplication {
             return Ok(Picture::Full { size, pixels });
         }
 
-        let (moves, mut dirty) = self.metadata(info.TotalMetadataBufferSize, size)?;
-        // A move whose rectangles are not inside the frame is sent as damage.
-        let (moves, outside): (Vec<_>, Vec<_>) = moves
-            .into_iter()
-            .partition(|m| m.src.is_inside(size) && m.dst().is_inside(size));
-        dirty.extend(outside.iter().filter_map(|m| m.dst().clip(size)));
+        let (moves, dirty) = self.metadata(info.TotalMetadataBufferSize, size)?;
         let rects: Vec<Rect> = moves
             .iter()
             .map(Move::dst)
@@ -413,7 +408,8 @@ impl Duplication {
         Ok(patches)
     }
 
-    /// Move and dirty rectangles of the held frame, clipped to the frame.
+    /// Move and dirty rectangles of the held frame, all inside the frame
+    /// (see [`changes`]).
     fn metadata(&self, total: u32, size: FrameSize) -> Res<(Vec<Move>, Vec<Rect>)> {
         if total == 0 {
             return Ok((Vec::new(), Vec::new()));
@@ -444,24 +440,7 @@ impl Duplication {
                 .api("IDXGIOutputDuplication::GetFrameDirtyRects")?;
             dirty.truncate(used as usize / size_of::<RECT>());
         }
-        let moves = moves
-            .iter()
-            .filter_map(|m| {
-                let d = &m.DestinationRect;
-                let (w, h) = (d.right - d.left, d.bottom - d.top);
-                let (sx, sy) = (m.SourcePoint.x, m.SourcePoint.y);
-                if w <= 0 || h <= 0 || sx < 0 || sy < 0 || d.left < 0 || d.top < 0 {
-                    return None;
-                }
-                Some(Move {
-                    src: Rect::new(sx as u32, sy as u32, w as u32, h as u32),
-                    dst_x: d.left as u32,
-                    dst_y: d.top as u32,
-                })
-            })
-            .collect();
-        let dirty = dirty.iter().filter_map(|r| clip(r, size)).collect();
-        Ok((moves, dirty))
+        Ok(changes(&moves, &dirty, size))
     }
 
     fn shape(&self, size: u32) -> Res<Option<CursorShape>> {
@@ -520,4 +499,123 @@ fn clip(r: &RECT, size: FrameSize) -> Option<Rect> {
             (bottom - top) as u32,
         )
     })
+}
+
+/// What Windows reports as changed, for its part inside the frame. Every
+/// destination of a move and every dirty rectangle is in the result: a move
+/// that cannot be sent as one, because a part of it lies outside the frame,
+/// becomes damage (P2 stage 5, finding F13).
+fn changes(
+    moves: &[DXGI_OUTDUPL_MOVE_RECT],
+    dirty: &[RECT],
+    size: FrameSize,
+) -> (Vec<Move>, Vec<Rect>) {
+    let mut inside = Vec::new();
+    let mut damage = Vec::new();
+    for m in moves {
+        let d = &m.DestinationRect;
+        let Some(dst) = clip(d, size) else {
+            continue;
+        };
+        // Whole, so that the source has the same size.
+        let whole = (i64::from(d.left), i64::from(d.top)) == (i64::from(dst.x), i64::from(dst.y))
+            && i64::from(d.right) == i64::from(dst.x) + i64::from(dst.w)
+            && i64::from(d.bottom) == i64::from(dst.y) + i64::from(dst.h);
+        let src = match (
+            u32::try_from(m.SourcePoint.x),
+            u32::try_from(m.SourcePoint.y),
+        ) {
+            (Ok(x), Ok(y)) => Some(Rect::new(x, y, dst.w, dst.h)),
+            _ => None,
+        };
+        match src.filter(|src| whole && src.is_inside(size)) {
+            Some(src) => inside.push(Move {
+                src,
+                dst_x: dst.x,
+                dst_y: dst.y,
+            }),
+            None => damage.push(dst),
+        }
+    }
+    damage.extend(dirty.iter().filter_map(|r| clip(r, size)));
+    (inside, damage)
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::POINT;
+
+    use super::*;
+
+    const SIZE: FrameSize = FrameSize::new(100, 50);
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn moved(x: i32, y: i32, to: RECT) -> DXGI_OUTDUPL_MOVE_RECT {
+        DXGI_OUTDUPL_MOVE_RECT {
+            SourcePoint: POINT { x, y },
+            DestinationRect: to,
+        }
+    }
+
+    #[test]
+    fn a_move_inside_the_frame_stays_a_move() {
+        let (moves, damage) = changes(&[moved(0, 10, rect(0, 0, 100, 40))], &[], SIZE);
+        assert_eq!(
+            moves,
+            [Move {
+                src: Rect::new(0, 10, 100, 40),
+                dst_x: 0,
+                dst_y: 0
+            }]
+        );
+        assert_eq!(damage, []);
+    }
+
+    #[test]
+    fn any_other_move_becomes_damage_of_its_destination() {
+        let whole = rect(10, 10, 30, 20);
+        let inside = Rect::new(10, 10, 20, 10);
+        for (m, expected) in [
+            // The source is partly outside, on each side.
+            (moved(-1, 0, whole), inside),
+            (moved(0, -1, whole), inside),
+            (moved(81, 0, whole), inside),
+            (moved(0, 41, whole), inside),
+            (moved(i32::MAX, i32::MAX, whole), inside),
+            // The destination is partly outside.
+            (moved(0, 0, rect(-5, -5, 20, 10)), Rect::new(0, 0, 20, 10)),
+            (moved(0, 0, rect(90, 45, 110, 60)), Rect::new(90, 45, 10, 5)),
+            (
+                moved(0, 0, rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX)),
+                Rect::new(0, 0, 100, 50),
+            ),
+        ] {
+            assert_eq!(changes(&[m], &[], SIZE), (vec![], vec![expected]), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_inside_the_frame_gives_nothing() {
+        let outside = [
+            rect(0, 0, 0, 10),
+            rect(10, 10, 5, 20),
+            rect(100, 0, 120, 10),
+            rect(-20, -20, -10, -10),
+        ];
+        let moves = outside.map(|r| moved(0, 0, r));
+        assert_eq!(changes(&moves, &outside, SIZE), (vec![], vec![]));
+        // Dirty rectangles are clipped too.
+        assert_eq!(
+            changes(&[], &[rect(-1, 40, 5, 60)], SIZE),
+            (vec![], vec![Rect::new(0, 40, 5, 10)])
+        );
+    }
 }

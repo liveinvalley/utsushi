@@ -73,6 +73,7 @@ pub struct FakeLink {
     sender: Sender,
     registry: Registry,
     abandoned: Arc<AtomicBool>,
+    no_memory: Arc<AtomicBool>,
 }
 
 impl HelperLink for FakeLink {
@@ -87,6 +88,9 @@ impl HelperLink for FakeLink {
     }
 
     fn create_section(&mut self, layout: Layout) -> io::Result<(FakeSection, u64)> {
+        if self.no_memory.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
         let mem = Arc::new(Mutex::new(VecSection::new(layout.section_size())));
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
         self.registry
@@ -191,6 +195,7 @@ impl Harness {
         });
         let registry = Registry::default();
         let abandoned = Arc::new(AtomicBool::new(false));
+        let no_memory = Arc::new(AtomicBool::new(false));
         let sender = Sender::new(Arc::clone(&outbox), terminate.clone());
         assert!(inbox.push(HelperMessage::Hello {
             codec_version: CODEC_VERSION,
@@ -205,6 +210,7 @@ impl Harness {
                 sender,
                 registry: Arc::clone(&registry),
                 abandoned: Arc::clone(&abandoned),
+                no_memory: Arc::clone(&no_memory),
             })
             .unwrap();
         FakeHelper {
@@ -213,6 +219,7 @@ impl Harness {
             outbox,
             registry,
             abandoned,
+            no_memory,
             section: None,
             received: Vec::new(),
             terminate,
@@ -229,6 +236,8 @@ pub struct FakeHelper {
     outbox: Arc<Outbox<ServiceMessage>>,
     registry: Registry,
     abandoned: Arc<AtomicBool>,
+    /// Creating a section fails while this is set.
+    pub no_memory: Arc<AtomicBool>,
     section: Option<(Arc<Mutex<VecSection>>, SectionWriter, u32)>,
     /// Every message the service has sent it, in order.
     pub received: Vec<ServiceMessage>,

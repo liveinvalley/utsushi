@@ -18,7 +18,8 @@ mod watchdog;
 mod wire;
 
 pub use follow::{
-    Action, ExitCounted, FIRST_DELAY, Follower, Input, MAX_DELAY, RESET_AFTER, State, StopCause,
+    Action, ExitCounted, FIRST_DELAY, Follower, Input, MAX_DELAY, MAX_ENDING, PROVISIONAL,
+    RESET_AFTER, State, StopCause,
 };
 pub use link::{
     Fault, Heartbeat, HelperLink, Helpers, SectionHandle, Sender, Terminate, deliver_to,

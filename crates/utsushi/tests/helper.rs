@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use utsushi::helper::Fault;
@@ -286,4 +287,32 @@ async fn a_bad_size_or_codec_version_ends_the_helper() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(bad.faults(), [Fault::Invalid]);
+}
+
+/// A helper that cannot be given a section is ended, so that the next one
+/// gets another try, instead of a picture that stays frozen (P2 stage 5,
+/// finding F4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_without_a_section_is_ended() {
+    let (h, addr) = harness().await;
+    let (helper, _) = first_publish(&h, 8, 8, 1);
+    let mut c = client(addr).await;
+    helper.no_memory.store(true, Ordering::Release);
+    helper.say(HelperMessage::Resized {
+        width: 9,
+        height: 9,
+    });
+    // The next helper's first picture reaches the same connection.
+    let (second, _) = first_publish(&h, 9, 9, 2);
+    assert_eq!(helper.faults(), [Fault::NoSection]);
+    shows(&mut c, &second.model).await;
+
+    // The helper reports that it cannot use the section.
+    second.say(HelperMessage::Error {
+        code: 8,
+        text: b"mapping section 2".to_vec(),
+    });
+    let (third, _) = first_publish(&h, 9, 9, 3);
+    assert_eq!(second.faults(), [Fault::NoSection]);
+    shows(&mut c, &third.model).await;
 }

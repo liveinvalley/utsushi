@@ -5,7 +5,8 @@
 //! and so again after every desktop switch, sends every input. It runs the
 //! temporary keyboard mapping of P1 ([`crate::keyboard`]), which needs the
 //! session's keyboard layout, and keeps per connection the keys and buttons
-//! it holds, to release them when the connection closes.
+//! it holds, to release them when the connection closes. It records what
+//! `SendInput` inserted, not what was asked for (P2 stage 5, finding F12).
 //!
 //! The pipe's reader thread hands it commands through a bounded queue and
 //! never waits on it (P2 instruction §3.4 rule 1): [`Injector::queue`]
@@ -22,43 +23,16 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::buttons::{
+    Button, ConnectionButtons, LEFT, MIDDLE, RIGHT, WHEEL_DOWN, WHEEL_LEFT, WHEEL_RIGHT, WHEEL_UP,
+};
 use crate::capture::Geometry;
 use crate::desktop::Attached;
-use crate::keyboard::{ConnectionKeys, Injection, vk};
+use crate::keyboard::{ConnectionKeys, Injection, Step, vk};
 
 /// Commands the queue holds: some seconds of a client's input (P2
 /// specifications §5).
 pub const INPUT_QUEUE: usize = 1024;
-
-/// One key as the system receives it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Key {
-    /// A set 1 (XT) scancode; `extended` adds the 0xE0 prefix.
-    Scancode { code: u16, extended: bool },
-    /// A virtual key; keys that need it get the extended flag.
-    Virtual(u16),
-    /// One UTF-16 code unit (`KEYEVENTF_UNICODE`).
-    Unicode(u16),
-}
-
-fn key_of(injection: Injection) -> Key {
-    match injection {
-        Injection::Scancode { code, extended } => Key::Scancode { code, extended },
-        Injection::Virtual(vk) => Key::Virtual(vk),
-        Injection::Unicode(unit) => Key::Unicode(unit),
-    }
-}
-
-/// Mouse buttons of an RFB button mask: bit `n` is button `n + 1`.
-const LEFT: u8 = 1 << 0;
-const MIDDLE: u8 = 1 << 1;
-const RIGHT: u8 = 1 << 2;
-const WHEEL_UP: u8 = 1 << 3;
-const WHEEL_DOWN: u8 = 1 << 4;
-const WHEEL_LEFT: u8 = 1 << 5;
-const WHEEL_RIGHT: u8 = 1 << 6;
-/// Buttons that stay down until released; the others are wheel steps.
-const HELD: u8 = LEFT | MIDDLE | RIGHT;
 
 /// The modifier keys `ReleaseAll` releases.
 const MODIFIERS: [u16; 8] = [
@@ -130,27 +104,32 @@ struct Inject {
     geometry: Geometry,
     sender: Delivery,
     keyboards: HashMap<ConnectionId, ConnectionKeys>,
-    /// The button mask each connection last sent.
-    buttons: HashMap<ConnectionId, u8>,
+    buttons: HashMap<ConnectionId, ConnectionButtons>,
 }
 
 impl Inject {
-    fn keys(&mut self, injections: impl IntoIterator<Item = (Injection, bool)>) {
-        let inputs: Vec<INPUT> = injections
-            .into_iter()
-            .map(|(i, down)| key_input(key_of(i), down))
+    /// Injects key steps of a connection, and records those that went in.
+    fn keys(&mut self, conn: ConnectionId, steps: &[Step], layout: HKL) {
+        let inputs: Vec<INPUT> = steps
+            .iter()
+            .map(|s| key_input(s.injection, s.down, layout))
             .collect();
-        self.sender.send(&inputs);
+        let sent = self.sender.send(&inputs);
+        if let Some(keys) = self.keyboards.get_mut(&conn) {
+            keys.injected(&steps[..sent]);
+        }
     }
 
     fn key(&mut self, conn: ConnectionId, keysym: u32, scancode: Option<u32>, down: bool) {
+        // One layout for the virtual key and its scan code (finding F11).
+        let layout = foreground_layout();
         let keys = self.keyboards.entry(conn).or_default();
-        let injections = match scancode {
+        let steps = match scancode {
             Some(code) => keys.extended_key(code, down),
-            None => keys.key(keysym, down, virtual_key_for),
+            None => keys.key(keysym, down, |unit| virtual_key_for(unit, layout)),
         };
-        match injections {
-            Some(injections) => self.keys(injections),
+        match steps {
+            Some(steps) => self.keys(conn, &steps, layout),
             // The keysym itself is not logged: it may be typed text.
             None => info!(conn = conn.0, "a key event is not mapped; dropped"),
         }
@@ -160,26 +139,40 @@ impl Inject {
     /// buttons as the mask changed since that connection's last event.
     /// Buttons 4 to 7 send one wheel step per press.
     fn pointer(&mut self, conn: ConnectionId, x: u16, y: u16, mask: u8) {
-        let before = self.buttons.insert(conn, mask).unwrap_or(0);
-        let (pressed, released) = (mask & !before, before & !mask & HELD);
+        let steps = self.buttons.entry(conn).or_default().event(mask);
         let mut inputs = Vec::new();
         match self.geometry.get() {
             Some(place) => inputs.push(move_input(place, x, y)),
             None => warn!("pointer event before the output was found; not moved"),
         }
-        inputs.extend(buttons(pressed, true));
-        inputs.extend(buttons(released, false));
-        self.sender.send(&inputs);
+        self.buttons(conn, inputs, &steps);
     }
 
-    fn closed(&mut self, conn: ConnectionId) {
-        if let Some(mut keys) = self.keyboards.remove(&conn) {
-            let released = keys.release_all();
-            self.keys(released);
+    /// Injects `first`, then button steps of a connection, and records those
+    /// steps that went in.
+    fn buttons(&mut self, conn: ConnectionId, first: Vec<INPUT>, steps: &[Button]) {
+        let before = first.len();
+        let mut inputs = first;
+        inputs.extend(steps.iter().map(|&b| button_input(b)));
+        let sent = self.sender.send(&inputs);
+        if let Some(buttons) = self.buttons.get_mut(&conn) {
+            buttons.injected(&steps[..sent.saturating_sub(before)]);
         }
-        let held = self.buttons.remove(&conn).unwrap_or(0) & HELD;
-        let inputs: Vec<INPUT> = buttons(held, false).collect();
-        self.sender.send(&inputs);
+    }
+
+    /// Releases what the connection holds. What Windows refuses to release
+    /// stays recorded, for the release when the helper ends.
+    fn closed(&mut self, conn: ConnectionId) {
+        if let Some(keys) = self.keyboards.get(&conn) {
+            let steps = keys.release_all();
+            self.keys(conn, &steps, foreground_layout());
+        }
+        if let Some(buttons) = self.buttons.get(&conn) {
+            let steps = buttons.release_all();
+            self.buttons(conn, Vec::new(), &steps);
+        }
+        self.keyboards.retain(|c, k| *c != conn || !k.is_empty());
+        self.buttons.retain(|c, b| *c != conn || !b.is_empty());
     }
 
     fn release_all(&mut self) {
@@ -188,11 +181,12 @@ impl Inject {
             self.closed(conn);
         }
         self.buttons.clear();
+        let layout = foreground_layout();
         let mut inputs: Vec<INPUT> = MODIFIERS
             .iter()
-            .map(|&vk| key_input(Key::Virtual(vk), false))
+            .map(|&vk| key_input(Injection::Virtual(vk), false, layout))
             .collect();
-        inputs.extend(buttons(HELD, false));
+        inputs.extend([LEFT, MIDDLE, RIGHT].map(|bit| button_input(Button { bit, down: false })));
         self.sender.send(&inputs);
     }
 }
@@ -231,32 +225,33 @@ struct Delivery {
 }
 
 impl Delivery {
-    fn send(&mut self, inputs: &[INPUT]) {
+    /// Returns how many inputs Windows inserted: the first ones.
+    fn send(&mut self, inputs: &[INPUT]) -> usize {
         if inputs.is_empty() {
-            return;
+            return 0;
         }
         // SAFETY: every input is fully initialised for its type.
-        let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-        if sent as usize == inputs.len() {
+        let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize;
+        if sent == inputs.len() {
             if self.failing {
                 info!("input is accepted again");
                 self.failing = false;
             }
         } else {
-            // Windows blocks input to a window of higher integrity (UIPI)
-            // without always setting an error code.
+            // Neither the count nor an error code tells the cause.
             self.failed(&format!(
                 "SendInput accepted {sent} of {} inputs",
                 inputs.len()
             ));
         }
+        sent.min(inputs.len())
     }
 
     fn failed(&mut self, what: &str) {
         if !self.failing {
             warn!(
                 error = what,
-                "input was refused (a window of an administrator, or a secure desktop, has the focus?)"
+                "input was refused (the desktop is switching, or another thread blocks input?)"
             );
             self.failing = true;
         }
@@ -304,22 +299,21 @@ fn move_input(place: crate::capture::Place, x: u16, y: u16) -> INPUT {
     )
 }
 
-/// The inputs for the buttons in `mask`, pressed or released. A wheel button
-/// gives one step when pressed and nothing when released.
-fn buttons(mask: u8, down: bool) -> impl Iterator<Item = INPUT> {
+/// The input for one button. A wheel button gives one step.
+fn button_input(button: Button) -> INPUT {
     let wheel = WHEEL_DELTA as i32;
-    [
-        (LEFT, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
-        (MIDDLE, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
-        (RIGHT, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
-        (WHEEL_UP, MOUSEEVENTF_WHEEL, MOUSE_EVENT_FLAGS(0), wheel),
-        (WHEEL_DOWN, MOUSEEVENTF_WHEEL, MOUSE_EVENT_FLAGS(0), -wheel),
-        (WHEEL_LEFT, MOUSEEVENTF_HWHEEL, MOUSE_EVENT_FLAGS(0), -wheel),
-        (WHEEL_RIGHT, MOUSEEVENTF_HWHEEL, MOUSE_EVENT_FLAGS(0), wheel),
-    ]
-    .into_iter()
-    .filter(move |&(bit, _, up, _)| mask & bit != 0 && (down || up.0 != 0))
-    .map(move |(_, press, release, data)| mouse(0, 0, data, if down { press } else { release }))
+    let (press, release, data) = match button.bit {
+        LEFT => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        MIDDLE => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        RIGHT => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        WHEEL_UP => (MOUSEEVENTF_WHEEL, MOUSEEVENTF_WHEEL, wheel),
+        WHEEL_DOWN => (MOUSEEVENTF_WHEEL, MOUSEEVENTF_WHEEL, -wheel),
+        WHEEL_LEFT => (MOUSEEVENTF_HWHEEL, MOUSEEVENTF_HWHEEL, -wheel),
+        WHEEL_RIGHT => (MOUSEEVENTF_HWHEEL, MOUSEEVENTF_HWHEEL, wheel),
+        // `ConnectionButtons` gives no other bit.
+        _ => (MOUSE_EVENT_FLAGS(0), MOUSE_EVENT_FLAGS(0), 0),
+    };
+    mouse(0, 0, data, if button.down { press } else { release })
 }
 
 /// Virtual keys that the keyboard sends with the 0xE0 prefix.
@@ -348,14 +342,15 @@ fn is_extended(vk: u16) -> bool {
     .any(|k| k.0 == vk)
 }
 
-fn key_input(key: Key, down: bool) -> INPUT {
+/// The input for one key. `layout` gives the scan code of a virtual key.
+fn key_input(key: Injection, down: bool, layout: HKL) -> INPUT {
     let up = if down {
         KEYBD_EVENT_FLAGS(0)
     } else {
         KEYEVENTF_KEYUP
     };
     let (vk, scan, flags) = match key {
-        Key::Scancode { code, extended } => {
+        Injection::Scancode { code, extended } => {
             let e = if extended {
                 KEYEVENTF_EXTENDEDKEY
             } else {
@@ -363,9 +358,10 @@ fn key_input(key: Key, down: bool) -> INPUT {
             };
             (0, code, KEYEVENTF_SCANCODE | e)
         }
-        Key::Virtual(vk) => {
+        Injection::Virtual(vk) => {
             // SAFETY: no preconditions.
-            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
+            let scan =
+                unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, Some(layout)) } as u16;
             let e = if is_extended(vk) {
                 KEYEVENTF_EXTENDEDKEY
             } else {
@@ -373,7 +369,7 @@ fn key_input(key: Key, down: bool) -> INPUT {
             };
             (vk, scan, e)
         }
-        Key::Unicode(unit) => (0, unit, KEYEVENTF_UNICODE),
+        Injection::Unicode(unit) => (0, unit, KEYEVENTF_UNICODE),
     };
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -388,18 +384,23 @@ fn key_input(key: Key, down: bool) -> INPUT {
     }
 }
 
-/// The virtual key that types `unit` on the keyboard layout of the
-/// foreground window (`VkKeyScanExW`), without its shift state; `None` if the
-/// layout has no key for it.
-pub fn virtual_key_for(unit: u16) -> Option<u16> {
+/// The keyboard layout of the foreground window.
+fn foreground_layout() -> HKL {
     // SAFETY: no preconditions; thread 0 is the calling thread.
-    let result = unsafe {
+    unsafe {
         let thread = match GetForegroundWindow() {
             w if w.is_invalid() => 0,
             w => GetWindowThreadProcessId(w, None),
         };
-        VkKeyScanExW(unit, GetKeyboardLayout(thread))
-    };
+        GetKeyboardLayout(thread)
+    }
+}
+
+/// The virtual key that types `unit` on `layout` (`VkKeyScanExW`), without its
+/// shift state; `None` if the layout has no key for it.
+fn virtual_key_for(unit: u16, layout: HKL) -> Option<u16> {
+    // SAFETY: no preconditions.
+    let result = unsafe { VkKeyScanExW(unit, layout) };
     let [vk, shift] = result.to_le_bytes();
     (result != -1 && shift != 0xFF && vk != 0xFF).then_some(u16::from(vk))
 }
