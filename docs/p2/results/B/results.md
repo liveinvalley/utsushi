@@ -13,6 +13,7 @@ The log has four parts, one for each `utsushi service starting`:
 | 2 | 10:53:46 | CI run 51567213158 (with #35) | 5, 6 | 1 Guacamole; 2 TigerVNC |
 | 3 | 11:54:45 | CI run 51578268316 (with #40: F1, F2 and the measurement lines) | 3, 4, and the start of 8 | 1 closed during the handshake; 2 TigerVNC; 3 Guacamole |
 | 4 | 12:04:46 | CI run 51578268316 | 8 | 1 TigerVNC |
+| 5 | about 12:20 | CI run 51578268316 | 5 again | TigerVNC |
 
 Connection ids start again at 1 in each part.
 
@@ -23,7 +24,8 @@ Connection ids start again at 1 in each part.
 | 3 (first try) | Sign out, sign in | no | part 1: ids 1 and 2 kept, no picture | 10:26:28 helper 1 exits (`0x40010004`); 10:26:30 `logoff` session 1; from 10:26:31, every 30 s until the stop at 10:52:50: `starting the helper failed: アクセスが拒否されました。 (os error 5)` (access denied) | The bug that pull request #35 fixed: one job for all helpers. |
 | 3 | Sign out, sign in | TigerVNC: yes · Guacamole: yes (20:59 local) | part 3: id 2 (TigerVNC): yes · id 3 (Guacamole): yes, until its `closed` at 12:01:31 | 12:00:01.4 the sign-out begins (`ACCESS_LOST`, `Winlogon`); helpers 5, 6 and 7 end (see note 3); 12:00:03.0 `logoff` session 2; 12:00:04.52 `console session console=Some(5) previous=Some(2)`; 12:00:04.54 `helper started helper=8 session=5`; 12:00:04.61 `desktop=Winlogon` `black=false`, `new section generation=6`; 12:00:44.8 `logon` session 5; 12:00:47.2 `desktop=Default` | Time to the logon screen: 3.2 s in the log (the Owner: about 4 s). |
 | 4 | Switch user | yes (21:01 local) | yes: part 3, id 2 | Away: 12:01:48.32 `console=None previous=Some(5)`, `terminating the helper helper=8`, `cause=Some(ConsoleChanged)`, `counts_toward_back_off=false`; 12:01:48.81 `console=Some(4)`, `helper started helper=9 session=4`; 12:02:08.2 `logon` session 4. Back: 12:02:22.28 `console=None`, helper 9 ended the same way; 12:02:22.42 `console=Some(5)`; 12:02:22.64 `helper started helper=10 session=5`; 12:02:33.5 `unlock` session 5 | A new helper 0.5 s and 0.4 s after the console left. Session 4 was made at 11:57:42 (note 8). Just before each switch: `input was refused` and `DXGI_ERROR_NOT_FOUND` (output not present), once each. |
-| 5 | End the helper | yes (19:57 local) | yes: part 2, ids 1 and 2 | 10:57:43.62 `helper process exited helper=1 … code=0x1`, `counts_toward_back_off=true … next_delay_s=2`; 10:57:44.65 `helper started helper=2` (1.0 s); 10:57:44.85 `new section generation=2` | No stuck key or button. **No `release all` line** (note 7). |
+| 5 | End the helper | yes (19:57 local) | yes: part 2, ids 1 and 2 | 10:57:43.62 `helper process exited helper=1 … code=0x1`, `counts_toward_back_off=true … next_delay_s=2`; 10:57:44.65 `helper started helper=2` (1.0 s); 10:57:44.85 `new section generation=2` | No stuck key or button. **No `release all` line** (note 7). Done again in part 5. |
+| 5 (again) | End the helper, with Shift held | yes (21:22 local) | yes: part 5, TigerVNC | 12:22:47.40 `helper process exited helper=2 pid=8388 code=0x1`, `counts_toward_back_off=true … next_delay_s=4`; 12:22:49.43 `helper started helper=3 session=1`; 12:22:49.43 **`release all on the new helper`**; `hello`, a new duplication and section | Ended by `timeout /t 5 & taskkill /f /im utsushi-helper.exe` while Shift was held in Notepad. Afterwards `abc` came in lower case: Shift was released. But **Notepad's context menu opened** (F16, note 11). The log lines are from the Owner's photo, [check-5-retry.jpg](check-5-retry.jpg). |
 | 6 | Resolution change | yes (19:59 local) | yes: part 2, ids 1 and 2 | 10:59:18.65 `ACCESS_LOST`; `screen size width=1600 height=900`; `new section generation=3 width=1600 height=900`; `frame size changed` | 1366×768 → 1600×900. The change back was not made. |
 | 8 | Restart, logon screen | yes (21:05 local) | yes: part 4, id 1 | Part 3 ends: 12:04:02 helper 10 exits (`0x40010004`); 12:04:03.2 `logoff` session 5; 12:04:05.8 `stopping`, `helper exited after shutdown … code=0x0`, `stopped`. Part 4: 12:04:46.98 `utsushi service starting`; 12:04:47.01 `running`, then `console session console=Some(1)`; 12:04:47.02 `helper started helper=1 session=1`; 12:04:48.57 `desktop=Winlogon` **`black=true`**; 12:04:48.61 `lock` session 1; 12:04:54.0 `connected`, 12:04:58.1 `authenticated`; 12:04:58.1 `desktop=Default` (lock screen); 12:05:03.6 `desktop=Winlogon` (password); 12:05:09.7 `unlock` session 1 | `unlock`, not `logon`: see note 9. |
 
@@ -55,7 +57,7 @@ Notes:
 7. **`ReleaseAll` was not shown on hardware.**
    - When the helper ended, the service had no key recorded as held, so no `release all` line was logged. The Owner saw no stuck key.
    - Perhaps the Enter key had already been released when Task Manager ended the helper; the log cannot tell.
-   - The stage 3 tests cover `ReleaseAll`. For hardware, a way that holds a key for sure: in the viewer, hold Shift while an administrator Command Prompt runs `timeout /t 5 & taskkill /f /im utsushi-helper.exe`.
+   - The stage 3 tests cover `ReleaseAll`. Check 5 was therefore done again, holding Shift while an administrator Command Prompt ran `timeout /t 5 & taskkill /f /im utsushi-helper.exe` (part 5).
 8. **Before the checks, in part 3 (11:56:56 to 11:57:53): a switch to the second account, its sign-in and sign-out, and back.**
    - F2 on hardware: at 11:56:56.23 the console was `None`. At 11:56:57.34 the one-second read found session 3, 1.2 s before the notification. The helper started in session 3 at 11:56:57.39.
    - The sign-out of session 3 left session 4 at its logon screen. Check 4 used it.
@@ -67,3 +69,8 @@ Notes:
 10. **The other measurement lines (B).**
     - `dpi awareness per_monitor_v2=true` in every helper: A9 holds.
     - `desktop texture width=1600 height=900 mip_levels=1 array_size=1 sample_count=1 sample_quality=0` for every duplication: A7 holds.
+11. **F16: `ReleaseAll` releases what is not down, and a context menu opens.**
+    - The helper's `ReleaseAll` sends a release for every modifier (left and right Shift, Ctrl, Alt, Win) and for the left, middle and right buttons, whether they are down or not (`utsushi-helper/src/input.rs:185-196`).
+    - Windows opens the context menu when the right button is released, so the injected right-button release opened Notepad's menu under the pointer.
+    - The helper also sends `ReleaseAll` each time it ends by the pipe (`process/mod.rs:167`), for example when the service stops.
+    - See [os-constraints.md](../../os-constraints.md), F16.
