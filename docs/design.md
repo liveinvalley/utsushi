@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)); Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -105,7 +105,10 @@ Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build
 - Start-up: duplicate the service's own LocalSystem token, set `TokenSessionId`, `CreateProcessAsUserW` on `winsta0\default`. The shared-memory section, mutex and pipe handles are passed to the child by handle inheritance; no named objects are created.
 - The helper runs as LocalSystem so that it can open the Winlogon desktop.
 - **Capture runs only while at least one View of that session has a client.** An idle helper holds no desktop duplication. (Windows limits the number of processes per session that may use desktop duplication at once.)
-- Helper exit, pipe closure or an abandoned mutex is treated as helper death; the supervisor restarts it with back-off. Connections stay open and receive a full update afterwards.
+- Helper death is decided from the helper's process handle; pipe closure and an abandoned mutex are further signs. The supervisor restarts the helper with back-off. Connections stay open and receive a full update afterwards.
+- A helper that is alive but stuck is found by a heartbeat (ADR-007, amended 2026-12-24).
+  - The service sends `Ping` every second. `Pong` carries a counter that only the helper's capture thread advances, at least once a second in every state.
+  - A watchdog thread of the service terminates a helper whose counter has not advanced over 5 pings. The watchdog never waits on the mutex, a queue or a pipe.
 - A helper does not survive the sign-out of its session (P0: exit code `0x40010004` on A, B and C). An exit after a logoff notification for that session is expected: it does not count toward back-off, and the next helper is started for whatever session then exists.
 - Sessions can be short-lived: an RDP reconnect creates a session that is joined to the existing one and ends within about a second (P0, C). A helper that fails to start, or exits, because its session has ended is not an error and does not count toward back-off.
 - The session kind (console / RDP) is recorded while the session is connected. A disconnected session reports the console protocol type (P0, B); it matches no selector anyway (ADR-005).
@@ -219,6 +222,8 @@ Lock: one Win32 mutex, handle inherited by the helper
 - Service: lock → copy the rectangles listed in `Damage` into its private `FrameSource` → clear `Damage` → unlock.
 - Moves are not transported: the helper adds each move's destination to `Damage` and copies its pixels like any other change (§7.1).
 - Size change: the helper reports the new size over the pipe; the service creates a new section with a new generation and hands it over.
+- The service waits for the mutex without a time-out. A helper that hangs while it holds the mutex is ended by the watchdog (§5); that abandons the mutex and wakes the waiter.
+- The helper ends at once on a panic, so no thread can release the mutex by unwinding with the pixels half written.
 
 ### 8.1 Rules for the service-side reader
 
@@ -228,18 +233,25 @@ The helper is trusted code, but the reader must stay memory-safe if the helper i
 2. The section size is the value the service chose at creation; it is never read from the section.
 3. Never form `&[u8]` / `&T` references into the section; use raw-pointer volatile reads and `copy_nonoverlapping` into private memory.
 4. Every rectangle is clipped to the validated width/height before use.
-5. `WAIT_ABANDONED` on the mutex means the helper died while writing: discard, mark full damage, restart the helper.
+5. `WAIT_ABANDONED` on the mutex means the helper died while writing: discard, mark full damage, terminate the helper if its process is still alive, start a new one.
 
 Invariant: *private FrameSource ∪ uncollected damage = last frame written by the helper*.
 
 ## 9. Control channel (ADR-007)
 
-Two anonymous pipes, one in each direction, handles inherited. Anonymous pipes carry data one way only and do not support overlapped I/O, so each end reads and writes on threads of its own. Fixed binary framing defined in `utsushi-ipc`: `u16 type, u16 flags, u32 length, payload`, length bounded per type.
+Two anonymous pipes, one in each direction, handles inherited. Pipes from `CreatePipe` carry data one way only and do not support overlapped I/O, so each end reads and writes on threads of its own. Fixed binary framing defined in `utsushi-ipc`: `u16 type, u16 flags, u32 length, payload`, length bounded per type.
 
 | Direction | Messages |
 |---|---|
-| helper → service | `Hello` (session id, back end), `Resized`, `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
-| service → helper | `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Resized`, `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
+| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+
+Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-model/](p1/ipc-model/README.md) shows the deadlock each one removes):
+
+- A thread that reads a pipe waits for nothing else: it writes to no pipe and blocks on no queue. A full queue means the other side is flooding or stuck, and the helper is ended.
+- Messages that the service's frame thread must send (`Section`) go into a slot that never blocks and that the writer thread drains first.
+- The queue of input messages is bounded. When it is full, the service terminates the helper.
+- When a helper has ended, the service cancels pending I/O on its pipe ends and joins the threads.
 
 ## 10. Views and scaling (ADR-008)
 
@@ -305,7 +317,7 @@ One per session.
 - Failed authentication: per-source increasing delay, not hard lock-out (a gateway such as guacd concentrates many users behind one address). Addresses listed in `trusted_sources` are exempt.
 - No screen data, input or clipboard before authentication succeeds (proved).
 - Passwords in the configuration file are replaced on first load by a value encrypted with DPAPI **in the LocalSystem user scope** (not machine scope). The file is writable by Administrators and SYSTEM only.
-- No named kernel objects between service and helper.
+- No named kernel objects between service and helper. Every process the service starts gets an explicit list of the handles it inherits, or none; that includes the Ctrl+Alt+Del process of §12.3, which runs with the user's token.
 - The installer adds firewall rules for the Domain and Private profiles only.
 - Disconnecting the last client does not lock the workstation.
 
@@ -418,3 +430,5 @@ New open items from P0:
 8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC.
 9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016).
 10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested. **Half answered (2026-12-21):** GDI freezes too (A). The Microsoft client against Server 2025 is still not tested.
+11. Handle inheritance into another session through an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `CreateProcessAsUserW`) has not been run in this project; the P0 probe inherited nothing. First run: the CI jobs of P2 stage 4.
+12. Whether cancelling releases another thread's synchronous pipe read or write (`CancelIoEx`) is documented but not measured here. The CI jobs of P2 stage 4 check it; if it does not hold, the pipe kind is reopened (ADR-007).

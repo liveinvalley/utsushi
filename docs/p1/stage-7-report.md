@@ -1,9 +1,9 @@
 # P1 stage 7 report: review
 
-Date: 2026-12-21. Branch: `p1/stage-7-review`. Role: Architect.
+Date: 2026-12-21; the section "IPC review" was added on 2026-12-24. Branch: `p1/stage-7-review`. Role: Architect.
 
 Input: stage reports 1 to 5, [results/A](results/A/results.md), [results/B](results/B/results.md), [keysyms.md](keysyms.md), the [client test procedure](client-test-procedure.md) with the Owner's test plan of 2026-12-14, and the P0 RDP part on platform A ([../p0/results/A-pro/matrix.md](../p0/results/A-pro/matrix.md)).
-Output: [design.md](../design.md) Draft 0.3 (§7.1, §7.4, §8, §9, §16, §17); [decisions.md](../decisions.md) with ADR-007 and ADR-009 amended; the [P2 instruction](../instructions/p2.md).
+Output: [design.md](../design.md) Draft 0.3 (§5, §7.1, §7.4, §8, §9, §13, §16, §17); [decisions.md](../decisions.md) with ADR-007 and ADR-009 amended; the [P2 instruction](../instructions/p2.md).
 
 ## Verdict
 
@@ -83,6 +83,62 @@ That removes the only reason for the two streams to be ordered against each othe
 
 The design names "an anonymous duplex pipe". Windows anonymous pipes carry data in one direction only, and they do not support overlapped I/O. §9 now names two anonymous pipes, one each way, each served by a blocking thread. They are still inherited, not named, so ADR-007's reason for them holds.
 
+## IPC review (2026-12-24)
+
+Before the P2 instruction is approved, the Owner asked for the transport between helper and service to be compared with alternatives and attacked. Two rounds followed, each with independent reviewers who were given the Architect's recommendation and told to break it. The second round also built small models of the threads and pipes and explored every interleaving ([ipc-model/](ipc-model/README.md)).
+
+**Outcome:** the design of ADR-007 stands, with twelve rules added to it (ADR-007, amended 2026-12-24; design §5, §8, §9, §13; P2 instruction 1.1).
+
+### What was compared
+
+| Question | Candidates | Result |
+|---|---|---|
+| How frames cross | Section with mutex and event (the design); token passing over the pipe; pixels through the pipe; triple buffering; a ring buffer | The design, corrected. The Owner excluded pixels through the pipe. |
+| Which kind of pipe | `CreatePipe`; a randomly named pipe from `CreateNamedPipe`; an unnamed overlapped pipe from `NtCreateNamedPipeFile` | `CreatePipe`, through `std::io::pipe()`. The third is the first candidate if this is reopened. |
+
+### Gaps found in the design, and their answers
+
+| Gap | Evidence | Answer |
+|---|---|---|
+| A helper that hangs, not dies, was not detected. A bare ping would be answered by the pipe thread while the capture thread is stuck. | Code: the pipe threads are separate from capture | Heartbeat counter advanced by the capture thread |
+| With the check on the frame thread, a helper hung while holding the mutex blocks the check itself | Model A: 150 stuck states | Watchdog on a thread of its own |
+| A panic that unwinds while holding the mutex releases it over a half-written frame | Model A: 1640 states | The helper aborts on panic |
+| The pipes and queues can form a cycle of waiting threads | Model A: 1 deadlock, 22 steps | A reading thread waits for nothing else; a non-blocking slot for `Section` |
+| End-of-file on a pipe does not prove the helper is gone, if a handle has leaked | Microsoft documentation of anonymous pipes | Death from the process handle; a thread that does not end is logged |
+| A process started without a handle list inherits every inheritable handle. P4's Ctrl+Alt+Del process runs with the user's token. | ADR-016; `CreateProcess` semantics | A handle list, or no inheritance, for every process |
+| Inheritance by handle list into another session has never been run here | P0 probe: `bInheritHandles = false` | First run in P2 stage 4 CI (§17 item 11) |
+
+### Why not token passing
+
+It was the closest alternative, and the recommendation changed more than once during the review. What decided it:
+
+- **Its claimed advantages mostly did not hold.**
+  - The service collects promptly, so the helper copies once per frame under either design.
+  - Pacing by delaying `Ack` would also stall the cursor, desktop-switch detection and the heartbeat.
+- **Its costs fall on every frame.**
+  - Four thread hops per frame, two of them in the user's session.
+  - Frames wait behind large messages.
+  - The same pipe cycle exists as in the design, but on every frame, not only on a resize (model B: 369 to 762 deadlock states without the rules).
+- **One token does not fit one capture thread per output** (design §7.1).
+- **When weak points would show.** The chosen design's show in P2's CI tests. Token passing's would show later, under load on real hardware.
+
+One measurement would reopen it; ADR-007 names it.
+
+### Corrections to statements made during the review
+
+Recorded because earlier drafts of the reasoning contained them:
+
+- **Rust issue 143078** was not a failure of the standard library's pipe code. It was in directory removal; the pipe code took a precaution from it.
+- **Unnamed overlapped pipes** are used by the Rust standard library since 1.89 and by Windows Terminal, not only by Rust.
+- **tokio** does not use overlapped I/O for child-process pipes; it uses blocking threads. "Fits tokio" was not an argument for overlapped pipes.
+
+### Not verified
+
+- The latency of any of these paths.
+- Whether `CreatePipe` itself creates unnamed pipes on current Windows.
+- Whether cancelling releases another thread's synchronous pipe I/O (§17 item 12; documented, not measured).
+- The models have no time and small bounds.
+
 ## Design §17 after this review
 
 | # | Status | Change |
@@ -91,6 +147,7 @@ The design names "an anonymous duplex pipe". Windows anonymous pipes carry data 
 | 6 | **Answered** | See keysyms.md. Guacamole sends keysyms only. Printable characters arrive as the keysym of the character, with Shift around them as the client pressed it. The Japanese function keys collapse to 0xff25. TigerVNC and noVNC send Extended Key Events. |
 | 7 | **Answered** | No GPU tested reports moves. ADR-007 is amended as above. |
 | 10 | Half answered | GDI freezes too while the Microsoft client is minimised (`E_ACCESSDENIED`, A, 34 s). Still open: the Microsoft client against Server 2025. |
+| 11, 12 | New (2026-12-24) | Handle inheritance into another session by handle list, and release of blocked synchronous pipe I/O by cancelling: both first checked in P2 stage 4 CI. |
 
 Item 8 (a black picture for a moment on secure-desktop transitions) moves to P2, as planned; the P2 instruction says how it is measured.
 
@@ -107,12 +164,15 @@ Item 8 (a black picture for a moment on secure-desktop transitions) moves to P2,
 They are in this pull request; merging it approves them.
 
 1. The stage 6 test plan of 2026-12-14 meets P1's exit criterion. The JIS keyboard with a US layout stands for the US keyboard.
-2. ADR-007 amendment: the helper turns moves into damage; the control pipe carries no moves; two anonymous pipes instead of one duplex pipe.
+2. ADR-007 amendments:
+   - 2026-12-21: the helper turns moves into damage; the control pipe carries no moves; two anonymous pipes instead of one duplex pipe.
+   - 2026-12-24: the transport stands as designed, with the twelve rules on liveness, threads and handles, and the alternatives recorded as not adopted with what would reopen them.
 3. ADR-009 amendment: the Japanese function keysyms, `Meta_L`/`Meta_R`, Yen/Ro accepted as a client limit, the debounce of toggling keys, the two listener settings `keysym_toggle_debounce_ms` and `keysym_overrides`, and no client profiles.
 4. The P2 instruction, in particular:
    - its specification stage;
    - the reader properties I-1 to I-4 and the codec properties C-1 to C-3;
    - the second trusted module (the volatile section access);
+   - liveness by heartbeat and watchdog, and the thread rules (§3.3, §3.4);
    - its Owner stage on A and B only.
 
 ## Not reviewed

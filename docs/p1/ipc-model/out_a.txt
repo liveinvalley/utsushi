@@ -1,0 +1,132 @@
+watchdog=pump pong=reader ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=155356 transitions=699567  stuck terminal=150 (terminal 222)  torn-collect states=0
+  --- shortest counterexample: deadlock ---
+     1. env:screen change
+     2. H.capture: wait mutex
+     3. H.capture: got mutex
+     4. H.capture: write+damage, unlock, SetEvent
+     5. env:screen change
+     6. H.capture: wait mutex
+     7. H.capture: got mutex
+     8. env:capture thread HANGS in state hold
+     9. S.pump: frame event -> wait mutex INFINITE
+      blocked/pending: S.pump=lockwait
+      blocked/pending: H.capture=hung_hold
+      blocked/pending: mutex=H
+watchdog=pump pong=reader ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=160408 transitions=729191  stuck terminal=150 (terminal 222)  torn-collect states=0
+  --- shortest counterexample: deadlock ---
+     1. env:screen change
+     2. H.capture: wait mutex
+     3. H.capture: got mutex
+     4. H.capture: write+damage, unlock, SetEvent
+     5. env:screen change
+     6. H.capture: wait mutex
+     7. H.capture: got mutex
+     8. env:capture thread HANGS in state hold
+     9. S.pump: frame event -> wait mutex INFINITE
+      blocked/pending: S.pump=lockwait
+      blocked/pending: H.capture=hung_hold
+      blocked/pending: mutex=H
+watchdog=pump pong=flag ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=155356 transitions=710403  stuck terminal=150 (terminal 222)  torn-collect states=0
+  --- shortest counterexample: deadlock ---
+     1. env:screen change
+     2. H.capture: wait mutex
+     3. H.capture: got mutex
+     4. H.capture: write+damage, unlock, SetEvent
+     5. env:screen change
+     6. H.capture: wait mutex
+     7. H.capture: got mutex
+     8. env:capture thread HANGS in state hold
+     9. S.pump: frame event -> wait mutex INFINITE
+      blocked/pending: S.pump=lockwait
+      blocked/pending: H.capture=hung_hold
+      blocked/pending: mutex=H
+watchdog=pump pong=flag ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=160408 transitions=740219  stuck terminal=150 (terminal 222)  torn-collect states=0
+  --- shortest counterexample: deadlock ---
+     1. env:screen change
+     2. H.capture: wait mutex
+     3. H.capture: got mutex
+     4. H.capture: write+damage, unlock, SetEvent
+     5. env:screen change
+     6. H.capture: wait mutex
+     7. H.capture: got mutex
+     8. env:capture thread HANGS in state hold
+     9. S.pump: frame event -> wait mutex INFINITE
+      blocked/pending: S.pump=lockwait
+      blocked/pending: H.capture=hung_hold
+      blocked/pending: mutex=H
+watchdog=thread pong=reader ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=155356 transitions=752163  stuck terminal=0 (terminal 72)  torn-collect states=0
+watchdog=thread pong=reader ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=160408 transitions=783359  stuck terminal=0 (terminal 72)  torn-collect states=0
+watchdog=thread pong=flag ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=155356 transitions=762999  stuck terminal=0 (terminal 72)  torn-collect states=0
+watchdog=thread pong=flag ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=160408 transitions=794387  stuck terminal=0 (terminal 72)  torn-collect states=0
+watchdog=thread pong=flag ctl=slot panic=unwind CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 2, 1, 1, 1)
+  states=162048 transitions=801100  stuck terminal=0 (terminal 72)  torn-collect states=1640
+  --- shortest counterexample: torn frame collected without notice ---
+     1. env:screen change
+     2. H.capture: wait mutex
+     3. H.capture: got mutex
+     4. H.capture: write+damage, unlock, SetEvent
+     5. env:screen change
+     6. H.capture: wait mutex
+     7. H.capture: got mutex
+     8. env:capture thread PANICS holding mutex; guard releases it
+     9. S.pump: frame event -> wait mutex INFINITE
+    10. S.pump: got mutex
+      blocked/pending: S.pump=hold
+      blocked/pending: H.capture=dead
+      blocked/pending: mutex=S
+watchdog=thread pong=reader ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 3, 2, 0, 0)
+  states=351357 transitions=1432232  stuck terminal=0 (terminal 144)  torn-collect states=0
+watchdog=thread pong=reader ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 3, 2, 0, 0)
+  states=365253 transitions=1502810  stuck terminal=0 (terminal 144)  torn-collect states=0
+watchdog=thread pong=flag ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 3, 2, 0, 0)
+  states=365394 transitions=1550790  stuck terminal=0 (terminal 144)  torn-collect states=0
+watchdog=thread pong=flag ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(2, 1, 1, 3, 2, 0, 0)
+  states=379722 transitions=1625616  stuck terminal=0 (terminal 144)  torn-collect states=0
+watchdog=thread pong=flag ctl=slot panic=abandon CAP=3 Q=2 MQ=2 budget=(2, 2, 1, 3, 1, 1, 1)
+  states=1767851 transitions=9846974  stuck terminal=0 (terminal 144)  torn-collect states=0
+watchdog=thread pong=reader ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(0, 1, 3, 3, 1, 0, 0)
+  states=39168 transitions=131514  stuck terminal=1 (terminal 65)  torn-collect states=0
+  --- shortest counterexample: deadlock ---
+     1. env:resize (capture thread will send Resized)
+     2. env:Ping queued
+     3. H.capture: pipe write R
+     4. env:cursor shape (capture thread will send big)
+     5. S.reader: read R
+     6. H.capture: pipe write B
+     7. env:cursor shape (capture thread will send big)
+     8. S.reader: queue R, set msg event
+     9. S.reader: read B
+    10. H.capture: pipe write B
+    11. env:cursor shape (capture thread will send big)
+    12. S.pump: take msg R
+    13. S.reader: queue B, set msg event
+    14. S.reader: read B
+    15. H.capture: pipe write B
+    16. S.writer: pipe write Pi
+    17. env:Key queued
+    18. H.reader: read Pi
+    19. S.writer: pipe write K
+    20. env:Key queued
+    21. S.writer: pipe write K
+    22. env:Key queued
+      blocked/pending: S.pump=('send', 'S')
+      blocked/pending: S.reader blocked on full mq holding B
+      blocked/pending: S.writer queue=('K',)
+      blocked/pending: H.reader blocked writing Pong
+      blocked/pending: mq=('B',)
+      blocked/pending: h2s=('B',)
+      blocked/pending: s2h=('K', 'K')
+watchdog=thread pong=reader ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(0, 1, 3, 3, 1, 0, 0)
+  states=40616 transitions=138642  stuck terminal=0 (terminal 64)  torn-collect states=0
+watchdog=thread pong=flag ctl=queue panic=abandon CAP=2 Q=1 MQ=1 budget=(0, 1, 3, 3, 1, 0, 0)
+  states=39168 transitions=134970  stuck terminal=0 (terminal 64)  torn-collect states=0
+watchdog=thread pong=flag ctl=slot panic=abandon CAP=2 Q=1 MQ=1 budget=(0, 1, 3, 3, 1, 0, 0)
+  states=40616 transitions=142194  stuck terminal=0 (terminal 64)  torn-collect states=0

@@ -1,0 +1,30 @@
+[mutant: helper keeps token after Published]
+ack=slot pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=272052 transitions=1001090  both-hold=32871 token-lost=0 deadlock/stuck terminal=0 (terminal states 120)
+  --- shortest counterexample: both ---
+     1. H.capture: write section, token->service, want send Published(0)
+     2. H.capture: pipe write ('P', 0)
+     3. S.pump: read ('P', 0)
+    state: gen=0 hgen=0 tok=True pend=0 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('copy', 0)
+[mutant: pump uses try_send on the bounded queue and drops on full]
+ack=queue pong=flag gencheck=True flush=True CAP=2 Q=1 budget=(1, 1, 1, 2, 1, 0, 0, 1, 0, 0, 0)
+  states=340401 transitions=1140612  both-hold=0 token-lost=77449 deadlock/stuck terminal=1594 (terminal states 1714)
+  --- shortest counterexample: lost ---
+     1. env:resize(helper will send Resized)
+     2. env:Key queued
+     3. H.capture: pipe write R
+     4. S.pump: read R
+     5. S.pump: try_send fails, ('S', 1) DROPPED
+    state: gen=1 hgen=0 tok=True pend=1 capg=True want=True svc=-1 scr=0
+      blocked/pending: S.pump ('send', ('St',))
+      blocked/pending: S.writer queue=('K',)
+  --- shortest counterexample: deadlock ---
+     1. env:helper crash+restart
+     2. H.capture: pipe write R
+     3. S.pump: read R
+     4. S.pump: enqueue ('S', 1)
+     5. S.pump: try_send fails, St DROPPED
+     6. S.writer: pipe write ('S', 1)
+     7. H.reader: read ('S', 1)
+    state: gen=1 hgen=1 tok=True pend=0 capg=False want=True svc=-1 scr=0
