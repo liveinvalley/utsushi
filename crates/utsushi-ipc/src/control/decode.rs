@@ -1274,8 +1274,84 @@ fn decode_helper(buf: &[u8]) -> Decoded<HelperMessage> {
 
 verus! {
 
+/// The bytes at `p[at..]` are the encoding of the key read there.
+#[verifier::spinoff_prover]
+proof fn lemma_held_key_of(p: Seq<u8>, at: int, k: HeldKey)
+    requires
+        0 <= at,
+        at + HELD_KEY_LEN <= p.len(),
+        k.keysym == le_u32(p, at),
+        le_u32(p, at + 4) == match k.scancode {
+            Some(c) => c as int,
+            None => 0,
+        },
+        key_flags(k.scancode, k.shortcut) == p[at + 8],
+    ensures
+        held_key_bytes(k) == p.subrange(at, at + HELD_KEY_LEN),
+{
+    hide(le32);
+    hide(le_u32);
+    lemma_le32_of(p, at);
+    lemma_le32_of(p, at + 4);
+    let (a, b) = (p.subrange(at, at + 4), p.subrange(at + 4, at + 8));
+    assert(held_key_bytes(k) == a + b + seq![p[at + 8]]);
+    assert(a + b + seq![p[at + 8]] =~= p.subrange(at, at + HELD_KEY_LEN));
+}
+
+} // verus!
+
+/// The key of a `ReleaseAll` at `p[at..]`; `None` if its flags are out of
+/// range.
+#[verus_spec(r =>
+    requires
+        at + HELD_KEY_LEN <= p.len(),
+    ensures
+        match r {
+            Some(k) => held_key_bytes(k) == p@.subrange(at as int, at + HELD_KEY_LEN),
+            None => key_refused(p@, at as int),
+        },
+)]
+fn decode_held_key(p: &[u8], at: usize) -> Option<HeldKey> {
+    let f = p[at + 8];
+    let code = read_u32(p, at + 4);
+    if f > 3 || (f < 2 && code != 0) {
+        return None;
+    }
+    let key = HeldKey {
+        keysym: read_u32(p, at),
+        scancode: if f >= 2 { Some(code) } else { None },
+        shortcut: f % 2 == 1,
+    };
+    proof! {
+        assert(key_flags(key.scancode, key.shortcut) == f);
+        lemma_held_key_of(p@, at as int, key);
+    }
+    Some(key)
+}
+
+verus! {
+
+/// One key more, read at `p[at..]`.
+#[verifier::spinoff_prover]
+proof fn lemma_held_keys_push(keys: Seq<HeldKey>, key: HeldKey, p: Seq<u8>, at: int)
+    requires
+        1 <= at,
+        at + HELD_KEY_LEN <= p.len(),
+        held_keys_bytes(keys) == p.subrange(1, at),
+        held_key_bytes(key) == p.subrange(at, at + HELD_KEY_LEN),
+    ensures
+        held_keys_bytes(keys.push(key)) == p.subrange(1, at + HELD_KEY_LEN),
+{
+    assert(keys.push(key).drop_last() =~= keys);
+    assert(p.subrange(1, at) + p.subrange(at, at + HELD_KEY_LEN) =~= p.subrange(
+        1,
+        at + HELD_KEY_LEN,
+    ));
+}
+
 /// The keys of the payload `p` of a `ReleaseAll`; `None` if the flags of one
 /// are out of range.
+#[verifier::spinoff_prover]
 fn decode_held_keys(p: &[u8]) -> (r: Option<Vec<HeldKey>>)
     requires
         service_length_ok(9, p.len() as int),
@@ -1304,29 +1380,19 @@ fn decode_held_keys(p: &[u8]) -> (r: Option<Vec<HeldKey>>)
         decreases n - i,
     {
         let at = 1 + HELD_KEY_LEN * i;
-        let f = p[at + 8];
-        let code = read_u32(p, at + 4);
-        if f > 3 || (f < 2 && code != 0) {
-            proof {
-                assert(held_key_refused(p@, i as int));
-            }
-            return None;
-        }
-        let key = HeldKey {
-            keysym: read_u32(p, at),
-            scancode: if f >= 2 { Some(code) } else { None },
-            shortcut: f % 2 == 1,
-        };
-        let ghost before = keys@;
-        keys.push(key);
-        proof {
-            lemma_le32_of(p@, at as int);
-            lemma_le32_of(p@, at + 4);
-            assert(key_flags(key.scancode, key.shortcut) == f);
-            assert(held_key_bytes(key) =~= p@.subrange(at as int, at + HELD_KEY_LEN));
-            assert(keys@.drop_last() =~= before);
-            assert(p@.subrange(1, at as int) + p@.subrange(at as int, at + HELD_KEY_LEN)
-                =~= p@.subrange(1, at + HELD_KEY_LEN));
+        match decode_held_key(p, at) {
+            Some(key) => {
+                proof {
+                    lemma_held_keys_push(keys@, key, p@, at as int);
+                }
+                keys.push(key);
+            },
+            None => {
+                proof {
+                    assert(held_key_refused(p@, i as int));
+                }
+                return None;
+            },
         }
         i += 1;
     }
