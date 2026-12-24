@@ -277,7 +277,7 @@ These properties go beyond that scope. They are rated high in section 3, and the
 | # | Property, in words | Rows |
 |---|---|---|
 | H-1 | Every `INPUT` built for a key or pointer event meets the field rules of `KEYBDINPUT` and `MOUSEINPUT`, and the pointer coordinates are in 0..65535. **And every injected release is of a key or button that utsushi pressed and has not released**, across helpers: what a dead helper held is released by the next one, and nothing else (F16, F12). | 3.4, 3.6 |
-| H-2 | Desktop duplication: no acquire while a frame is held; frame metadata only while held; no release without a frame; nothing used after `ACCESS_LOST`; a staging texture is read only after a full copy; every copy box lies inside both textures; every read of a mapped texture lies inside the mapping. | 3.5 |
+| H-2 | Desktop duplication: no acquire while a frame is held; frame metadata only while held; no release without a frame; nothing used after `ACCESS_LOST`; a staging texture is read only after a full copy; every copy box lies inside both textures; every read of a mapped texture lies inside the mapping. **And no reported change is lost**: every area Windows reports as changed, a dirty rectangle or the destination of a move, is in the damage or in a move sent on, for its part inside the frame (F13; added by the Owner, 2026-12-24). | 3.5, F13 |
 | H-3 | The desktop handle a thread is on is never closed. The previous handle is closed only after the switch has succeeded. | 3.4 CloseDesktop |
 
 ### 4.3 Not proposed, and why
@@ -290,7 +290,7 @@ These properties go beyond that scope. They are rated high in section 3, and the
 
 ### 4.4 Code changes the proof needs
 
-- F1, F2, F5, F6, F7 and F15 are needed for L-7, L-8 and L-2 to hold. F12 and F16 are needed for H-1. F3 and F15 change the follower as section 2.4 says; L-8 is stated for that.
+- F1, F2, F5, F6, F7 and F15 are needed for L-7, L-8 and L-2 to hold. F12 and F16 are needed for H-1. F13 is needed for H-2. F3 and F15 change the follower as section 2.4 says; L-8 is stated for that.
 - Moving `Follower` changes no behaviour. Its stage 3 tests move with it.
 
 ### 4.5 Which properties guard against bugs of the F16 kind
@@ -300,7 +300,7 @@ F16 is a call that met every precondition and whose effect the design took to be
 | # | Risk of the F16 kind | Evaluation |
 |---|---|---|
 | H-1 | **High**: every injection is an input event that a person or a program sees. F16 and F12 are of this kind. | The release rule must be stated over the **sequence of injections**, not over the resulting set of keys down: in a set model a release with no press changes nothing, so F16 would pass. The same holds for the input arbiter's property of design §14 (P4), which is corrected with this. Not covered: swapped buttons (3.6, a test). |
-| H-2 | **Low**: the duplication calls read the screen. Their one effect on the system, using up a duplication, is handled (3.6). | Still recommended, for another reason: memory safety of the reads of a mapped texture, copy boxes inside both textures, and no stale or garbage picture. These are rated high in 3.5. |
+| H-2 | **Low**: the duplication calls read the screen. Their one effect on the system, using up a duplication, is handled (3.6). | Still recommended, for another reason: memory safety of the reads of a mapped texture, copy boxes inside both textures, and no stale or garbage picture. These are rated high in 3.5. The rule that no reported change is lost (F13) is the part about stale pictures. |
 | H-3 | **Low**: desktop handles have no effect a user sees. The risk is a leak (F10, which a handle count in CI shows) or a failed switch. | Recommended, as it is small: the order of switch and close across all paths. |
 | L-1 to L-10 | **Medium**, on the service side. The effects of this kind are F7 (exit code 0 suppresses recovery) and F15 (a start into an ending session lives). | Added to L-7: after a failure, `STOPPED` carries a non-zero exit code (F7). Added to L-8: a start uses a console reading made after the last input that could change it (F15). |
 | P4's input arbiter (not P2) | **High**: two connections pressing one button send it twice, and one release ends the other's drag (P1 stage 5 report, item 6). | Same kind as F16. The property of design §14, stated over the sequence of injections, covers it. |
