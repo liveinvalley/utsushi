@@ -51,8 +51,8 @@ A real US keyboard has no Yen, Ro or Japanese function keys, so nothing about th
 |---|---|
 | A-1. A masked-colour XOR cursor pixel was drawn in its own colour, so the I-beam was invisible on white | Fixed in PR #25 (draw it as it looks over white) and retested on A. The shape type is now logged at debug level. Closed. |
 | A-2, B-6. No move rectangles on any platform | §17 item 7 is answered. ADR-007 is amended: the helper turns moves into damage, and the control pipe does not carry them (see below). |
-| B-1. Guacamole's Japanese function keys are dropped | ADR-009 amended. P4 maps the keysyms 0xff21 to 0xff30 explicitly. Guacamole sends `Hiragana` 0xff25 for all five keys; it maps to the Katakana/Hiragana key. |
-| B-2. Guacamole repeats a key whose key-up never came: 927 down/up pairs, 50 ms apart | ADR-009 amended. A repeated Japanese function key is harmless only if the key it maps to sets a state rather than toggling one. Katakana/Hiragana sets the IME to on, in hiragana. The two toggling keysyms, `Zenkaku_Hankaku` and `Eisu_toggle`, are debounced on the keysym path. |
+| B-1. Guacamole's Japanese function keys are dropped | ADR-009 amended. P4 maps the keysyms 0xff21 to 0xff30 explicitly. Guacamole sends `Hiragana` 0xff25 for all five keys; it maps to the Katakana/Hiragana key, so Guacamole can switch the IME on but not off. A listener can map it to another key with `keysym_overrides`. |
+| B-2. Guacamole repeats a key whose key-up never came: 927 down/up pairs, 50 ms apart | ADR-009 amended. A repeated Japanese function key is harmless only if the key it maps to sets a state rather than toggling one. Katakana/Hiragana sets the IME to on, in hiragana. Keys that toggle a state are debounced on the keysym path (`keysym_toggle_debounce_ms`, default 200). No rule names a client: each follows what arrives. |
 | B-3. The Windows key from Guacamole is `Meta_L` 0xffe7 | ADR-009 amended: `Meta_L`/`Meta_R` map like `Super_L`/`Super_R`. |
 | B-4. Yen and Ro are both 0x5c from Guacamole | Accepted as a client limit. Both keys type U+005C on a JIS layout, so the text is the same. Shift+Yen and Shift+Ro arrive as different keysyms (0x7c, 0x5f). Only programs that read the physical key can tell the difference. |
 | B-5. Raw only is slow at 2880×1800 | Expected: P5 brings ZRLE and Tight. Until then, P2's hardware tests run at 1920×1080 or less (P2 instruction). |
@@ -108,7 +108,7 @@ They are in this pull request; merging it approves them.
 
 1. The stage 6 test plan of 2026-12-14 meets P1's exit criterion. The JIS keyboard with a US layout stands for the US keyboard.
 2. ADR-007 amendment: the helper turns moves into damage; the control pipe carries no moves; two anonymous pipes instead of one duplex pipe.
-3. ADR-009 amendment: the Japanese function keysyms, `Meta_L`/`Meta_R`, the debounce of the two toggling keysyms, and Yen/Ro accepted as a client limit.
+3. ADR-009 amendment: the Japanese function keysyms, `Meta_L`/`Meta_R`, Yen/Ro accepted as a client limit, the debounce of toggling keys, the two listener settings `keysym_toggle_debounce_ms` and `keysym_overrides`, and no client profiles.
 4. The P2 instruction, in particular:
    - its specification stage;
    - the reader properties I-1 to I-4 and the codec properties C-1 to C-3;

@@ -120,9 +120,21 @@ Each record can be split into its own file under `docs/adr/` later.
 
 1. **Guacamole sends keysyms only**, although guacd lists the Extended Key Event. The layout table is therefore the main path for the main gateway, not a fallback. Shifted symbols arrive as the character's keysym with Shift held as the client pressed it, from a JIS and from a US client layout. Modifier compensation is needed both ways: adding Shift (a US `'` on a JIS server) and removing it (a US `:`, typed with Shift, on a JIS server).
 2. **Japanese function keysyms** 0xff21 to 0xff30 are mapped explicitly to their keys: `Zenkaku_Hankaku`, `Henkan_Mode`, `Muhenkan`, `Hiragana`, `Katakana`, `Hiragana_Katakana`, `Eisu_toggle`. Guacamole from Edge sends `Hiragana` 0xff25 for all five Japanese keys. It maps to the Katakana/Hiragana key, which turns the IME on in hiragana mode; P4 confirms this on the server.
-3. **Repeats without a key-up.** When the browser delivers no key-up, Guacamole repeats the key as down/up pairs every 50 ms until the next key. A key that sets a state, like Katakana/Hiragana, is harmless to repeat. The two keysyms that toggle a state, `Zenkaku_Hankaku` 0xff2a and `Eisu_toggle` 0xff30, are debounced on the keysym path: a press less than 200 ms after the previous release of the same keysym from the same connection is dropped. The Extended Key Event path is not debounced: its clients send real key-ups.
+3. **Repeats without a key-up.** When the browser delivers no key-up, Guacamole repeats the key as down/up pairs every 50 ms until the next key. A key that sets a state, like Katakana/Hiragana, is harmless to repeat; a key that toggles one is not. So toggling keys are debounced on the keysym path (rule 6). The Extended Key Event path is not debounced: its clients send real key-ups.
 4. **`Meta_L`/`Meta_R`** (0xffe7/0xffe8) map to the Windows keys, like `Super_L`/`Super_R`. Guacamole sends `Meta_L` for the Windows key from Edge.
 5. **Yen and Ro** both arrive as 0x5c from Guacamole. This is a client limit: both type U+005C on a JIS layout, and their shifted forms arrive as different keysyms. The table maps 0x5c to whichever key the live layout gives.
+
+6. **Rules follow what arrives, not who sends it.** RFB does not identify the client, so no rule names a client and the server never guesses one. The answers above are built from three general parts:
+   - **Table data.** Rules 2, 4 and 5 are entries of the keysym table. They serve every client that sends those keysyms.
+   - **A key attribute.** Each key of the table says whether it *toggles* a state: Hankaku/Zenkaku, Eisu, Caps Lock, Num Lock, Scroll Lock. The attribute belongs to the key, not to a keysym.
+   - **A debounce stage.** A pure function in `utsushi-rfb`, placed before the mapping, with the time passed in as a value. On the keysym path it drops a press of a toggling key that comes less than the debounce interval after the previous release of the same key from the same connection.
+7. **Two listener settings** (added to the list of ADR-004):
+   - `keysym_toggle_debounce_ms`, default 200; 0 switches the debounce off. Guacamole's repeats are 50 ms apart.
+   - `keysym_overrides`: a table from keysym to a key of the layout table. It is applied before the built-in entries. Example: a site that wants Guacamole's 0xff25 to switch the IME on and off maps it to Hankaku/Zenkaku; the debounce then keeps the repeats from toggling it. An entry that names an unknown key stops the service at start. The P4 instruction fixes how keys are written.
+
+   With the defaults, Guacamole can switch the IME on but not off (rule 2). The override is the answer for sites that need both.
+
+**Rejected (2026-12-21).** Client profiles, set by hand (`client = "guacamole"`) or detected from the encodings a client lists. Detection is a guess that a client update can break, and a profile helps no other client with the same behaviour.
 
 Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are ever sent was not measured; they are mapped because the table is cheap and the cost of a wrong guess is one dropped key.
 
