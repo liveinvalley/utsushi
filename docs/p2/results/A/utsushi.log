@@ -1,0 +1,155 @@
+2026-12-24T11:08:19.191036Z  INFO utsushi::os::service: utsushi service starting version="0.0.0"
+2026-12-24T11:08:19.191388Z  WARN utsushi::os::service: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13) bind=0.0.0.0:5900
+2026-12-24T11:08:19.199076Z  INFO utsushi::net::server: listening address=0.0.0.0:5900
+2026-12-24T11:08:19.199123Z  INFO utsushi::os::supervisor: following the console session console=Some(7)
+2026-12-24T11:08:19.199193Z  INFO utsushi::os::service: running
+2026-12-24T11:08:19.321092Z  INFO utsushi::os::supervisor: helper started helper=1 session=7 pid=20256
+2026-12-24T11:08:19.409623Z  INFO utsushi::helper::source: helper hello codec_version=1 session_id=7 process_id=20256
+2026-12-24T11:08:19.409903Z  INFO helper: helper started version=0.0.0 session_id=7 process_id=20256
+2026-12-24T11:08:19.410120Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-24T11:08:19.410134Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-24T11:08:19.533530Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080
+2026-12-24T11:08:19.551764Z  INFO helper: capture back end backend=dxgi
+2026-12-24T11:08:19.551802Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-24T11:08:19.551810Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-24T11:08:19.551816Z  INFO helper: screen size width=1920 height=1080
+2026-12-24T11:08:19.552109Z  INFO utsushi::helper::source: new section generation=1 width=1920 height=1080
+2026-12-24T11:08:19.675180Z  INFO helper: section mapped generation=1 width=1920 height=1080
+2026-12-24T11:08:19.695699Z  INFO utsushi::net::hub: frame size changed width=1920 height=1080
+2026-12-24T11:08:19.695974Z  INFO helper: capture paused
+2026-12-24T11:08:29.215269Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:08:39.200860Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:08:49.213777Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:08:59.205446Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:09:09.213070Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:09:14.852321Z  INFO connection{id=1 peer=192.168.1.6:51147}: utsushi::net::server: connected
+2026-12-24T11:09:14.865724Z  INFO connection{id=1 peer=192.168.1.6:51147}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-24T11:09:18.767180Z  INFO connection{id=1 peer=192.168.1.6:51147}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-24T11:09:18.767703Z  INFO helper: capture summary publishes=1 rects=1 moves_as_damage=0
+2026-12-24T11:09:18.801568Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080
+2026-12-24T11:09:18.812626Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-24T11:09:19.212180Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-24T11:09:28.810431Z  INFO helper: capture summary publishes=23 rects=25 moves_as_damage=0
+2026-12-24T11:09:29.208239Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=28 move_rects=0 clients=1
+2026-12-24T11:09:29.244110Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-24T11:09:38.875556Z  INFO helper: capture summary publishes=27 rects=32 moves_as_damage=0
+2026-12-24T11:09:39.216248Z  INFO utsushi::net::server: last 10 s frames=28 dirty_rects=34 move_rects=0 clients=1
+2026-12-24T11:09:48.943382Z  INFO helper: capture summary publishes=22 rects=27 moves_as_damage=0
+2026-12-24T11:09:49.216197Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=22 move_rects=0 clients=1
+2026-12-24T11:09:59.011433Z  INFO helper: capture summary publishes=22 rects=24 moves_as_damage=0
+2026-12-24T11:09:59.209350Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:10:09.094357Z  INFO helper: capture summary publishes=24 rects=29 moves_as_damage=0
+2026-12-24T11:10:09.212320Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:10:19.161632Z  INFO helper: capture summary publishes=20 rects=22 moves_as_damage=0
+2026-12-24T11:10:19.218518Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=22 move_rects=0 clients=1
+2026-12-24T11:10:29.219931Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=23 move_rects=0 clients=1
+2026-12-24T11:10:29.228275Z  INFO helper: capture summary publishes=22 rects=24 moves_as_damage=0
+2026-12-24T11:10:39.207090Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=24 move_rects=0 clients=1
+2026-12-24T11:10:39.311775Z  INFO helper: capture summary publishes=24 rects=24 moves_as_damage=0
+2026-12-24T11:10:49.212064Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=25 move_rects=0 clients=1
+2026-12-24T11:10:49.378733Z  INFO helper: capture summary publishes=21 rects=25 moves_as_damage=0
+2026-12-24T11:10:59.213449Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=24 move_rects=0 clients=1
+2026-12-24T11:10:59.444577Z  INFO helper: capture summary publishes=23 rects=27 moves_as_damage=0
+2026-12-24T11:11:09.215996Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=27 move_rects=0 clients=1
+2026-12-24T11:11:09.512836Z  INFO helper: capture summary publishes=21 rects=24 moves_as_damage=0
+2026-12-24T11:11:19.212902Z  INFO utsushi::net::server: last 10 s frames=21 dirty_rects=23 move_rects=0 clients=1
+2026-12-24T11:11:19.579115Z  INFO helper: capture summary publishes=21 rects=23 moves_as_damage=0
+2026-12-24T11:11:29.211660Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=24 move_rects=0 clients=1
+2026-12-24T11:11:29.606207Z  INFO helper: capture summary publishes=23 rects=27 moves_as_damage=0
+2026-12-24T11:11:39.211041Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:11:39.608829Z  INFO helper: capture summary publishes=20 rects=22 moves_as_damage=0
+2026-12-24T11:11:49.213112Z  INFO utsushi::net::server: last 10 s frames=20 dirty_rects=22 move_rects=0 clients=1
+2026-12-24T11:11:49.745123Z  INFO helper: capture summary publishes=23 rects=27 moves_as_damage=0
+2026-12-24T11:11:59.220906Z  INFO utsushi::net::server: last 10 s frames=79 dirty_rects=149 move_rects=0 clients=1
+2026-12-24T11:11:59.746405Z  INFO helper: capture summary publishes=79 rects=149 moves_as_damage=0
+2026-12-24T11:12:09.220942Z  INFO utsushi::net::server: last 10 s frames=131 dirty_rects=219 move_rects=0 clients=1
+2026-12-24T11:12:09.752254Z  INFO helper: capture summary publishes=143 rects=235 moves_as_damage=0
+2026-12-24T11:12:19.216416Z  INFO utsushi::net::server: last 10 s frames=262 dirty_rects=458 move_rects=0 clients=1
+2026-12-24T11:12:19.779494Z  INFO helper: capture summary publishes=249 rects=441 moves_as_damage=0
+2026-12-24T11:12:29.218851Z  INFO utsushi::net::server: last 10 s frames=26 dirty_rects=30 move_rects=0 clients=1
+2026-12-24T11:12:29.944816Z  INFO helper: capture summary publishes=28 rects=30 moves_as_damage=0
+2026-12-24T11:12:39.226119Z  INFO utsushi::net::server: last 10 s frames=54 dirty_rects=56 move_rects=0 clients=1
+2026-12-24T11:12:39.983299Z  INFO helper: capture summary publishes=56 rects=61 moves_as_damage=0
+2026-12-24T11:12:49.212937Z  INFO utsushi::net::server: last 10 s frames=77 dirty_rects=124 move_rects=0 clients=1
+2026-12-24T11:12:49.986385Z  INFO helper: capture summary publishes=77 rects=123 moves_as_damage=0
+2026-12-24T11:12:59.223516Z  INFO utsushi::net::server: last 10 s frames=8 dirty_rects=12 move_rects=0 clients=1
+2026-12-24T11:13:00.184318Z  INFO helper: capture summary publishes=5 rects=7 moves_as_damage=0
+2026-12-24T11:13:09.218428Z  INFO utsushi::net::server: last 10 s frames=6 dirty_rects=9 move_rects=0 clients=1
+2026-12-24T11:13:10.262715Z  INFO helper: capture summary publishes=5 rects=10 moves_as_damage=0
+2026-12-24T11:13:19.215881Z  INFO utsushi::net::server: last 10 s frames=94 dirty_rects=120 move_rects=0 clients=1
+2026-12-24T11:13:20.423248Z  INFO helper: capture summary publishes=110 rects=146 moves_as_damage=0
+2026-12-24T11:13:29.219694Z  INFO utsushi::net::server: last 10 s frames=143 dirty_rects=183 move_rects=0 clients=1
+2026-12-24T11:13:30.567303Z  INFO helper: capture summary publishes=134 rects=168 moves_as_damage=0
+2026-12-24T11:13:39.227867Z  INFO utsushi::net::server: last 10 s frames=142 dirty_rects=227 move_rects=0 clients=1
+2026-12-24T11:13:40.606681Z  INFO helper: capture summary publishes=135 rects=216 moves_as_damage=0
+2026-12-24T11:13:49.227240Z  INFO utsushi::net::server: last 10 s frames=77 dirty_rects=115 move_rects=0 clients=1
+2026-12-24T11:13:50.652193Z  INFO helper: capture summary publishes=80 rects=118 moves_as_damage=0
+2026-12-24T11:13:59.228968Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=28 move_rects=0 clients=1
+2026-12-24T11:14:00.788767Z  INFO helper: capture summary publishes=25 rects=30 moves_as_damage=0
+2026-12-24T11:14:08.210385Z  INFO connection{id=1 peer=192.168.1.6:51147}: utsushi::net::server: closed
+2026-12-24T11:14:08.421402Z  INFO helper: capture paused
+2026-12-24T11:14:09.223329Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=29 move_rects=0 clients=0
+2026-12-24T11:14:19.232236Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:14:29.228789Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:14:39.223563Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:14:49.220842Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:14:59.223824Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:15:09.224937Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:15:19.220051Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:15:29.228123Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:15:37.063901Z  INFO connection{id=2 peer=192.168.1.6:63077}: utsushi::net::server: connected
+2026-12-24T11:15:37.078645Z  INFO connection{id=2 peer=192.168.1.6:63077}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-24T11:15:39.228788Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-24T11:15:41.069875Z  INFO connection{id=2 peer=192.168.1.6:63077}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-24T11:15:41.070314Z  INFO helper: capture summary publishes=18 rects=20 moves_as_damage=0
+2026-12-24T11:15:41.121074Z  WARN helper: capture error function=IDXGIOutput5::DuplicateOutput1 error=DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+2026-12-24T11:15:41.165829Z  INFO helper: capture back end backend=gdi previous=dxgi
+2026-12-24T11:15:41.165877Z  INFO utsushi::helper::source: helper capture backend backend=Gdi
+2026-12-24T11:15:49.231512Z  INFO utsushi::net::server: last 10 s frames=18 dirty_rects=18 move_rects=0 clients=1
+2026-12-24T11:15:51.128817Z  INFO helper: capture summary publishes=24 rects=264 moves_as_damage=0
+2026-12-24T11:15:59.222964Z  INFO utsushi::net::server: last 10 s frames=31 dirty_rects=60 move_rects=0 clients=1
+2026-12-24T11:16:01.186027Z  INFO helper: capture summary publishes=31 rects=441 moves_as_damage=0
+2026-12-24T11:16:09.223272Z  INFO utsushi::net::server: last 10 s frames=24 dirty_rects=51 move_rects=0 clients=1
+2026-12-24T11:16:11.233996Z  INFO helper: capture summary publishes=23 rects=265 moves_as_damage=0
+2026-12-24T11:16:19.228807Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=22 move_rects=0 clients=1
+2026-12-24T11:16:21.290663Z  INFO helper: capture summary publishes=22 rects=136 moves_as_damage=0
+2026-12-24T11:16:29.223989Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=35 move_rects=0 clients=1
+2026-12-24T11:16:31.314706Z  INFO helper: capture summary publishes=33 rects=715 moves_as_damage=0
+2026-12-24T11:16:31.856425Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080
+2026-12-24T11:16:31.866746Z  INFO helper: capture back end backend=dxgi previous=gdi
+2026-12-24T11:16:31.866814Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-24T11:16:31.866823Z  INFO helper: capture recovered desktop=Default
+2026-12-24T11:16:31.866830Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-24T11:16:39.226488Z  INFO utsushi::net::server: last 10 s frames=133 dirty_rects=383 move_rects=0 clients=1
+2026-12-24T11:16:41.344589Z  INFO helper: capture summary publishes=124 rects=348 moves_as_damage=0
+2026-12-24T11:16:49.232703Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=27 move_rects=0 clients=1
+2026-12-24T11:16:51.422320Z  INFO helper: capture summary publishes=23 rects=27 moves_as_damage=0
+2026-12-24T11:16:59.228515Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=27 move_rects=0 clients=1
+2026-12-24T11:17:01.505075Z  INFO helper: capture summary publishes=24 rects=29 moves_as_damage=0
+2026-12-24T11:17:09.231408Z  INFO utsushi::net::server: last 10 s frames=25 dirty_rects=28 move_rects=0 clients=1
+2026-12-24T11:17:11.576028Z  INFO helper: capture summary publishes=24 rects=26 moves_as_damage=0
+2026-12-24T11:17:19.240504Z  INFO utsushi::net::server: last 10 s frames=23 dirty_rects=27 move_rects=0 clients=1
+2026-12-24T11:17:21.621923Z  INFO helper: capture summary publishes=22 rects=26 moves_as_damage=0
+2026-12-24T11:17:29.240964Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:17:31.703777Z  INFO helper: capture summary publishes=23 rects=27 moves_as_damage=0
+2026-12-24T11:17:39.234888Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:17:41.776279Z  INFO helper: capture summary publishes=22 rects=26 moves_as_damage=0
+2026-12-24T11:17:49.241838Z  INFO utsushi::net::server: last 10 s frames=22 dirty_rects=26 move_rects=0 clients=1
+2026-12-24T11:17:51.827824Z  INFO helper: capture summary publishes=22 rects=26 moves_as_damage=0
+2026-12-24T11:17:59.243979Z  INFO utsushi::net::server: last 10 s frames=60 dirty_rects=65 move_rects=0 clients=1
+2026-12-24T11:18:01.946169Z  INFO helper: capture summary publishes=135 rects=178 moves_as_damage=0
+2026-12-24T11:18:09.228938Z  INFO utsushi::net::server: last 10 s frames=210 dirty_rects=253 move_rects=0 clients=1
+2026-12-24T11:18:12.145769Z  INFO helper: capture summary publishes=184 rects=188 moves_as_damage=0
+2026-12-24T11:18:19.230839Z  INFO utsushi::net::server: last 10 s frames=177 dirty_rects=180 move_rects=0 clients=1
+2026-12-24T11:18:22.210509Z  INFO helper: capture summary publishes=173 rects=178 moves_as_damage=0
+2026-12-24T11:18:29.231596Z  INFO utsushi::net::server: last 10 s frames=197 dirty_rects=203 move_rects=0 clients=1
+2026-12-24T11:18:32.386613Z  INFO helper: capture summary publishes=196 rects=201 moves_as_damage=0
+2026-12-24T11:18:37.507738Z  INFO connection{id=2 peer=192.168.1.6:63077}: utsushi::net::server: closed
+2026-12-24T11:18:37.673654Z  INFO helper: capture paused
+2026-12-24T11:18:39.240300Z  INFO utsushi::net::server: last 10 s frames=112 dirty_rects=126 move_rects=0 clients=0
+2026-12-24T11:18:49.232816Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:18:59.241854Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:19:09.244741Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:19:19.233596Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:19:29.246299Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-24T11:19:39.239160Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
