@@ -215,6 +215,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utsushi-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "utsushi-ipc",
+ "utsushi-rfb",
+]
+
+[[package]]
 name = "utsushi-ipc"
 version = "0.0.0"
 dependencies = [
@@ -228,15 +237,6 @@ version = "0.0.0"
 dependencies = [
  "des",
  "vstd",
-]
-
-[[package]]
-name = "utsushi-rfb-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "utsushi-ipc",
- "utsushi-rfb",
 ]
 
 [[package]]

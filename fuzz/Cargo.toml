@@ -1,5 +1,5 @@
 [package]
-name = "utsushi-rfb-fuzz"
+name = "utsushi-fuzz"
 description = "cargo-fuzz targets for utsushi-rfb and utsushi-ipc (P1 instruction 3.5, P2 stage 2)"
 version = "0.0.0"
 edition = "2024"

@@ -109,10 +109,11 @@ All pass in the devcontainer.
 |---|---|---|---|
 | `utsushi-ipc` | dependency of the fuzz crate | path | the three new targets |
 
+The fuzz crate is renamed from `utsushi-rfb-fuzz` to `utsushi-fuzz`, since it now fuzzes `utsushi-ipc` too (the Owner's decision on this pull request). Only its `Cargo.toml` and lock file change; the targets, `scripts/fuzz.sh` and the CI paths (`fuzz/`, `fuzz/artifacts`) do not.
+
 No new external crate. `cargo deny check` passes for both workspaces.
 
 ## Open questions (Owner)
 
 1. Confirm the visibility change of `FrameRef::prove_valid` in `utsushi-fb` (above). It changes no contract, but `utsushi-fb` is a P1 crate whose public surface was approved.
-2. The fuzz crate is still named `utsushi-rfb-fuzz`, now that it fuzzes `utsushi-ipc` too. Renaming it changes only its lock file and the artefact path in CI; left for a later change unless the Owner wants it now.
-3. The commits of this branch are unsigned, as before (no GPG key in the container).
+2. The commits of this branch are unsigned, as before (no GPG key in the container).
