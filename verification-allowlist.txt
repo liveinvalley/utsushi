@@ -3,3 +3,7 @@
 
 # Third-party cipher: the wrapper around the `des` crate (P1 instruction §4.3).
 crates/utsushi-rfb/src/des.rs
+
+# Volatile access to memory another process writes: the section's memory
+# behind the trait of P2 instruction §4.3.
+crates/utsushi-ipc/src/raw.rs

@@ -1,0 +1,231 @@
+# P2 specifications
+
+Version 1.0 (2026-12-24), P2 stage 1. For approval by the Owner (design §14.1, ADR-015).
+
+This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
+
+## 1. What is fixed by approval
+
+As in the [P1 specifications](../p1/specifications.md) §1. After approval, a change to any of the following needs the Owner's approval (P1 instruction §2 rule 5, which P2 keeps).
+
+| Kind | Fixed | Not fixed (free for stage 2) |
+|---|---|---|
+| Verus | `pub` types and the signatures of `pub` functions and trait methods; `requires` and `ensures`; every `open spec fn` with its body; the statements of `proof fn` lemmas; the constants of `layout.rs` and `control/mod.rs` | Function bodies; proof bodies; private fields; private functions; bodies of `closed spec fn`; bodies of the `wf` invariants and type invariants |
+| Kani | Each harness in `src/proofs.rs`: its inputs, their bounds, its assertions, and the constants and helpers in the file | `#[kani::unwind]` values |
+| Property tests | Each property in `src/properties.rs`, its assertions, its generators and their ranges | The number of cases; the `#[ignore]` attributes, which stage 2 removes |
+| This document | The byte layouts of §2 (they are the constants and `spec fn`s above), the thread rules of §5 and the back-off table of §6 | The diagrams' drawing |
+
+The arguments of P1 §1 for why the free column cannot weaken a property apply unchanged: closed functions get their meaning from `ensures`; `wf` is ensured by every constructor; a Kani unwind bound that is too small fails.
+
+The §5 and §6 parts are not formal text. Stage 3 tests them (P2 instruction stage 3); they are fixed so that those tests have something to test against.
+
+## 2. Byte layouts
+
+Every multi-byte field, in the section and on the pipes, is **little-endian**: both ends run on the same machine, and x64 and arm64 Windows are both little-endian.
+
+### 2.1 The section
+
+`crates/utsushi-ipc/src/layout.rs`.
+
+| Offset | Size | Field | Written by | Read by the service |
+|---:|---:|---|---|---|
+| 0 | 4 | magic `0x4853_5455` ("UTSH") | service, at creation | no |
+| 4 | 4 | layout version, 1 | service, at creation | no |
+| 8 | 4 | generation | service, at creation | no |
+| 12 | 4 | width | service, at creation | no |
+| 16 | 4 | height | service, at creation | no |
+| 20 | 4 | stride = 4 × width | service, at creation | no |
+| 24 | 4 | pixel format, 0 = BGRA32 | service, at creation | no |
+| 28 | 4 | frame sequence number | helper, +1 per publish (wrapping) | yes |
+| 32 | 4 | "everything" flag; not 0 = set | helper sets, service clears | yes |
+| 36 | 4 | damage count | helper raises, service clears | yes |
+| 40 | 24 | reserved, 0 | — | no |
+| 64 | 1024 | damage list: 64 entries of `x, y, w, h` (`u32` each, 16 bytes) | helper | entries below the count |
+| 1088 | 3008 | unused, 0 | — | no |
+| 4096 | stride × height | pixels, BGRA32, rows `stride` bytes apart | helper | inside collected damage |
+
+Section size: 4096 + 4 × width × height, at most 4096 + 1 GiB for 16384 × 16384. Width and height are in 1..=16384 (`MAX_SECTION_SIDE`). The helper may read the fields at 0 to 24 to check what it was given; the service never reads them back (design §8.1 rule 2).
+
+### 2.2 Control messages
+
+`crates/utsushi-ipc/src/control/mod.rs`: the types, and the encoding of each message as `spec fn helper_encoding` and `spec fn service_encoding`.
+
+Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes of payload. `flags` is 0 in P2. Every encoding is unique: no padding, booleans are 0 or 1, enum codes are listed, and anything else is refused.
+
+**Helper → service.**
+
+| Type | Message | Payload | Length | Limit |
+|---:|---|---|---|---:|
+| 1 | `Hello` | codec version `u32` (1), session id `u32`, process id `u32` | fixed | 12 |
+| 2 | `Pong` | heartbeat counter `u64` | fixed | 8 |
+| 3 | `Resized` | width `u32`, height `u32` | fixed | 8 |
+| 4 | `BackendChanged` | `u32`: 0 DXGI, 1 GDI | fixed | 4 |
+| 5 | `DesktopSwitched` | `u32`: 0 default, 1 Winlogon, 2 other | fixed | 4 |
+| 6 | `CursorShape` | shape type `u32` (DXGI value 1, 2 or 4), width, height, pitch, hot x, hot y (`u32` each), then the shape buffer | 24 + buffer | 24 + 262 144 |
+| 7 | `CursorPos` | x `i32`, y `i32`, visible `u32` (0 or 1) | fixed | 12 |
+| 8 | `Log` | level `u32` (0 error, 1 warn, 2 info, 3 debug, 4 trace), then text | 4 + text | 4 + 4096 |
+| 9 | `Error` | code `u32` (an `HRESULT` or Win32 error), then text | 4 + text | 4 + 4096 |
+
+**Service → helper.**
+
+| Type | Message | Payload | Limit |
+|---:|---|---|---:|
+| 1 | `Section` | handle `u64` (the value in the helper's process), generation `u32`, width `u32`, height `u32` | 20 |
+| 2 | `Ping` | — | 0 |
+| 3 | `StartCapture` | — | 0 |
+| 4 | `StopCapture` | — | 0 |
+| 5 | `RequestFull` | — | 0 |
+| 6 | `Key` | connection `u64`, keysym `u32`, scancode `u32`, flags `u8` (bit 0 down, bit 1 scancode present; other bits 0; scancode 0 when absent) | 17 |
+| 7 | `Pointer` | connection `u64`, x `u16`, y `u16`, button mask `u8` | 13 |
+| 8 | `ConnectionClosed` | connection `u64` | 8 |
+| 9 | `ReleaseAll` | — | 0 |
+| 10 | `Shutdown` | — | 0 |
+
+All service messages have a fixed length. `MAX_CONTROL_MESSAGE` = 8 + 24 + 262 144 = 262 176 bytes, the longest `CursorShape`.
+
+## 3. Properties
+
+### 3.1 Section (`utsushi-ipc`)
+
+| Id | Where | How the formal text expresses the words |
+|---|---|---|
+| I-1 | `src/proofs.rs`: `i1_layout`, `i1_layout_refused` (Kani); the `ensures` of `Layout` in `src/layout.rs` | For symbolic width and height in 1..=16384, the harness builds the layout and asserts that every area ends inside the section size and that header, damage list and pixels are pairwise disjoint. Kani's overflow checks on the code under test give "computed without overflow". *Added*: the sizes equal those of §2.1, computed in the harness (so zero-length areas cannot pass); the header fields lie in the header without overlapping; every damage entry lies in the list, disjoint from the others; `Layout::new` refuses every size outside the range. |
+| I-2 | `SectionReader::collect` in `src/reader.rs`, over the trait of `src/memory.rs` | The reader reaches the section only through `SectionMemory`, whose methods `require` an access inside `len_spec()`; `collect` `requires` that length to be the section size of the service's layout. So Verus checks every access at its call. The `ensures` restate it over the log: every access of the collection lies in `0..section_size`. The private frame keeps its length and Verus checks every index into it. "Read at most once": `single_fetch`, no two reads of the collection overlap on a byte before the pixels. |
+| I-3 | Same `ensures` | `Rects(v)`: at most `MAX_SECTION_DAMAGE` rectangles, each `inside_frame` of the layout's size. A read of the flag that returned non-zero, or of the count that returned more than 64, forces `Full`. |
+| I-4 | `src/sync.rs` (`in_sync`, `protocol_step`, `lemma_protocol_keeps_sync`), with `SectionReader::new`, `SectionReader::collect` and `SectionWriter::publish` | Three steps, see below. |
+
+**I-2 and I-3 hold for any memory.** The memory's methods promise only that a read returns some value. The `ensures` speak of the values the reader saw through the memory's log (`Access::Read { offset, value }`). That is how "if the flag was read as set" is stated without assuming anything about what the section holds.
+
+**I-4 in three steps.** *Private frame ∪ uncollected damage = the section's pixels* is `in_sync(size, frame, section bytes)`: every pixel byte without pending damage is equal in both. "Pending" (`pending`) is: the flag is set, or the count is over 64, or an entry below the count covers the pixel.
+
+1. `SectionReader::new` writes the header with the flag set, so any private frame is `in_sync` with the new section.
+2. `protocol_step(size, before, after)` is any change under the lock in which every changed pixel is pending afterwards and nothing pending was lost. The words' writer, "pixels inside some rectangles, then the rectangles into the list, or the flag", makes such a step, and so does any sequence of them. `lemma_protocol_keeps_sync`: a protocol step keeps every in-sync frame in sync. `SectionWriter::publish` ensures it makes a protocol step.
+3. `SectionReader::collect` from an in-sync state ensures that the private frame equals the section's pixels (`frame_equals_section`) and that the state is in sync again.
+
+By induction, after any sequence of publishes and collections, each whole under the lock, the private frame equals the section's pixels after every collection. That is the words' claim. The premise of the words' writer is weakened to "any protocol step", so the claim is stronger.
+
+I-4 is stated for an **exact** memory (`SectionMemory::exact`): one that no one else changes, so that a read returns the bytes of its `view`. Each whole operation under the lock is a call on such a memory; the real section is not exact to the proofs, because the mutex is outside them.
+
+*Added* beyond the words, each to stop an implementation that satisfies the words trivially:
+
+- `collect` reads only the sequence number, the flag, the count, damage entry fields and pixels, and writes only 0 into the flag and the count (P2 instruction §3.1 says so; without it a reader could clear other fields).
+- For any memory, outside the returned damage the private frame is unchanged. Stage 3 sends connections only the returned damage, so this is what makes it right.
+- `publish` writes the dirty pixels, and on the first publish all pixels, from the captured frame, and the first publish sets the flag. Without it, a writer that writes nothing makes a protocol step.
+- `collect` returns the sequence number it read.
+
+### 3.2 Control codec (`utsushi-ipc`)
+
+| Id | Where | How the formal text expresses the words |
+|---|---|---|
+| C-1 | `decode_helper_message`, `decode_service_message` in `src/control/decode.rs` | No `requires`. Verus proves the absence of panics, overflow, out-of-bounds indexing and non-termination for every call. |
+| C-2 | Same | `Message(m, n)`: `1 ≤ n ≤ buf.len()` and `buf[0..n]` is exactly `helper_encoding(m)` (or `service_encoding(m)`), the bytes, not only the length; for helper messages also `helper_valid(m)`, within the limits. `NeedMore(k)`: `buf.len() < k ≤ MAX_CONTROL_MESSAGE`. With the header present, a type outside the direction's list, or a length over the type's limit, gives `Invalid`. |
+| C-3 | The C-3 `ensures` of both decoders, the `ensures` of `HelperMessage::encode` and `ServiceMessage::encode` in `src/control/encode.rs`; property tests in `src/properties.rs` | An encoder appends exactly the encoding. A decoder given any buffer that starts with the encoding of a valid message returns that message (for vectors: their contents) and its length. Together: `decode(encode(m)) == Message(m, encode(m).len())`. The property tests check the same through the executable code, with up to 16 arbitrary bytes after the message, and once for the longest message. |
+
+### 3.3 Trusted (§4.3)
+
+`src/raw.rs`, `RawSection`, listed in `verification-allowlist.txt` with the reason "volatile access to memory another process writes". Its methods carry `#[verifier::external_body]`. What they are trusted for:
+
+- An access inside `len` is allowed: the caller of `RawSection::new` (an `unsafe fn`) promises that `len` bytes are mapped.
+- A read returns some value: `exact()` is `false`, so no `ensures` says anything about the value.
+- The log records the call (offset, length, and the value returned). This is ghost bookkeeping of the call itself, not a claim about the memory.
+
+`RawSection` is the only implementation outside tests. Stage 2 adds an exact implementation over a `Vec` for tests and the fake helper of stage 3, verified without escapes, and a fuzzer-driven one.
+
+## 4. Readings
+
+Places where the words left a choice, and the reading taken.
+
+1. **Byte order**: little-endian everywhere (§2).
+2. **Pixels at 4096**: one page into the section, so that rows of the pixels start page-aligned. Costs 3 KB per section.
+3. **The new section has the flag set.** P2 instruction §3.1 says the helper's first publish sets it. The service also sets it when it writes the header. Then I-4 holds from the start, whatever the private frame held: after a helper's death it holds the last picture, which the words want kept.
+4. **"The section's pixels"** in I-4 means the section as it is after the collection. The reader writes only the flag and the count, so they are also the pixels before it.
+5. **Count over the limit**: treated as "everything", both in `pending` and by the reader (I-3 says so for the reader).
+6. **"Read at most once"**: extended from the header fields to every byte before the pixels, so the damage list too. Pixels may be read twice where rectangles overlap; that is harmless, because a pixel's value is not used to decide anything.
+7. **"Returns the whole frame"**: the variant `CollectedDamage::Full`. The caller turns it into one rectangle of the frame size.
+8. **Ghost state in the memory trait** (§4.3 says the specification "says only that an access inside the length is allowed and that a read returns some value"): the log and `exact`/`view` are added. For `RawSection` they add nothing beyond that sentence (§3.3).
+9. **`flags` in the frame header**: must be 0 in P2; anything else is `Invalid`. Unknown bits would otherwise be dropped without notice.
+10. **Lengths**: a fixed-length type must have exactly its length; a variable one at least its fixed part. Both give `Invalid` otherwise. Only "over the limit" is in the words.
+11. **`Ping` has no payload**; `Pong` carries the counter as `u64`.
+12. **`Hello`'s codec version** is decoded whatever its value. The service compares it with `CODEC_VERSION` and ends a helper that differs.
+13. **`Error`** has a code and a text; the instruction lists no fields.
+14. **`Log` and `Error` text**: at most 4096 bytes, not checked as UTF-8. The service writes it lossily.
+15. **`CursorShape`**: the limit is the buffer length, 256 × 256 × 4 bytes. The decoder does not check width, height or pitch against the buffer; the cursor conversion of P1 (F-7) does.
+16. **`Key` scancode**: an `Option<u32>`, with its own flag bit, so that a scancode of 0 is not lost.
+17. **Connection ids** are `u64`, as P1's `ConnectionId`. **The section handle** is a `u64`, the width of a `HANDLE` on 64-bit Windows.
+18. **The capture thread's outbound queue** is not named in §3.4. §3.3 forbids anything that could stop the counter, so pushing into it never blocks, and a full queue ends the helper, as R1 does for the reader (§5).
+
+## 5. Threads and queues
+
+One helper and the service's threads for it. Arrows are the edges on which a thread can wait; the label names the rule (P2 instruction §3.4, numbered 1 to 4, and §3.3) that keeps the edge out of every cycle.
+
+```
+ SERVICE (threads for one helper)                     HELPER
+
+ connection tasks ─┐ send(): never blocks [R3]
+ watchdog (Ping) ──┤
+                   ▼
+            outbound queue ─┐
+ frame thread ── slot [R2] ─┴─▶ writer ══ pipe ══▶ reader ─┬─▶ injection queue [R1] ──▶ injection thread
+                  (drained first)                          ├─▶ capture commands [R1] ─▶ capture thread
+                                                           └─▶ "Pong due" flag [R4] ──┐
+                                                                                      ▼
+ frame thread ◀─ wait() ◀─ inbound queue [R1] ◀─ reader ◀══ pipe ══ writer ◀── outbound queue ◀── capture thread [§3.3]
+
+ frame thread ── mutex, no time-out [§3.3] ── section ── mutex ── capture thread
+
+ watchdog:   reads the Pong counters (atomics), terminates the helper; waits only on its 1 s timer [§3.3]
+ supervisor: waits on the helper's process handle and the state machine's inputs (§6)
+```
+
+| Thread | Waits on | Why it cannot be part of a cycle |
+|---|---|---|
+| Service frame thread | `wait()` | Returns on "helper ended" as well, and the end is decided by the process handle or the watchdog, neither of which waits on the frame thread. |
+| Service frame thread | the mutex | No time-out (§3.3). A helper that hangs holding it stops its counter; the watchdog terminates it, which abandons the mutex and wakes the waiter. Under the mutex neither side waits on anything else. |
+| Service frame thread | sending `Section` | It does not wait: the slot never blocks (R2). |
+| Connection tasks, watchdog | `send()` | They do not wait: `send` returns "full", and the service terminates the helper (R3). |
+| Service reader | the pipe | Only on the helper's bytes; it writes no pipe and pushes into a queue that never blocks, terminating the helper when it is full (R1). Released by the helper's end and by `CancelIoEx`. |
+| Service writer | its queue and slot | Their producers never block (R2, R3). |
+| Service writer | the pipe | The helper's reader drains it, and that reader waits for nothing else (R1 on the helper's side). A stuck helper is ended by the watchdog, which breaks the pipe. |
+| Helper reader | the pipe | It writes no pipe (R4: it only sets "Pong due") and pushes into queues that never block; when one is full the helper exits (R1). |
+| Helper writer | its queue and the "Pong due" flag | Their producers never block. |
+| Helper writer | the pipe | The service's reader drains it (R1 on the service's side). |
+| Helper capture thread | the mutex | The service holds it only for a collection, which waits on nothing else. |
+| Helper capture thread | its outbound messages | It does not wait, and it never writes a pipe (§3.3). The queue is bounded; when it is full, the helper exits (§4 reading 18). |
+| Helper injection thread | its queue, `SendInput` | Nothing waits on it but its queue's producer, which never blocks. |
+
+
+## 6. Console-following state machine
+
+Platform-independent, in `crates/utsushi` (stage 3). Inputs: session notifications (`WTS_CONSOLE_CONNECT`, `WTS_CONSOLE_DISCONNECT`, `WTS_SESSION_LOGON`, `WTS_SESSION_LOGOFF`, and the others, which change nothing), the console session id from `WTSGetActiveConsoleSessionId` (none while it is `0xFFFFFFFF`), helper exits with their cause, failed starts, and the time. Outputs: start a helper in session *s*, terminate the helper, wake at time *t*. It runs at most one helper.
+
+| State | Meaning |
+|---|---|
+| `Idle` | No console session. No helper. |
+| `Running(s)` | A helper runs in session *s*, the console session. Carries its start time and whether a logoff of *s* has been notified. |
+| `Stopping(s)` | The helper of *s* was told to end (terminated); waiting for its process to exit. |
+| `Waiting(s, t)` | Back-off: start a helper in *s* at time *t*. |
+
+| From | Input | To | Actions |
+|---|---|---|---|
+| `Idle` | console session *s* appears | `Running(s)` | start in *s* |
+| `Running(s)` | logoff of *s* | `Running(s)`, logoff seen | — |
+| `Running(s)` | console session becomes *s'* ≠ *s*, or none | `Stopping(s)` | terminate |
+| `Running(s)` | helper exits | `Running(c)`, `Waiting(c, now + delay)` or `Idle` | by the table below; *c* is the console session now |
+| `Running(s)` | watchdog, full queue or invalid message | `Stopping(s)` | terminate; the exit counts |
+| `Stopping(s)` | helper exits | `Running(c)` or `Idle` | start in *c* at once, unless the exit counts (then as `Running` + exit) |
+| `Waiting(s, t)` | time ≥ *t* | `Running(c)` or `Idle` | start in *c* |
+| `Waiting(s, t)` | console session becomes *s'* | `Waiting(s', t)` | — |
+| any | start fails | as a helper exit | by the table below |
+| any | service stop | — | `Shutdown`, then terminate after 2 s (stage 4) |
+
+Back-off. `delay` starts at 1 s.
+
+| Event | Counts toward back-off | Next start | `delay` afterwards |
+|---|---|---|---|
+| Helper has run 60 s | — | — | reset to 1 s |
+| Exit or failed start that counts (crash, exit code not below, watchdog, full queue, invalid message) | yes | after `delay` | doubled, at most 30 s: 1, 2, 4, 8, 16, 30, 30, … |
+| Exit after a logoff notification for its session | no | at once | unchanged |
+| Exit or failed start in a session that has ended | no | at once | unchanged |
+| Exit after the service terminated it for a console change | no | at once | unchanged |
+
+Stage 3's property tests check: never two helpers; after any sequence of inputs that ends with a console session and then 60 s of quiet, exactly one helper runs, in that session (the longest delay, 30 s, is shorter); an exit after logoff does not raise `delay`; and one unit test per row of the back-off table.
