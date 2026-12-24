@@ -29,6 +29,11 @@ use crate::helper::{
 /// How long the service waits for its helper after `Shutdown` (stage 4).
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
+/// While there is no console session, how often it is read again. No
+/// notification is promised after the console is attached (P2 stage 5,
+/// finding F2).
+const CONSOLE_POLL: Duration = Duration::from_secs(1);
+
 /// What the supervisor is told.
 pub enum Event {
     /// `SERVICE_CONTROL_SESSIONCHANGE`: the `WTS_*` code and the session.
@@ -105,6 +110,8 @@ pub struct Supervisor {
     next_id: u64,
     epoch: Instant,
     wake: Option<Duration>,
+    /// The console as last read; `None` before the first read.
+    last_console: Option<Option<u32>>,
 }
 
 impl Supervisor {
@@ -127,11 +134,31 @@ impl Supervisor {
             next_id: 1,
             epoch: Instant::now(),
             wake: None,
+            last_console: None,
         }
     }
 
     fn now(&self) -> Duration {
         self.epoch.elapsed()
+    }
+
+    /// Reads the console session, and logs it when it changed.
+    fn console(&mut self) -> Option<u32> {
+        let c = console();
+        if self.last_console != Some(c) {
+            info!(console = ?c, previous = ?self.last_console.flatten(), "console session");
+            self.last_console = Some(c);
+        }
+        c
+    }
+
+    /// The next time to wake: the follower's, or the console poll.
+    fn deadline(&self) -> Option<Duration> {
+        let poll = (self.last_console == Some(None)).then(|| self.now() + CONSOLE_POLL);
+        match (self.wake, poll) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Runs until [`Event::Stop`]; then stops the helper.
@@ -143,11 +170,11 @@ impl Supervisor {
         {
             error!("watchdog thread: {e}");
         }
-        let c = console();
+        let c = self.console();
         info!(console = ?c, "following the console session");
         self.feed(Input::Console(c));
         loop {
-            let event = match self.wake {
+            let event = match self.deadline() {
                 Some(at) => match self.events.recv_timeout(at.saturating_sub(self.now())) {
                     Ok(e) => Some(e),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -160,11 +187,19 @@ impl Supervisor {
             };
             match event {
                 None => {
-                    self.wake = None;
-                    self.feed(Input::Time);
+                    if self.wake.is_some_and(|at| self.now() >= at) {
+                        self.wake = None;
+                        self.feed(Input::Time);
+                    }
+                    if self.last_console == Some(None) {
+                        let c = self.console();
+                        if c.is_some() {
+                            self.feed(Input::Console(c));
+                        }
+                    }
                 }
                 Some(Event::Session { kind, session }) => {
-                    let c = console();
+                    let c = self.console();
                     info!(
                         event = session_event(kind),
                         session,
@@ -198,7 +233,8 @@ impl Supervisor {
         *lock(&self.watch) = None;
         self.sink.detach();
         // Reading 8 of stage 3: the console as it is now, before the exit.
-        self.feed(Input::Console(console()));
+        let c = self.console();
+        self.feed(Input::Console(c));
         self.feed(Input::Exited);
         let counted = self.follower.last_exit();
         info!(
@@ -219,7 +255,8 @@ impl Supervisor {
                 Action::Start(session) => {
                     if let Err(e) = self.start(session) {
                         error!(session, "starting the helper failed: {e}");
-                        self.feed(Input::Console(console()));
+                        let c = self.console();
+                        self.feed(Input::Console(c));
                         self.feed(Input::StartFailed);
                         info!(
                             cause = ?self.follower.last_exit(),

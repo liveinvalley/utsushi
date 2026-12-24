@@ -108,6 +108,20 @@ pub fn main() -> ExitCode {
         version = env!("CARGO_PKG_VERSION"),
         session_id, process_id, "helper started"
     );
+    // P2 stage 5, assumption A9: the manifest's PerMonitorV2 took effect.
+    // SAFETY: no preconditions; both values are only compared.
+    let per_monitor_v2 = unsafe {
+        use windows::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            GetThreadDpiAwarenessContext,
+        };
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+        .as_bool()
+    };
+    info!(per_monitor_v2, "dpi awareness");
 
     let geometry = Geometry::default();
     let injector = match Injector::spawn(geometry.clone()) {

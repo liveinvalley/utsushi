@@ -26,7 +26,7 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
@@ -86,6 +86,15 @@ pub struct Spawned {
     pub event: Handle,
     pub to_helper: File,
     pub from_helper: File,
+}
+
+/// Whether this process is in a job. A helper would join that job too.
+pub fn in_job() -> io::Result<bool> {
+    let mut result = windows::core::BOOL::default();
+    // SAFETY: the pseudo handle of this process; the out pointer is valid.
+    unsafe { IsProcessInJob(GetCurrentProcess(), None, &mut result) }
+        .map_err(at("IsProcessInJob"))?;
+    Ok(result.as_bool())
 }
 
 /// Ends a process. Never waits for it.

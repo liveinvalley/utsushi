@@ -286,6 +286,17 @@ impl Duplication {
         let staging = match &self.staging {
             Some((staging, s)) if *s == size => staging.clone(),
             _ => {
+                // P2 stage 5, assumption A7: the staging copy below forces
+                // one mip level and one slice.
+                tracing::info!(
+                    width = desc.Width,
+                    height = desc.Height,
+                    mip_levels = desc.MipLevels,
+                    array_size = desc.ArraySize,
+                    sample_count = desc.SampleDesc.Count,
+                    sample_quality = desc.SampleDesc.Quality,
+                    "desktop texture"
+                );
                 desc.Usage = D3D11_USAGE_STAGING;
                 desc.BindFlags = 0;
                 desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
