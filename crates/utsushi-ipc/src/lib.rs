@@ -5,16 +5,16 @@
 
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
-// Stub bodies until P2 stage 2 (`ptr_arg`: the encoders do not push yet).
-#![allow(unused_variables, dead_code, clippy::ptr_arg)]
 
 pub mod bytes;
 pub mod control;
 pub mod layout;
+mod lemmas;
 pub mod memory;
 pub mod raw;
 pub mod reader;
 pub mod sync;
+pub mod vec_section;
 pub mod writer;
 
 #[cfg(kani)]
@@ -22,6 +22,10 @@ mod proofs;
 
 #[cfg(test)]
 mod properties;
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod section_tests;
 
 #[cfg(test)]
 mod tests {

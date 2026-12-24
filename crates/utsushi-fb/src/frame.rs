@@ -109,7 +109,7 @@ impl<'a> FrameRef<'a> {
             frame_is_valid(self.pixels_spec().len() as int, self.size_spec(), self.stride_spec()),
             self.pixels_spec().len() <= usize::MAX,
     )]
-    pub(crate) fn prove_valid(&self) {
+    pub fn prove_valid(&self) {
         proof! {
             use_type_invariant(self);
         }

@@ -127,7 +127,6 @@ proptest! {
     /// C-3, helper to service: `decode(encode(m)) == Message(m, len)`, also
     /// with arbitrary bytes after the message.
     #[test]
-    #[ignore = "P2 stage 2 implements the codec"]
     fn c3_helper_round_trip(m in helper_message(), tail in prop::collection::vec(any::<u8>(), 0..16)) {
         let mut buf = Vec::new();
         m.encode(&mut buf);
@@ -139,7 +138,6 @@ proptest! {
 
     /// C-3, service to helper.
     #[test]
-    #[ignore = "P2 stage 2 implements the codec"]
     fn c3_service_round_trip(m in service_message(), tail in prop::collection::vec(any::<u8>(), 0..16)) {
         let mut buf = Vec::new();
         m.encode(&mut buf);
@@ -152,7 +150,6 @@ proptest! {
 
 /// C-3 for the longest message: a pointer shape of `MAX_CURSOR_BUFFER` bytes.
 #[test]
-#[ignore = "P2 stage 2 implements the codec"]
 fn cursor_shape_longest() {
     let m = HelperMessage::CursorShape {
         info: PointerShapeInfo {
