@@ -102,5 +102,5 @@ No new external crate. `cargo deny check` passes.
 
 ## Open questions (Owner)
 
-1. `InputSink::connection_opened` is a new method on a P1 trait (above). It has a default body, so existing sinks are unchanged.
-2. The commits of this branch are unsigned, as before (no GPG key in the container).
+1. ~~`InputSink::connection_opened` is a new method on a P1 trait (above).~~ Approved by the Owner: the method stays, with its default body.
+2. ~~The commits of this branch are unsigned, as before (no GPG key in the container).~~ Accepted by the Owner.
