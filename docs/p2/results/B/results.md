@@ -1,7 +1,7 @@
 # P2 service tests, platform B
 
-Machine: Dell XPS 13, arm64, Qualcomm Adreno X1-85, Windows 11 Pro build 26300. The resolution was 2880×1800 at the first start, 1366×768 from before 10:17 (set by the Owner), then 1600×900 from 10:59:18 (check 6). Scaling and keyboard layout: to be confirmed. · date: 2026-12-24
-Client device: Windows (192.168.1.6); TigerVNC viewer; Guacamole 1.6.0
+Machine: Dell XPS 13, arm64, Qualcomm Adreno X1-85, Windows 11 Pro 26H2, build 26300.1625.1. The resolution was 2880×1800 at the first start, 1366×768 from before 10:17 (set by the Owner), then 1600×900 from 10:59:18 (check 6). Scaling 125 % at 2880×1800 (at the two lower resolutions it was not noted); keyboard layout Japanese (106/109 keys). Edition, build, scaling and layout as in P1 stage 6, confirmed by the Owner. · date: 2026-12-24
+Client device: Windows 11 Pro 26H2 (192.168.1.6), JIS keyboard; TigerVNC viewer 1.16.2; Guacamole 1.6.0 (guacd 1.6.0). As in P1 stage 6, confirmed by the Owner.
 
 Times in the tables are UTC, as in the log ([utsushi.log](utsushi.log)). The Owner's times are local (UTC+9).
 
