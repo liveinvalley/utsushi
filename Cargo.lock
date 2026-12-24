@@ -591,6 +591,11 @@ dependencies = [
 [[package]]
 name = "utsushi-ipc"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "utsushi-fb",
+ "vstd",
+]
 
 [[package]]
 name = "utsushi-probe"
