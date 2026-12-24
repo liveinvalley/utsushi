@@ -4,8 +4,13 @@
 //! `utsushi-helper.exe` with `CreateProcessAsUserW` on `winsta0\default`.
 //! The child inherits exactly the mutex, the frame event and its two pipe
 //! ends, listed with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (rule 7); their
-//! values are on its command line. It starts suspended, joins the job
+//! values are on its command line. It starts suspended, joins its own job
 //! object, then runs.
+//!
+//! One job per helper: Windows keeps every process of a job in one session
+//! (`AssignProcessToJobObject` refuses a process of another with access
+//! denied), and the helpers follow the console session from one session to
+//! the next (P2 stage 5, check 3).
 
 use std::fs::File;
 use std::io;
@@ -39,13 +44,24 @@ use super::handle::{Handle, set_inheritable, value};
 /// The exit code a helper gets when the service terminates it.
 pub const TERMINATED: u32 = 0xC000_013A;
 
-/// The job object every helper runs in: it dies with the service.
+/// A helper's job object: closing it ends the helper, so the helper dies
+/// with the service.
 pub struct Job(Handle);
 
+/// Names the call that failed, in the error.
+fn at(call: &'static str) -> impl FnOnce(windows::core::Error) -> io::Error {
+    move |e| {
+        let e = io::Error::from(e);
+        io::Error::new(e.kind(), format!("{call}: {e}"))
+    }
+}
+
 impl Job {
-    pub fn create() -> io::Result<Self> {
+    fn create() -> io::Result<Self> {
         // SAFETY: an unnamed job; no pointers.
-        let job = unsafe { Handle::own(CreateJobObjectW(None, PCWSTR::null())?) };
+        let job = unsafe {
+            Handle::own(CreateJobObjectW(None, PCWSTR::null()).map_err(at("CreateJobObjectW"))?)
+        };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: the pointer and the size describe `limits`.
@@ -56,7 +72,8 @@ impl Job {
                 (&raw const limits).cast(),
                 size_of_val(&limits) as u32,
             )
-        }?;
+        }
+        .map_err(at("SetInformationJobObject"))?;
         Ok(Self(job))
     }
 }
@@ -86,7 +103,8 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 fn session_token(session: u32) -> io::Result<Handle> {
     let mut own = HANDLE::default();
     // SAFETY: the out pointer is valid for the call.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own) }?;
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own) }
+        .map_err(at("OpenProcessToken"))?;
     // SAFETY: just opened, owned by nothing else.
     let own = unsafe { Handle::own(own) };
     let mut token = HANDLE::default();
@@ -105,7 +123,8 @@ fn session_token(session: u32) -> io::Result<Handle> {
             TokenPrimary,
             &mut token,
         )
-    }?;
+    }
+    .map_err(at("DuplicateTokenEx"))?;
     // SAFETY: just created, owned by nothing else.
     let token = unsafe { Handle::own(token) };
     // SAFETY: the pointer and the size describe `session`. Needs
@@ -117,7 +136,8 @@ fn session_token(session: u32) -> io::Result<Handle> {
             (&raw const session).cast(),
             size_of::<u32>() as u32,
         )
-    }?;
+    }
+    .map_err(at("SetTokenInformation"))?;
     Ok(token)
 }
 
@@ -171,8 +191,10 @@ impl Drop for HandleList {
     }
 }
 
-/// Starts `exe` in `session`, in `job`.
-pub fn spawn(job: &Job, session: u32, exe: &Path) -> io::Result<Spawned> {
+/// Starts `exe` in `session`, in a new job. The job is returned beside the
+/// helper: dropping it ends the helper.
+pub fn spawn(session: u32, exe: &Path) -> io::Result<(Job, Spawned)> {
+    let job = Job::create()?;
     // SAFETY: unnamed objects; no pointers.
     let mutex = unsafe { Handle::own(CreateMutexW(None, false, PCWSTR::null())?) };
     // SAFETY: as above. Auto-reset, not signalled.
@@ -190,7 +212,7 @@ pub fn spawn(job: &Job, session: u32, exe: &Path) -> io::Result<Spawned> {
     for h in inherited {
         set_inheritable(h, true)?;
     }
-    let result = start(job, session, exe, &inherited);
+    let result = start(&job, session, exe, &inherited);
     // The service keeps its own copies of the mutex and the event, but they
     // are no longer to be inherited; the helper's pipe ends are closed
     // (rule 7).
@@ -199,14 +221,15 @@ pub fn spawn(job: &Job, session: u32, exe: &Path) -> io::Result<Spawned> {
     drop(helper_reads);
     drop(helper_writes);
     let (process, pid) = result?;
-    Ok(Spawned {
+    let spawned = Spawned {
         process: Arc::new(process),
         pid,
         mutex: Arc::new(mutex),
         event,
         to_helper: File::from(OwnedHandle::from(to_helper)),
         from_helper: File::from(OwnedHandle::from(from_helper)),
-    })
+    };
+    Ok((job, spawned))
 }
 
 fn start(
@@ -259,7 +282,8 @@ fn start(
             &startup.StartupInfo,
             &mut info,
         )
-    }?;
+    }
+    .map_err(at("CreateProcessAsUserW"))?;
     // SAFETY: CreateProcessAsUserW returned both handles to this process.
     let (process, thread) = unsafe { (Handle::own(info.hProcess), info.hThread) };
     // SAFETY: both handles are valid; the thread handle is closed here and
@@ -269,7 +293,7 @@ fn start(
         terminate(&process);
         // SAFETY: as above.
         let _ = unsafe { CloseHandle(thread) };
-        return Err(e.into());
+        return Err(at("AssignProcessToJobObject")(e));
     }
     // SAFETY: as above.
     unsafe {
