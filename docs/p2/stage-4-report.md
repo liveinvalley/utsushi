@@ -150,4 +150,4 @@ No new external crate. `cargo deny check` passes.
 ## Open questions (Owner)
 
 1. ~~Reading 1 (one picture at the helper's start without a client) and reading 2 (locking from the Start menu in check 1) depart from the words of design §5 and of stage 5. Are they acceptable?~~ Both approved by the Owner (2026-12-24).
-2. The commits of this branch are unsigned, as before.
+2. ~~The commits of this branch are unsigned, as before.~~ Accepted by the Owner (2026-12-24).
