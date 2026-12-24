@@ -5,7 +5,10 @@
 //!
 //! Each connection has a [`ConnectionKeys`]: what it holds down and what was
 //! injected for it, so that a key is released the way it was pressed, and
-//! everything a closing connection held can be released.
+//! everything a closing connection held can be released. It records what the
+//! system took, not what was asked for: a release is an input event of its
+//! own, so nothing is released whose press was refused (P2 stage 5, finding
+//! F12).
 
 use std::collections::HashMap;
 
@@ -126,15 +129,24 @@ enum Held {
     Keycode(u32),
 }
 
-/// The keys of one connection.
-#[derive(Debug, Default)]
-pub struct ConnectionKeys {
-    held: HashMap<Held, Vec<Injection>>,
+/// One key press or release to inject, and what it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub injection: Injection,
+    pub down: bool,
+    held: Held,
 }
 
 /// Key presses and releases to inject, in order. `None`: not mapped (logged and
 /// dropped by the caller).
-pub type Injections = Option<Vec<(Injection, bool)>>;
+pub type Steps = Option<Vec<Step>>;
+
+/// The keys of one connection: for each key the client holds, what was
+/// injected and not yet released.
+#[derive(Debug, Default)]
+pub struct ConnectionKeys {
+    held: HashMap<Held, Vec<Injection>>,
+}
 
 impl ConnectionKeys {
     fn shortcut_held(&self) -> bool {
@@ -146,75 +158,98 @@ impl ConnectionKeys {
     /// RFB KeyEvent. `virtual_key_for` gives the virtual key that types a
     /// UTF-16 code unit on the active layout (`VkKeyScanExW`).
     pub fn key(
-        &mut self,
+        &self,
         keysym: u32,
         down: bool,
         virtual_key_for: impl FnOnce(u16) -> Option<u16>,
-    ) -> Injections {
+    ) -> Steps {
         let held = Held::Keysym(keysym);
         if !down {
             return Some(self.release(held));
         }
         if let Some(keys) = self.held.get(&held) {
             // Auto-repeat: press the same keys again.
-            return Some(keys.iter().map(|&k| (k, true)).collect());
+            return Some(press(held, keys));
         }
-        let keys = if let Some(vk) = non_printing(keysym) {
-            vec![Injection::Virtual(vk)]
-        } else {
-            let c = printable(keysym)?;
-            let mut units = [0u16; 2];
-            let units = c.encode_utf16(&mut units);
-            let shortcut = match units {
-                [unit] if self.shortcut_held() => virtual_key_for(*unit),
-                _ => None,
-            };
-            match shortcut {
-                Some(vk) => vec![Injection::Virtual(vk)],
-                None => units.iter().map(|&u| Injection::Unicode(u)).collect(),
-            }
+        if let Some(vk) = non_printing(keysym) {
+            return Some(press(held, &[Injection::Virtual(vk)]));
+        }
+        let c = printable(keysym)?;
+        let mut units = [0u16; 2];
+        let units = c.encode_utf16(&mut units);
+        let shortcut = match units {
+            [unit] if self.shortcut_held() => virtual_key_for(*unit),
+            _ => None,
         };
-        Some(self.press(held, keys))
+        let keys: Vec<Injection> = match shortcut {
+            Some(vk) => vec![Injection::Virtual(vk)],
+            None => units.iter().map(|&u| Injection::Unicode(u)).collect(),
+        };
+        Some(press(held, &keys))
     }
 
     /// QEMU Extended Key Event: the keycode decides; the keysym is not used.
-    pub fn extended_key(&mut self, keycode_value: u32, down: bool) -> Injections {
+    pub fn extended_key(&self, keycode_value: u32, down: bool) -> Steps {
         let held = Held::Keycode(keycode_value);
         if !down {
             return Some(self.release(held));
         }
         if let Some(keys) = self.held.get(&held) {
-            return Some(keys.iter().map(|&k| (k, true)).collect());
+            return Some(press(held, keys));
         }
-        let key = keycode(keycode_value)?;
-        Some(self.press(held, vec![key]))
-    }
-
-    fn press(&mut self, held: Held, keys: Vec<Injection>) -> Vec<(Injection, bool)> {
-        let presses = keys.iter().map(|&k| (k, true)).collect();
-        self.held.insert(held, keys);
-        presses
+        Some(press(held, &[keycode(keycode_value)?]))
     }
 
     /// Releases what `held` pressed, last first; nothing if it is not held
-    /// (its press was dropped, or the client sent a release only).
-    fn release(&mut self, held: Held) -> Vec<(Injection, bool)> {
-        self.held
-            .remove(&held)
-            .unwrap_or_default()
-            .into_iter()
+    /// (its press was dropped or refused, or the client sent a release only).
+    fn release(&self, held: Held) -> Vec<Step> {
+        let keys = self.held.get(&held).map_or(&[][..], Vec::as_slice);
+        keys.iter()
             .rev()
-            .map(|k| (k, false))
+            .map(|&injection| Step {
+                injection,
+                down: false,
+                held,
+            })
             .collect()
     }
 
     /// Everything still held, released: for a closing connection.
-    pub fn release_all(&mut self) -> Vec<(Injection, bool)> {
+    pub fn release_all(&self) -> Vec<Step> {
         self.held
-            .drain()
-            .flat_map(|(_, keys)| keys.into_iter().rev().map(|k| (k, false)))
+            .keys()
+            .flat_map(|&held| self.release(held))
             .collect()
     }
+
+    /// Records the steps the system took.
+    pub fn injected(&mut self, steps: &[Step]) {
+        for step in steps {
+            let keys = self.held.entry(step.held).or_default();
+            // A repeated press holds the key once.
+            keys.retain(|k| *k != step.injection);
+            if step.down {
+                keys.push(step.injection);
+            } else if keys.is_empty() {
+                self.held.remove(&step.held);
+            }
+        }
+    }
+
+    /// Nothing is held.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
+fn press(held: Held, keys: &[Injection]) -> Vec<Step> {
+    keys.iter()
+        .map(|&injection| Step {
+            injection,
+            down: true,
+            held,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -222,13 +257,44 @@ mod tests {
     use super::*;
     use Injection::*;
 
+    /// A connection whose every step the system takes.
+    #[derive(Default)]
+    struct Keys(ConnectionKeys);
+
+    impl Keys {
+        fn take(&mut self, steps: Vec<Step>) -> Vec<(Injection, bool)> {
+            self.0.injected(&steps);
+            steps.iter().map(|s| (s.injection, s.down)).collect()
+        }
+
+        fn key(
+            &mut self,
+            keysym: u32,
+            down: bool,
+            layout: impl FnOnce(u16) -> Option<u16>,
+        ) -> Option<Vec<(Injection, bool)>> {
+            let steps = self.0.key(keysym, down, layout)?;
+            Some(self.take(steps))
+        }
+
+        fn extended_key(&mut self, code: u32, down: bool) -> Option<Vec<(Injection, bool)>> {
+            let steps = self.0.extended_key(code, down)?;
+            Some(self.take(steps))
+        }
+
+        fn release_all(&mut self) -> Vec<(Injection, bool)> {
+            let steps = self.0.release_all();
+            self.take(steps)
+        }
+    }
+
     fn no_layout(_: u16) -> Option<u16> {
         panic!("the layout must not be asked")
     }
 
     #[test]
     fn non_printing_keys_use_the_table() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         assert_eq!(
             k.key(0xFF0D, true, no_layout),
             Some(vec![(Virtual(vk::RETURN), true)])
@@ -257,7 +323,7 @@ mod tests {
 
     #[test]
     fn printable_keys_are_unicode_without_shortcut_modifiers() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         // Shift is not a shortcut modifier: the shifted symbol is typed.
         k.key(0xFFE1, true, no_layout);
         assert_eq!(
@@ -285,7 +351,7 @@ mod tests {
 
     #[test]
     fn shortcuts_use_the_layout() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         k.key(0xFFE3, true, no_layout); // Control_L
         let asked = std::cell::Cell::new(None);
         let layout = |u| {
@@ -313,7 +379,7 @@ mod tests {
 
     #[test]
     fn other_keysyms_are_dropped() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         for keysym in [0x04A1, 0x20AC, 0xFF8D, 0xFE03, 0x1F, 0x7F, 0x0100_0007] {
             assert_eq!(k.key(keysym, true, no_layout), None, "{keysym:#x}");
             assert_eq!(k.key(keysym, false, no_layout), Some(vec![]), "{keysym:#x}");
@@ -322,7 +388,7 @@ mod tests {
 
     #[test]
     fn extended_key_events_use_the_keycode() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         let sc = |code, extended| Scancode { code, extended };
         // The examples of the community specification.
         assert_eq!(
@@ -369,7 +435,7 @@ mod tests {
 
     #[test]
     fn repeat_and_release_all() {
-        let mut k = ConnectionKeys::default();
+        let mut k = Keys::default();
         k.key(0xFFE1, true, no_layout);
         k.key(u32::from(b'x'), true, no_layout);
         assert_eq!(
@@ -394,5 +460,33 @@ mod tests {
             ]
         );
         assert!(k.release_all().is_empty());
+    }
+
+    #[test]
+    fn a_refused_press_is_never_released() {
+        let mut k = ConnectionKeys::default();
+        let steps = k.key(0xFFE1, true, no_layout).unwrap();
+        assert_eq!(steps.len(), 1);
+        k.injected(&[]);
+        assert_eq!(k.key(0xFFE1, false, no_layout), Some(vec![]));
+        assert!(k.release_all().is_empty());
+        // Of two code units only the first was taken: only it is released.
+        let steps = k.key(0x0101_F600, true, no_layout).unwrap();
+        k.injected(&steps[..1]);
+        let released = k.key(0x0101_F600, false, no_layout).unwrap();
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].injection, Unicode(0xD83D));
+        k.injected(&released);
+        assert!(k.is_empty());
+    }
+
+    #[test]
+    fn a_refused_release_is_still_held() {
+        let mut k = ConnectionKeys::default();
+        let steps = k.extended_key(0x1E, true).unwrap();
+        k.injected(&steps);
+        k.extended_key(0x1E, false).unwrap();
+        k.injected(&[]);
+        assert_eq!(k.release_all().len(), 1);
     }
 }

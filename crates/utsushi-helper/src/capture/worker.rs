@@ -24,20 +24,12 @@ use crate::error::{ApiError, name};
 const ACQUIRE_TIMEOUT_MS: u32 = 200;
 /// GDI frame interval: 10 frames per second.
 const GDI_INTERVAL: Duration = Duration::from_millis(100);
-/// How often GDI looks for a desktop switch or a mode change while it waits
-/// for one (`DXGI_ERROR_UNSUPPORTED`).
+/// How often GDI looks for a mode change.
 const GDI_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-/// How long GDI runs before duplication is tried again after
-/// `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`.
+/// How long GDI runs at most before duplication is tried again. Not every
+/// mode change that makes it possible again changes the output's place (P2
+/// stage 5, finding F14).
 const GDI_RETRY_AFTER: Duration = Duration::from_secs(5);
-
-/// When GDI hands back to duplication.
-enum Until {
-    /// After this time.
-    Time(Instant),
-    /// When the input desktop or the output's place changes.
-    Change,
-}
 
 /// Runs the capture thread until its output ends it. `output` is the output
 /// number in DXGI order (`None`: the primary output).
@@ -48,6 +40,7 @@ pub fn run(output: Option<u32>, geometry: Geometry, out: &mut impl Output) {
         desktop: Attached::default(),
         backend: None,
         last_error: None,
+        gdi_picture: None,
         out,
     };
     loop {
@@ -68,6 +61,10 @@ struct Worker<'a, O: Output> {
     backend: Option<Backend>,
     /// The last error logged, so that a repeated error is logged once.
     last_error: Option<HRESULT>,
+    /// The picture GDI last sent, while it is still the last one sent: the
+    /// next GDI picture is sent as the changes from it, also after an attempt
+    /// at duplication in between.
+    gdi_picture: Option<(FrameSize, Vec<u8>)>,
     out: &'a mut O,
 }
 
@@ -162,10 +159,8 @@ impl<O: Output> Worker<'_, O> {
                 } else {
                     Duration::from_secs(1)
                 })?;
-            } else if code == DXGI_ERROR_UNSUPPORTED {
-                self.gdi(Until::Change)?;
-            } else if code == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE {
-                self.gdi(Until::Time(Instant::now() + GDI_RETRY_AFTER))?;
+            } else if code == DXGI_ERROR_UNSUPPORTED || code == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE {
+                self.gdi()?;
             } else {
                 // DXGI_ERROR_NOT_FOUND (no output: keep the last picture, no
                 // GDI) and anything not in the table.
@@ -189,6 +184,7 @@ impl<O: Output> Worker<'_, O> {
                 Err(e) => return Ok(e),
             };
             if let Some(picture) = captured.picture {
+                self.gdi_picture = None;
                 if *pictures == 0 {
                     self.switch(Backend::Dxgi);
                     if self.last_error.take().is_some() {
@@ -239,30 +235,31 @@ impl<O: Output> Worker<'_, O> {
         }
     }
 
-    /// Captures with GDI until `until`. The first picture is sent whole, then
-    /// the 64×64 tiles that changed.
-    fn gdi(&mut self, until: Until) -> Result<(), Halt> {
+    /// Captures with GDI until duplication is worth another try: when the
+    /// input desktop or the output's place changes, and in any case after
+    /// [`GDI_RETRY_AFTER`]. The first picture is sent whole, then the 64×64
+    /// tiles that changed.
+    fn gdi(&mut self) -> Result<(), Halt> {
+        let end = Instant::now() + GDI_RETRY_AFTER;
         let mut place = self.gdi_place();
         self.geometry.set(place);
         let desktop = self.desktop.name.clone();
-        let mut previous: Option<(FrameSize, Vec<u8>)> = None;
         let mut next_check = Instant::now() + GDI_CHECK_INTERVAL;
         loop {
             self.out.tick()?;
             let start = Instant::now();
-            match until {
-                Until::Time(end) if start >= end => return Ok(()),
-                Until::Change if start >= next_check => {
-                    next_check = start + GDI_CHECK_INTERVAL;
-                    if self.gdi_place() != place {
-                        info!("output changed; trying desktop duplication again");
-                        return Ok(());
-                    }
+            if start >= end {
+                return Ok(());
+            }
+            if start >= next_check {
+                next_check = start + GDI_CHECK_INTERVAL;
+                if self.gdi_place() != place {
+                    info!("output changed; trying desktop duplication again");
+                    return Ok(());
                 }
-                _ => {}
             }
             self.attach(false);
-            if matches!(until, Until::Change) && self.desktop.name != desktop {
+            if self.desktop.name != desktop {
                 info!("desktop switched; trying desktop duplication again");
                 return Ok(());
             }
@@ -270,7 +267,7 @@ impl<O: Output> Worker<'_, O> {
                 Ok(pixels) => {
                     self.switch(Backend::Gdi);
                     let size = FrameSize::new(place.width, place.height);
-                    let msg = match &previous {
+                    let msg = match &self.gdi_picture {
                         Some((s, old)) if *s == size => changed(size, old, &pixels),
                         _ => Some(Msg::Picture {
                             size,
@@ -280,7 +277,7 @@ impl<O: Output> Worker<'_, O> {
                     if let Some(msg) = msg {
                         self.send(msg)?;
                     }
-                    previous = Some((size, pixels));
+                    self.gdi_picture = Some((size, pixels));
                 }
                 Err(e) => {
                     self.error(&e);

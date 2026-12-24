@@ -113,8 +113,9 @@ Log: `helper desktop switched desktop=Winlogon`, then `desktop=Default`, with a 
 Log:
 
 - `session change event="logoff" session=<n>`;
-- `helper exited … counts_toward_back_off=false cause=Some(AfterLogoff)` (or `SessionEnded`, `ConsoleChanged`);
-- `helper started … session=<m>`, a `new section`, and later `session change event="logon"`.
+- `helper exited …`, before or after the `logoff` line. If it says `counts_toward_back_off=true`, then `the last exits do not count …` follows, with `next_delay_s` as it was before the sign-out;
+- `the console session is signing out: no helper is started in it`, and after it no `helper started` with `session=<n>`;
+- `console session console=Some(<m>)`, and within 1 s of it `helper started … session=<m>`, a `new section`, and later `session change event="logon"`.
 
 Pass for both connections, `<c>` and `<g>`. Disconnect Guacamole afterwards.
 

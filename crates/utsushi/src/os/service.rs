@@ -90,10 +90,17 @@ pub fn run(options: Options) -> ExitCode {
     }
 }
 
+/// Reports a state. Nothing is reported after `SERVICE_STOPPED`: the handle
+/// is taken then, and the lock is held over the call, so that a stop control
+/// arriving meanwhile cannot report after it (P2 stage 5, finding F6).
 fn set_status(state: SERVICE_STATUS_CURRENT_STATE, exit: Option<u32>) {
-    let Some(handle) = *shared().status.lock().unwrap_or_else(|e| e.into_inner()) else {
+    let mut status_handle = shared().status.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(handle) = *status_handle else {
         return;
     };
+    if state == SERVICE_STOPPED {
+        *status_handle = None;
+    }
     let handle = SERVICE_STATUS_HANDLE(handle as *mut c_void);
     let accepted = if state == SERVICE_RUNNING {
         SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
@@ -257,20 +264,33 @@ fn serve_until_stopped(
         .map_err(|e| format!("cannot listen on {}: {e}", options.bind))?;
     let input: Arc<dyn InputSink> = sink.clone();
     let stop = events.clone();
+    // Why the server ended by itself: the service then stops, as a failure
+    // (P2 stage 5, finding F7).
+    let failure = Arc::new(OnceLock::new());
+    let failed = Arc::clone(&failure);
     thread::Builder::new()
         .name("network".into())
         .spawn(move || {
-            if let Err(e) = runtime.block_on(serve(listener, config, frames, input)) {
-                error!("server: {e}");
-                let _ = stop.send(Event::Stop);
-            }
+            let result = runtime.block_on(serve(listener, config, frames, input));
+            let reason = match result {
+                Ok(()) => "the server ended".to_owned(),
+                Err(e) => format!("the server failed: {e}"),
+            };
+            error!("{reason}");
+            let _ = failed.set(reason);
+            let _ = stop.send(Event::Stop);
         })
         .map_err(|e| format!("network thread: {e}"))?;
 
     // P2 stage 5, assumption A2: a helper would join the service's job.
-    match super::spawn::in_job() {
-        Ok(in_job) => info!(in_job, "service process job"),
-        Err(e) => warn!("IsProcessInJob: {e}"),
+    match super::spawn::own_job_limits() {
+        Ok(Some(limits)) => info!(
+            in_job = true,
+            limit_flags = format_args!("{limits:#x}"),
+            "service process job"
+        ),
+        Ok(None) => info!(in_job = false, "service process job"),
+        Err(e) => warn!("service process job: {e}"),
     }
     // Running, and so accepting session notifications, before the
     // supervisor reads the console: a change in between is then queued, not
@@ -282,6 +302,10 @@ fn serve_until_stopped(
         .name("supervisor".into())
         .spawn(move || supervisor.run())
         .map_err(|e: io::Error| format!("supervisor thread: {e}"))?;
-    let _ = supervisor.join();
-    Ok(())
+    if supervisor.join().is_err() {
+        return Err("the supervisor thread panicked".into());
+    }
+    failure
+        .get()
+        .map_or(Ok(()), |reason| Err(format!("stopped: {reason}")))
 }

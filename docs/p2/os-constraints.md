@@ -4,7 +4,7 @@ For the Owner and the Architect. P2 stage 5 found a bug that a sentence in the W
 
 This document lists the documented constraints of every Windows API that the service and the helper call, checks the code against each, and says for each whether a formal proof would help. Section 4 proposes what to prove, for the Owner's approval (ADR-015).
 
-Status: for review. Code as of `main` f32eb2c.
+Status: for review. The audit, its line numbers and the status columns of section 3 describe the code of `main` f32eb2c. Since then F1 and F2 were fixed in pull request #40, and F3 to F15 in the pull request of 2026-12-24 (each fix is in section 2.5). F16 is open.
 
 ## 1. How it was made
 
@@ -122,6 +122,26 @@ Decided by the Owner on 2026-12-24, after the measurements on B ([results/B](res
   - A sign-out that takes more than 30 s: after the mark ends, starts go into the ending session, with back-off up to 30 s, as before this change.
 
 To test on hardware at the next opportunity (check 3 again): no start into the ending session after the `logoff` line, a helper in the new session within 1 s of the console reading that shows it, and `next_delay_s` not raised.
+
+### 2.5 The fixes
+
+| # | Fix | Test |
+|---|---|---|
+| F1, F2 | Pull request #40. F2's reading while `None` is now part of F15's. | Hardware: [results/B](results/B/results.md), note 8 |
+| F3, F15 | The procedure of 2.4: `helper/follow.rs`; `os/supervisor.rs` reads the console every second and before every start on a wake | Unit and property tests; check 3 again on hardware |
+| F4 | A section that cannot be created ends the helper (`Fault::NoSection`). So does the helper's `Error` message, which it sends only when it cannot use its section: until now the service only logged it, with the same frozen picture. | `tests/helper.rs` |
+| F5 | A failed `ResumeThread` is a failed start; the process is terminated | Review only |
+| F6 | The status handle is given up when `STOPPED` is reported, under the lock that every report holds | Review only |
+| F7 | The end of the network thread, or a panic of the supervisor, gives a non-zero exit code | Review only |
+| F8 | The helper takes a section handle only if it names a `Section`, and then owns it on every path | `process/handles.rs`, in CI on Windows |
+| F9 | Equal handle values are refused | `process/handles.rs`, in CI on Windows |
+| F10 | — | `tests/service.rs` counts the helper's handles before and after 10 000 pointer events, in CI on Windows |
+| F11 | `MapVirtualKeyExW` with the foreground window's layout, read once for each event | Review only |
+| F12 | Keys (`keyboard.rs`) and buttons (`buttons.rs`) are recorded as `SendInput` inserted them. A refused press is not released and not tried again; a refused release stays recorded. | Unit tests |
+| F13 | The part of a move's destination inside the frame is damage, whatever its source | `capture/dxgi.rs`, in CI on Windows |
+| F14 | GDI hands back to duplication after 5 s at most. If that fails again, only the changes since the last picture are sent. | Review only |
+
+For A2 the service now logs the limit flags of its own job, and for each helper whether it was in a job before the service assigned it to one.
 
 ## 3. Constraint tables
 

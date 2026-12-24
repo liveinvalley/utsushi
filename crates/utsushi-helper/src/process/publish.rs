@@ -24,7 +24,7 @@ use utsushi_ipc::layout::{
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::writer::SectionWriter;
 
-use super::handles::{Event, Mutex};
+use super::handles::{self, Event, Mutex};
 use super::section::Mapped;
 use super::{EXIT_QUEUE_FULL, exit};
 use crate::capture::{self, Halt, Msg, Output, TICK_INTERVAL};
@@ -170,6 +170,14 @@ impl Publisher {
         // A section for an older size is of no use, and neither is the
         // previous section once this one is here.
         self.target = None;
+        // Owned from here on, so that every path closes it.
+        let section = match handles::section(handle) {
+            Ok(h) => h,
+            Err(e) => {
+                self.error(0, format!("section {generation}: {e}"));
+                return;
+            }
+        };
         let Some(layout) = Layout::new(width, height) else {
             self.error(
                 0,
@@ -177,7 +185,7 @@ impl Publisher {
             );
             return;
         };
-        let mut mapped = match Mapped::open(handle, layout.section_size()) {
+        let mut mapped = match Mapped::open(section, layout.section_size()) {
             Ok(m) => m,
             Err(e) => {
                 self.error(
@@ -212,6 +220,8 @@ impl Publisher {
         self.publish();
     }
 
+    /// Reports that the helper cannot use its section. The service then ends
+    /// it and starts another.
     fn error(&self, code: u32, text: String) {
         warn!("{text}");
         let mut text = text.into_bytes();

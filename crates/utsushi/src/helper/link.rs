@@ -26,6 +26,10 @@ pub enum Fault {
     /// Bytes on the pipe that are not a message, or a message that breaks
     /// the protocol (a size out of range, another codec version).
     Invalid,
+    /// The helper cannot be given a section: creating it, or passing it on,
+    /// failed on either side. It would answer pings and never publish (P2
+    /// stage 5, finding F4).
+    NoSection,
 }
 
 /// Ends the helper's process. Never waits for it to exit: the exit is seen

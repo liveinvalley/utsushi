@@ -19,6 +19,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::Arc;
 
+use tracing::{info, warn};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK,
@@ -28,7 +29,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    QueryInformationJobObject, SetInformationJobObject,
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateMutexW,
@@ -88,13 +89,36 @@ pub struct Spawned {
     pub from_helper: File,
 }
 
-/// Whether this process is in a job. A helper would join that job too.
-pub fn in_job() -> io::Result<bool> {
+/// Whether a process is in any job.
+fn in_job(process: HANDLE) -> io::Result<bool> {
     let mut result = windows::core::BOOL::default();
-    // SAFETY: the pseudo handle of this process; the out pointer is valid.
-    unsafe { IsProcessInJob(GetCurrentProcess(), None, &mut result) }
-        .map_err(at("IsProcessInJob"))?;
+    // SAFETY: the caller's handle is open; the out pointer is valid.
+    unsafe { IsProcessInJob(process, None, &mut result) }.map_err(at("IsProcessInJob"))?;
     Ok(result.as_bool())
+}
+
+/// The limit flags of the job this process is in; `None` if it is in none. A
+/// helper would join that job too, unless its limits let children break away
+/// (P2 stage 5, assumption A2).
+pub fn own_job_limits() -> io::Result<Option<u32>> {
+    // SAFETY: the pseudo handle of this process.
+    if !in_job(unsafe { GetCurrentProcess() })? {
+        return Ok(None);
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: no handle means this process's own job; the pointer and the
+    // size describe `limits`.
+    unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            (&raw mut limits).cast(),
+            size_of_val(&limits) as u32,
+            None,
+        )
+    }
+    .map_err(at("QueryInformationJobObject"))?;
+    Ok(Some(limits.BasicLimitInformation.LimitFlags.0))
 }
 
 /// Ends a process. Never waits for it.
@@ -295,6 +319,11 @@ fn start(
     .map_err(at("CreateProcessAsUserW"))?;
     // SAFETY: CreateProcessAsUserW returned both handles to this process.
     let (process, thread) = unsafe { (Handle::own(info.hProcess), info.hThread) };
+    // P2 stage 5, assumption A2: did it join the service's job?
+    match in_job(process.raw()) {
+        Ok(in_job) => info!(in_job, "helper created, before it joins its job"),
+        Err(e) => warn!("the new helper: {e}"),
+    }
     // SAFETY: both handles are valid; the thread handle is closed here and
     // not used again.
     let joined = unsafe { AssignProcessToJobObject(job.0.raw(), process.raw()) };
@@ -305,9 +334,15 @@ fn start(
         return Err(at("AssignProcessToJobObject")(e));
     }
     // SAFETY: as above.
-    unsafe {
-        ResumeThread(thread);
-        let _ = CloseHandle(thread);
+    let resumed = match unsafe { ResumeThread(thread) } {
+        u32::MAX => Err(at("ResumeThread")(windows::core::Error::from_thread())),
+        _ => Ok(()),
+    };
+    // SAFETY: as above.
+    let _ = unsafe { CloseHandle(thread) };
+    if let Err(e) = resumed {
+        terminate(&process);
+        return Err(e);
     }
     Ok((process, info.dwProcessId))
 }

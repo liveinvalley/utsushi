@@ -196,25 +196,35 @@ One helper and the service's threads for it. Arrows are the edges on which a thr
 
 ## 6. Console-following state machine
 
-Platform-independent, in `crates/utsushi` (stage 3). Inputs: session notifications (`WTS_CONSOLE_CONNECT`, `WTS_CONSOLE_DISCONNECT`, `WTS_SESSION_LOGON`, `WTS_SESSION_LOGOFF`, and the others, which change nothing), the console session id from `WTSGetActiveConsoleSessionId` (none while it is `0xFFFFFFFF`), helper exits with their cause, failed starts, and the time. Outputs: start a helper in session *s*, terminate the helper, wake at time *t*. It runs at most one helper.
+Amended in stage 5 (2026-12-24, decided by the Owner): the handling of a sign-out, [os-constraints.md](os-constraints.md) §2.4 (findings F3 and F15).
+
+Platform-independent, in `crates/utsushi` (stage 3). Inputs: the console session id from `WTSGetActiveConsoleSessionId` (none while it is `0xFFFFFFFF`), read every second and after every session notification; the notifications `WTS_SESSION_LOGON` and `WTS_SESSION_LOGOFF` (the others only make the console be read); helper exits with their cause, failed starts, and the time. Outputs: start a helper in session *s*, terminate the helper, wake at time *t*. It runs at most one helper.
 
 | State | Meaning |
 |---|---|
 | `Idle` | No console session. No helper. |
-| `Running(s)` | A helper runs in session *s*, the console session. Carries its start time and whether a logoff of *s* has been notified. |
+| `Running(s)` | A helper runs in session *s*, the console session. Carries its start time. |
 | `Stopping(s)` | The helper of *s* was told to end (terminated); waiting for its process to exit. |
-| `Waiting(s, t)` | Back-off: start a helper in *s* at time *t*. |
+| `Waiting(s, t)` | Start a helper in *s*, the console session, at time *t*, or when *s* is no longer **ending**, whichever is later. |
+
+Beside the state it keeps:
+
+- **Ending.** A logoff of the console session *s* marks *s* as ending, for 30 s. No helper is started in a session marked as ending; one that runs there is not stopped. The mark ends when the console changes, at a logon of *s*, or after the 30 s. After the 30 s it is not set again until the console changes or a logon of *s* arrives.
+- **Provisional counts.** An exit that counts toward the back-off counts provisionally for 3 s. A logoff of its session, or a console change, in that time undoes it: `delay` returns to its value before the first exit of the last 3 s.
 
 | From | Input | To | Actions |
 |---|---|---|---|
 | `Idle` | console session *s* appears | `Running(s)` | start in *s* |
-| `Running(s)` | logoff of *s* | `Running(s)`, logoff seen | — |
+| any | logoff of *s*, the console session | same state; *s* is ending | undo the provisional counts |
+| any | logon of *s*, the console session | same state; *s* is not ending | in `Waiting(s, t)`: start in *s* if time ≥ *t* |
+| any | logoff or logon of another session | — | — |
+| any | console session changes | as below; not ending | undo the provisional counts |
 | `Running(s)` | console session becomes *s'* ≠ *s*, or none | `Stopping(s)` | terminate |
-| `Running(s)` | helper exits | `Running(c)`, `Waiting(c, now + delay)` or `Idle` | by the table below; *c* is the console session now |
-| `Running(s)` | watchdog, full queue or invalid message | `Stopping(s)` | terminate; the exit counts |
-| `Stopping(s)` | helper exits | `Running(c)` or `Idle` | start in *c* at once, unless the exit counts (then as `Running` + exit) |
-| `Waiting(s, t)` | time ≥ *t* | `Running(c)` or `Idle` | start in *c* |
-| `Waiting(s, t)` | console session becomes *s'* | `Waiting(s', t)` | — |
+| `Running(s)` | helper exits | `Running(c)`, `Waiting(c, t)` or `Idle` | by the table below; *c* is the console session now |
+| `Running(s)` | watchdog, full queue, invalid message or no section | `Stopping(s)` | terminate; the exit counts |
+| `Stopping(s)` | helper exits | `Running(c)`, `Waiting(c, t)` or `Idle` | start in *c* at once, unless the exit counts (then as `Running` + exit) or *c* is ending |
+| `Waiting(s, t)` | time ≥ *t*, and *s* is not ending | `Running(s)` | start in *s* |
+| `Waiting(s, t)` | console session becomes *s'* ≠ *s*, or none | `Running(s')` or `Idle` | start in *s'* at once |
 | any | start fails | as a helper exit | by the table below |
 | any | service stop | — | `Shutdown`, then terminate after 2 s (stage 4) |
 
@@ -223,9 +233,10 @@ Back-off. `delay` starts at 1 s.
 | Event | Counts toward back-off | Next start | `delay` afterwards |
 |---|---|---|---|
 | Helper has run 60 s | — | — | reset to 1 s |
-| Exit or failed start that counts (crash, exit code not below, watchdog, full queue, invalid message) | yes | after `delay` | doubled, at most 30 s: 1, 2, 4, 8, 16, 30, 30, … |
-| Exit after a logoff notification for its session | no | at once | unchanged |
+| Exit or failed start that counts (crash, exit code not below, watchdog, full queue, invalid message, no section) | yes, provisionally for 3 s | after `delay` | doubled, at most 30 s: 1, 2, 4, 8, 16, 30, 30, … |
+| Logoff of its session, or a console change, within 3 s after such an exit | no longer | when the session is no longer ending; at once in another session | as before the first exit of the last 3 s |
+| Exit in a session that is ending | no | when the session is no longer ending; at once in another session | unchanged |
 | Exit or failed start in a session that has ended | no | at once | unchanged |
 | Exit after the service terminated it for a console change | no | at once | unchanged |
 
-Stage 3's property tests check: never two helpers; after any sequence of inputs that ends with a console session and then 60 s of quiet, exactly one helper runs, in that session (the longest delay, 30 s, is shorter); an exit after logoff does not raise `delay`; and one unit test per row of the back-off table.
+Stage 3's property tests check: never two helpers; after any sequence of inputs that ends with a console session and then 60 s of quiet, exactly one helper runs, in that session (the longest delay and the longest time of ending, 30 s each and at the same time, are shorter); no helper is started in a session that is ending; a sign-out does not raise `delay`, whichever of the exit and the logoff comes first; and one unit test per row of the back-off table.

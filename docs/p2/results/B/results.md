@@ -46,7 +46,7 @@ Notes:
    - 12:00:01.5, `logoff` at 12:00:03.0;
    - 12:04:02.1, `logoff` at 12:04:03.2.
 
-   In check 3 the delay rose to 4 s. It did not slow the move to the new session, because a console change starts a helper at once.
+   In check 3 the delay rose to 4 s. It did not slow the move to the new session, but only by chance: helper 7 died within 20 ms of its start, and the console read at that exit already gave session 5, so the exit did not count and helper 8 started at once. This build ignores a console change while it waits out the back-off, so otherwise the new session would have waited for its end.
 5. **Session notifications can be late by half a minute.** In check 3 the read gave session 5 at 12:00:04.52. `console disconnect` for session 2 came at 12:00:33.1, and `console connect` for session 5 at 12:00:38.3: 29 and 34 s later.
    - The read came early because helper 7 died, and an exit makes the supervisor read the console.
    - Had that start lived, as helper 11 did, the new session would have waited for the late notification. This is F15 in [os-constraints.md](../../os-constraints.md).

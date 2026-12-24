@@ -3,6 +3,7 @@
 //!
 //! 1. Create the service, start it, connect over loopback.
 //! 2. A frame arrives; pointer events move the cursor.
+//!    10 000 of them leak no handle in the helper (P2 stage 5, finding F10).
 //! 3. Kill the helper: the connection stays, a frame arrives again.
 //! 4. Suspend the helper's threads (from this test, not a hook in the
 //!    product): the watchdog replaces it within 10 s, the connection stays,
@@ -37,8 +38,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, OpenThread,
-    PROCESS_TERMINATE, SuspendThread, THREAD_SUSPEND_RESUME, TerminateProcess,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcess, OpenProcessToken,
+    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SuspendThread,
+    THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::w;
@@ -163,6 +165,48 @@ fn kill(pid: u32) {
         let process = OpenProcess(PROCESS_TERMINATE, false, pid).expect("open the helper");
         TerminateProcess(process, 1).expect("terminate the helper");
         let _ = CloseHandle(process);
+    }
+}
+
+/// The number of handles `pid` has open.
+fn handle_count(pid: u32) -> u32 {
+    let mut count = 0;
+    // SAFETY: the out pointer is valid for the call; the handle is closed
+    // after use.
+    unsafe {
+        let process =
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).expect("open the helper");
+        GetProcessHandleCount(process, &mut count).expect("count the helper's handles");
+        let _ = CloseHandle(process);
+    }
+    count
+}
+
+/// Waits until the pointer is at `(x, y)`.
+async fn pointer_at(x: u16, y: u16) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let at = cursor();
+        if at == Some((i32::from(x), i32::from(y))) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pointer at {at:?}, expected ({x}, {y})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `n` pointer events, in runs that the queues on the way hold; returns once
+/// the helper has injected them all.
+async fn move_pointer(client: &mut Client, n: u16) {
+    const RUN: u16 = 250;
+    for run in 0..n / RUN {
+        for i in 0..RUN {
+            client.pointer(10 + i, 10 + run % 2, 0).await;
+        }
+        pointer_at(10 + RUN - 1, 10 + run % 2).await;
     }
 }
 
@@ -299,19 +343,17 @@ async fn the_service_survives_its_helper() {
     let (w, h) = (client.width as u16, client.height as u16);
     for (x, y) in [(w / 4, h / 4), (w / 2, h / 3), (w / 3, h / 2)] {
         client.pointer(x, y, 0).await;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let at = cursor();
-            if at == Some((i32::from(x), i32::from(y))) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "pointer at {at:?}, expected ({x}, {y})"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        pointer_at(x, y).await;
     }
+    // The input thread opens and closes the input desktop for each event. A
+    // first run, so that what it opens once is open.
+    move_pointer(&mut client, 250).await;
+    let before = handle_count(first);
+    move_pointer(&mut client, 10_000).await;
+    let after = handle_count(first);
+    eprintln!("helper handles: {before} before 10 000 pointer events, {after} after");
+    // A leak would be one for each event; the other threads open a few.
+    assert!(after < before + 100, "handles: {before}, then {after}");
 
     // 3. Kill the helper.
     kill(first);

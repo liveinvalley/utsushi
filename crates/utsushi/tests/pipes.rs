@@ -294,13 +294,23 @@ fn a_peer_that_stops_reading_is_terminated_not_waited_for() {
         let outbox = Arc::clone(&outbox);
         spawn("service writer", move || run_writer(&outbox, service_w))
     };
+    // First fill the pipe and the queue, until the writer takes nothing more:
+    // a sink faster than the writer would find the queue full before the
+    // pipe is, and the writer would then not be blocked at the end.
+    let mut full_since = None;
+    while full_since.is_none_or(|t: Instant| t.elapsed() < Duration::from_millis(300)) {
+        if outbox.send(ServiceMessage::RequestFull) == Sent::Full {
+            full_since.get_or_insert_with(Instant::now);
+            thread::sleep(Duration::from_millis(5));
+        } else {
+            full_since = None;
+        }
+    }
     let sink = PipeSink::new();
     sink.attach(Sender::new(Arc::clone(&outbox), faults.clone()));
     let conn = ConnectionId(7);
     sink.connection_opened(conn);
 
-    // The pipe holds 64 KiB, about 2 600 `Key` messages, and the queue
-    // 1 024 more: 10 000 events are more than both.
     let start = Instant::now();
     let mut slowest = Duration::ZERO;
     for i in 0..10_000u32 {

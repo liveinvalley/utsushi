@@ -40,8 +40,9 @@ fn values(args: impl IntoIterator<Item = String>) -> Result<[u64; 4], String> {
         let value: u64 = value
             .parse()
             .map_err(|_| format!("{arg}: not a handle value: {value}"))?;
-        if value == 0 || found[i].replace(value).is_some() {
-            return Err(format!("{arg}: given twice, or 0"));
+        // Each handle gets an owner that closes it, so no two are the same.
+        if value == 0 || found.contains(&Some(value)) || found[i].replace(value).is_some() {
+            return Err(format!("{arg}: given twice, the same as another, or 0"));
         }
     }
     let mut out = [0; 4];
@@ -84,6 +85,8 @@ fn object_type(handle: HANDLE) -> Result<String, String> {
     Ok(String::from_utf16_lossy(name))
 }
 
+/// Takes ownership of a handle value, if it names an object of this kind.
+/// One of another kind stays open: something else in the process owns it.
 fn checked(value: u64, what: &str, kind: &str) -> Result<OwnedHandle, String> {
     let handle = HANDLE(value as usize as *mut _);
     let found = object_type(handle).map_err(|e| format!("{what} ({value}): {e}"))?;
@@ -96,8 +99,9 @@ fn checked(value: u64, what: &str, kind: &str) -> Result<OwnedHandle, String> {
             return Err(format!("{what} ({value}) is not a pipe"));
         }
     }
-    // SAFETY: the handle is open, of the expected kind, and inherited by this
-    // process for its own use: nothing else in the process owns it.
+    // SAFETY: the handle is open and of the expected kind, and the service
+    // made it in this process for this use: nothing else in the process owns
+    // it.
     Ok(unsafe { OwnedHandle::from_raw_handle(value as usize as RawHandle) })
 }
 
@@ -110,6 +114,11 @@ pub fn inherited(args: impl IntoIterator<Item = String>) -> Result<Inherited, St
         input: File::from(checked(input, "--input", "File")?),
         output: File::from(checked(output, "--output", "File")?),
     })
+}
+
+/// Takes a section's handle, which the service made in this process.
+pub fn section(value: u64) -> Result<OwnedHandle, String> {
+    checked(value, "section", "Section")
 }
 
 fn raw(h: &OwnedHandle) -> HANDLE {
@@ -165,5 +174,43 @@ mod tests {
         assert!(values(args(&["--mutex", "x"])).is_err());
         assert!(values(args(&["--mutex", "1", "--mutex", "1"])).is_err());
         assert!(values(args(&["--frobnicate"])).is_err());
+        let same = args(&[
+            "--mutex", "1", "--event", "2", "--input", "5", "--output", "5",
+        ]);
+        assert!(values(same).is_err());
+    }
+
+    /// A value that names another kind of object is refused, and that object
+    /// stays open (P2 stage 5, finding F8).
+    #[test]
+    fn only_a_section_is_taken_as_a_section() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
+        use windows::Win32::System::Threading::CreateEventW;
+        use windows::core::PCWSTR;
+
+        let value = |h: HANDLE| h.0 as usize as u64;
+        // SAFETY: unnamed objects; no pointers.
+        let (mapping, event) = unsafe {
+            (
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    None,
+                    PAGE_READWRITE,
+                    0,
+                    4096,
+                    PCWSTR::null(),
+                )
+                .unwrap(),
+                CreateEventW(None, false, false, PCWSTR::null()).unwrap(),
+            )
+        };
+        assert!(section(value(event)).is_err());
+        assert_eq!(object_type(event).as_deref(), Ok("Event"));
+        let taken = section(value(mapping)).unwrap();
+        assert_eq!(taken.as_raw_handle(), mapping.0);
+        // SAFETY: created above; nothing else owns it.
+        drop(unsafe { OwnedHandle::from_raw_handle(event.0) });
     }
 }
