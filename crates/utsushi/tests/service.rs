@@ -336,8 +336,8 @@ async fn the_service_survives_its_helper() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     let text = log(&log_path);
     assert!(
-        text.contains("watchdog"),
-        "the watchdog ended the frozen helper"
+        text.contains("fault=Stalled counter=Some("),
+        "the watchdog found the frozen helper's counter stopped"
     );
     assert!(
         !text.contains("has not ended 5 s after its helper"),
