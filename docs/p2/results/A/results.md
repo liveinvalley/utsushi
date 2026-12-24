@@ -1,7 +1,7 @@
 # P2 service tests, platform A
 
-Machine: the Windows 11 Pro x64 PC of P1 stage 6 and P0 (Intel Iris Xe Graphics). The resolution was 1920×1080, then 1600×900 from 11:35:47. Edition, build, scaling and keyboard layout: to be confirmed for this run. · date: 2026-12-24 · utsushi from CI run 51567213158 (with the job fix of pull request #35)
-Client device: Windows; TigerVNC viewer (version to be confirmed)
+Machine: the Windows 11 Pro x64 PC of P1 stage 6 and P0 (Intel Iris Xe Graphics). The resolution was 1920×1080, then 1600×900 from 11:35:47. Windows 11 Pro 26H2, build 26300.10251, x64; scaling 100 %; keyboard layout Japanese (106/109 keys) (as in P1 stage 6, confirmed by the Owner). · date: 2026-12-24 · utsushi from CI run 51567213158 (with the job fix of pull request #35)
+Client device: Windows 11 Pro 26H2, JIS keyboard; TigerVNC viewer 1.16.2 (as in P1 stage 6, confirmed by the Owner)
 Connection id(s): 1 (first try of checks 1 and 2), 2 (check 7), 3 (checks 1 and 2 again)
 
 Times in the table are UTC, as in the log ([utsushi.log](utsushi.log)). The Owner's times are local (UTC+9).
