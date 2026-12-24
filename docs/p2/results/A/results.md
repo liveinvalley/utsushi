@@ -1,6 +1,6 @@
 # P2 service tests, platform A
 
-Machine: the Windows 11 Pro x64 PC of P1 stage 6 and P0 (Intel Iris Xe Graphics, 1920×1080). Edition, build, scaling and keyboard layout: to be confirmed for this run. · date: 2026-12-24 · utsushi from CI run: to be confirmed (51531875173, or 51567213158 with the job fix of pull request #35; the log does not tell them apart)
+Machine: the Windows 11 Pro x64 PC of P1 stage 6 and P0 (Intel Iris Xe Graphics, 1920×1080). Edition, build, scaling and keyboard layout: to be confirmed for this run. · date: 2026-12-24 · utsushi from CI run 51567213158 (with the job fix of pull request #35)
 Client device: Windows; TigerVNC viewer (version to be confirmed)
 Connection id(s): 1 (checks 1 and 2), 2 (check 7)
 
@@ -22,5 +22,5 @@ Notes:
    - The password typed at the lock screen also went to `Default`. The input thread attaches to the input desktop before every event, and would have logged `Winlogon`.
    - On this machine in P0, locking switched to `Winlogon` (`ACCESS_LOST` ×2 in results/A-pro, test 2). That was in an RDP session, not at the console.
    - On B, sign-out showed `desktop=Winlogon` (check 3).
-   - Possible causes, to be confirmed by the Owner: UAC set not to use the secure desktop (`PromptOnSecureDesktop`), and the way the lock screen was unlocked.
+   - UAC is set to use the secure desktop: `PromptOnSecureDesktop` is 1 (Owner). The input thread logged no refused input either, so the input desktop it opened before each event was `Default` throughout. Whether the lock and UAC screens were really on `Default` at this console, or the helper missed the switch, is open.
    - Until then, design §17 item 8 (black first pictures on the secure desktop) has no measurement on A.
