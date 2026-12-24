@@ -32,7 +32,6 @@ use windows::Win32::System::Services::{
 use windows::core::{PWSTR, w};
 
 use super::link::WinHelpers;
-use super::spawn::Job;
 use super::supervisor::{Event, Supervisor};
 use crate::cli::{self, Options};
 use crate::helper::{PipeSink, SectionSource};
@@ -239,7 +238,6 @@ fn serve_until_stopped(
     if !exe.is_file() {
         return Err(format!("{} not found", exe.display()));
     }
-    let job = Job::create().map_err(|e| format!("job object: {e}"))?;
 
     let sink = Arc::new(PipeSink::new());
     let (links, next) = mpsc::channel();
@@ -269,7 +267,7 @@ fn serve_until_stopped(
         })
         .map_err(|e| format!("network thread: {e}"))?;
 
-    let supervisor = Supervisor::new(received, events, job, exe, sink, links);
+    let supervisor = Supervisor::new(received, events, exe, sink, links);
     let supervisor = thread::Builder::new()
         .name("supervisor".into())
         .spawn(move || supervisor.run())

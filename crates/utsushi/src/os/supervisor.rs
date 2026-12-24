@@ -88,6 +88,8 @@ struct Current {
     session: u32,
     process: Arc<Handle>,
     sender: Sender,
+    /// Its own job: dropped once the helper has exited, or at stop.
+    _job: Job,
 }
 
 pub struct Supervisor {
@@ -95,7 +97,6 @@ pub struct Supervisor {
     events: mpsc::Receiver<Event>,
     /// For each helper's threads to report on.
     report: mpsc::Sender<Event>,
-    job: Option<Job>,
     exe: PathBuf,
     sink: Arc<PipeSink>,
     links: Option<mpsc::Sender<WinLink>>,
@@ -110,7 +111,6 @@ impl Supervisor {
     pub fn new(
         events: mpsc::Receiver<Event>,
         report: mpsc::Sender<Event>,
-        job: Job,
         exe: PathBuf,
         sink: Arc<PipeSink>,
         links: mpsc::Sender<WinLink>,
@@ -119,7 +119,6 @@ impl Supervisor {
             follower: Follower::new(),
             events,
             report,
-            job: Some(job),
             exe,
             sink,
             links: Some(links),
@@ -241,8 +240,7 @@ impl Supervisor {
     }
 
     fn start(&mut self, session: u32) -> std::io::Result<()> {
-        let job = self.job.as_ref().expect("the job lives until stop");
-        let spawned = spawn::spawn(job, session, &self.exe)?;
+        let (job, spawned) = spawn::spawn(session, &self.exe)?;
         let id = self.next_id;
         self.next_id += 1;
         let pid = spawned.pid;
@@ -253,6 +251,7 @@ impl Supervisor {
             session,
             process: started.process,
             sender: started.sender.clone(),
+            _job: job,
         });
         *lock(&self.watch) = Some(Watched {
             id,
@@ -267,8 +266,8 @@ impl Supervisor {
         Ok(())
     }
 
-    /// `Shutdown`, then 2 s for the helper to exit; then the job object is
-    /// closed, which ends any helper left.
+    /// `Shutdown`, then 2 s for the helper to exit; then its job object is
+    /// closed, which ends it if it is still there.
     fn stop(&mut self) {
         info!("stopping");
         *lock(&self.watch) = None;
@@ -297,9 +296,9 @@ impl Supervisor {
                     }
                 }
             }
+            // Closing the job ends the helper (KILL_ON_JOB_CLOSE).
+            drop(current);
         }
-        // Closing the job ends every process in it (KILL_ON_JOB_CLOSE).
-        self.job = None;
     }
 }
 
