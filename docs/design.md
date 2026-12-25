@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -24,7 +24,7 @@ It also serves reduced-size, rate-limited views of the same sessions for overvie
 ### Goals
 
 - One service per machine; no kernel driver.
-- No black screen on secure-desktop transitions.
+- No lasting black screen on secure-desktop transitions. (Windows itself presents a black picture for a moment after a lock; §7.1 says how that is kept from the clients.)
 - Listener-level configuration of *which session* is shown and *how* (scale, update rate, view-only).
 - Several clients on one session, with well-defined input behaviour.
 - Works with Guacamole (libvncclient), noVNC and TigerVNC viewers.
@@ -89,9 +89,9 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 |---|---|---|---|
 | `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, key mapping function | any | Verus (auth, bounded parsing), Kani, fuzzing |
 | `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
-| `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Kani |
+| `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Verus, Kani (layout), fuzzing |
 | `utsushi-os` | Decisions about Windows calls, over a trusted interface (ADR-019) | any | Verus |
-| `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Kani, property tests |
+| `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Verus, property tests |
 | `utsushi-simd` | Optional AVX2/NEON versions of hot loops in `utsushi-fb` | x64/arm64 | Differential tests against scalar code |
 | `utsushi` | Service, tokio networking, wiring. The networking part (listeners, connections, frame source and input sink traits) has no Windows code and is tested on Linux with synthetic frames. | Windows (networking: any) | Integration tests |
 | `utsushi-helper` | Capture (DXGI, GDI), input injection, clipboard | Windows | Integration tests, hardware tests |
@@ -101,10 +101,15 @@ Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build
 ## 5. Sessions and helpers (ADR-001, ADR-006)
 
 - `utsushi` accepts `SERVICE_CONTROL_SESSIONCHANGE` and keeps a `SessionRegistry` of interactive sessions: id, kind (console / RDP), connect state, user name, time of last connect.
+- The registry is filled from a reading of the session list, made every second and after every notification. Notifications only make the reading earlier: on B they came up to 34 s late (P2).
 - Session 0 and RDP listener pseudo-sessions are ignored.
 - A helper is started in every interactive session as soon as the session exists, including a console session that shows only the logon screen (*always-on helpers*).
 - Start-up: duplicate the service's own LocalSystem token, set `TokenSessionId`, `CreateProcessAsUserW` on `winsta0\default`. The shared-memory section, mutex and pipe handles are passed to the child by handle inheritance; no named objects are created.
 - The helper runs as LocalSystem so that it can open the Winlogon desktop.
+- Each helper has a job object of its own, with kill-on-close: a job takes processes of one session only (P2: one job for all helpers refused every start after a sign-out).
+- One thread of the service, the supervisor, creates every process. So the handle list of one start never meets the inheritable handles of another.
+- Each session has its own restart state (back-off, the mark of a sign-out), which ends with the session. A helper is not ended when its session leaves the console or is disconnected; it is ended when its session is no longer in the session list.
+- The decisions about these Windows calls are verified code over a trusted interface (ADR-019).
 - **Capture runs only while at least one View of that session has a client.** An idle helper holds no desktop duplication. (Windows limits the number of processes per session that may use desktop duplication at once.)
 - Helper death is decided from the helper's process handle; pipe closure and an abandoned mutex are further signs. The supervisor restarts the helper with back-off. Connections stay open and receive a full update afterwards.
 - A helper that is alive but stuck is found by a heartbeat (ADR-007, amended 2026-12-24).
@@ -181,6 +186,7 @@ The helper implements a `Capture` trait with two back ends.
 - GPU-to-CPU readback uses a small ring of staging textures.
 - Before every attempt to create a duplication, the capture thread attaches to the input desktop (`OpenInputDesktop` → `SetThreadDesktop`); otherwise a start on the lock or logon screen never succeeds (P0).
 - **No picture without a present.** A frame whose `LastPresentTime` is 0 carries only pointer data; its image is black. The helper publishes a picture only from a frame with a non-zero `LastPresentTime`. After a recreation the last published picture stays in place until such a frame arrives (P0: the first frame of a new duplication, and the first one after a desktop switch, can be black).
+- **A black first picture is held back.** Right after a lock, Windows presents a black picture on `Winlogon` before the lock screen follows (P2: B 3 of 3, for 0.13 to 0.17 s; A 2 of 2, for 0.41 to 0.45 s). The rule above does not remove it, because it has a present time. So if the first picture after a recreation of the duplication is black in every pixel, the helper does not publish it until the next picture arrives, or 1 s has passed; then it publishes whatever it has. A screen that is really black is shown 1 s late.
 - Error policy (results in brackets are P0 observations):
 
 | Result | Meaning | Action |
@@ -298,6 +304,7 @@ One per session.
 
 - Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
 - Modifier compensation uses the **session-wide** key state, not the sending client's.
+- A release that Windows refuses is tried again: before the next input, after a desktop switch, and every second while one is left. Refusals were seen at the moment a session leaves the console (P2, B), which is when a rebind releases.
 - What utsushi holds is released on: last holder leaving, desktop switch, rebind, helper restart. Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
 - `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
 
@@ -331,14 +338,15 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; delay bookkeeping is monotone |
 | RFB client-message parser | Verus (bounds), fuzzing | no panic, no overflow, bounded allocation for any input |
 | Message round trip | Kani, property tests | `parse(serialize(m)) == m` |
-| Shared-memory reader | Kani | no out-of-bounds access for any header and damage content; single-fetch discipline |
-| Control-message codec | Kani, fuzzing | no panic, bounded length |
+| Shared-memory reader | Verus (layout: Kani) | no out-of-bounds access for any header and damage content; single-fetch discipline; the private frame reproduces the section |
+| Control-message codec | Verus, fuzzing | no panic, bounded length, round trip |
+| Decisions about Windows calls (ADR-019) | Verus | every call meets the documented rules of its API; helpers, jobs and handles (L-1 to L-10); injected input, duplication, desktops (H-1 to H-3) |
 | Rectangle algebra, damage scaling | Kani, property tests | scaled damage covers every changed pixel; results stay inside the frame |
 | Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
 | Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
-| Binding evaluation | Kani, property tests | one binding per listener; no binding to a dead session |
+| Binding evaluation | Verus, property tests | one binding per listener; no binding to a dead session |
 
 Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.
 
@@ -412,9 +420,11 @@ P0 ended on 2026-12-10 with "go" ([stage 6 report](p0/stage-6-report.md)). Entry
 
 P1 ended on 2026-12-21 with "go" ([stage 7 report](p1/stage-7-report.md)).
 
+P2 ended on 2026-12-25 with "go" ([stage 6 report](p2/stage-6-report.md)).
+
 ## 17. Assumptions to confirm in P0
 
-Status after the P1 review (2026-12-21). Evidence: [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
+Status after the P2 review (2026-12-25). Evidence: [docs/p2/results/](p2/results/), [docs/p2/os-constraints.md](p2/os-constraints.md) and the P2 [stage 6 report](p2/stage-6-report.md); before that, [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
 
 | # | Assumption | Status | Result |
 |---|---|---|---|
@@ -428,8 +438,15 @@ Status after the P1 review (2026-12-21). Evidence: [docs/p0/tooling.md](p0/tooli
 New open items from P0:
 
 7. Move rectangles: none were reported in any P0 run. P1 measures them during window dragging and scrolling (§7.1). **Answered (P1):** none in P1 either, on A (Intel) and B (Adreno). Moves become damage in the helper (ADR-007, amended 2026-12-21).
-8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC.
+8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC. **Answered (P2); design changed:** the rule does not remove it. The first picture on `Winlogon` right after a lock is black with a present time: B 3 of 3, A 2 of 2, for 0.13 to 0.45 s; at a UAC prompt it is not. §7.1 now holds a black first picture back for at most 1 s. P3 measures the result on A and B.
 9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016).
 10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested. **Half answered (2026-12-21):** GDI freezes too (A). The Microsoft client against Server 2025 is still not tested.
-11. Handle inheritance into another session through an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `CreateProcessAsUserW`) has not been run in this project; the P0 probe inherited nothing. First run: the CI jobs of P2 stage 4.
-12. Whether cancelling releases another thread's synchronous pipe read or write (`CancelIoEx`) is documented but not measured here. The CI jobs of P2 stage 4 check it; if it does not hold, the pipe kind is reopened (ADR-007).
+11. Handle inheritance into another session through an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `CreateProcessAsUserW`) has not been run in this project; the P0 probe inherited nothing. First run: the CI jobs of P2 stage 4. **Confirmed (P2):** on both CI runners, and on B in sessions 1 to 5, also after sign-outs. The documentation of `CreateProcessAsUserW` says the opposite, so it stays a trusted assumption with a test (os-constraints A1).
+12. Whether cancelling releases another thread's synchronous pipe read or write (`CancelIoEx`) is documented but not measured here. The CI jobs of P2 stage 4 check it; if it does not hold, the pipe kind is reopened (ADR-007). **Confirmed (P2):** two tests in `os/link.rs` block a read and a 16 MiB write on a pipe whose other end stays open; `CancelIoEx` released both on both runners. The pipe kind stays.
+
+New open items from P2:
+
+13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2).
+14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test.
+15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter.
+16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter.
