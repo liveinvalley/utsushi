@@ -19,8 +19,11 @@ use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
 use utsushi_ipc::layout::{COUNT_OFFSET, DAMAGE_OFFSET, Layout, PIXELS_OFFSET};
 use utsushi_ipc::memory::SectionMemory;
+use utsushi_ipc::reader::{Collection, SectionReader};
 use utsushi_ipc::vec_section::VecSection;
 use utsushi_ipc::writer::SectionWriter;
+use utsushi_os::service::os::OsError;
+use utsushi_os::service::section::{RemoteHandles, SectionMutex, Wait, collect_locked};
 
 use super::source::Model;
 
@@ -52,15 +55,32 @@ pub struct FakeSection {
     abandoned: Arc<AtomicBool>,
 }
 
+struct FakeMutex {
+    abandoned: bool,
+}
+
+impl SectionMutex for FakeMutex {
+    fn wait<M: SectionMemory>(&mut self, _guarded: &M) -> Wait {
+        if self.abandoned {
+            Wait::Abandoned
+        } else {
+            Wait::Owned
+        }
+    }
+
+    fn release<M: SectionMemory>(&mut self, _guarded: &M) {}
+}
+
 impl SectionHandle for FakeSection {
     type Memory = VecSection;
 
-    fn locked<R>(&mut self, f: impl FnOnce(&mut VecSection) -> R) -> Option<R> {
+    fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection> {
+        // The lock of `mem` keeps the helper out, as the mutex would.
         let mut mem = self.mem.lock().unwrap();
-        if self.abandoned.load(Ordering::Acquire) {
-            return None;
-        }
-        Some(f(&mut mem))
+        let mut mutex = FakeMutex {
+            abandoned: self.abandoned.load(Ordering::Acquire),
+        };
+        collect_locked(&mut mutex, &mut *mem, reader)
     }
 
     fn unshared<R>(&mut self, f: impl FnOnce(&mut VecSection) -> R) -> R {
@@ -74,6 +94,28 @@ pub struct FakeLink {
     registry: Registry,
     abandoned: Arc<AtomicBool>,
     no_memory: Arc<AtomicBool>,
+    newest: Option<(Arc<Mutex<VecSection>>, u32, Layout)>,
+}
+
+impl RemoteHandles for FakeLink {
+    fn duplicate(&mut self) -> Result<u64, OsError> {
+        let (mem, _, _) = self.newest.as_ref().ok_or(OsError { code: 6 })?;
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        self.registry
+            .lock()
+            .unwrap()
+            .insert(handle, Arc::clone(mem));
+        Ok(handle)
+    }
+
+    fn offer(&mut self, value: u64) -> Option<u64> {
+        let (_, generation, layout) = self.newest.as_ref().expect("a section");
+        self.sender.replace_section(value, *generation, *layout)
+    }
+
+    fn close_remote(&mut self, handle: u64) {
+        self.registry.lock().unwrap().remove(&handle);
+    }
 }
 
 impl HelperLink for FakeLink {
@@ -87,27 +129,16 @@ impl HelperLink for FakeLink {
         &self.sender
     }
 
-    fn create_section(&mut self, layout: Layout) -> io::Result<(FakeSection, u64)> {
+    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<FakeSection> {
         if self.no_memory.load(Ordering::Acquire) {
             return Err(io::ErrorKind::OutOfMemory.into());
         }
         let mem = Arc::new(Mutex::new(VecSection::new(layout.section_size())));
-        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-        self.registry
-            .lock()
-            .unwrap()
-            .insert(handle, Arc::clone(&mem));
-        Ok((
-            FakeSection {
-                mem,
-                abandoned: Arc::clone(&self.abandoned),
-            },
-            handle,
-        ))
-    }
-
-    fn close_remote(&mut self, handle: u64) {
-        self.registry.lock().unwrap().remove(&handle);
+        self.newest = Some((Arc::clone(&mem), generation, layout));
+        Ok(FakeSection {
+            mem,
+            abandoned: Arc::clone(&self.abandoned),
+        })
     }
 }
 
@@ -216,6 +247,7 @@ impl Harness {
                 registry: Arc::clone(&registry),
                 abandoned: Arc::clone(&abandoned),
                 no_memory: Arc::clone(&no_memory),
+                newest: None,
             })
             .unwrap();
         FakeHelper {

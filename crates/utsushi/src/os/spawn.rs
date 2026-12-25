@@ -5,22 +5,23 @@
 //! The child inherits exactly the mutex, the frame event and its two pipe
 //! ends, listed with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (rule 7); their
 //! values are on its command line. It starts suspended, joins its own job
-//! object, then runs.
+//! object, then runs. The order of the calls, and what is undone when one
+//! fails, is `utsushi_os::service::spawn`; this module makes the calls.
 //!
 //! One job per helper: Windows keeps every process of a job in one session
 //! (`AssignProcessToJobObject` refuses a process of another with access
 //! denied), and the helpers follow the console session from one session to
 //! the next (P2 stage 5, check 3).
 
-use std::fs::File;
+use std::cell::RefCell;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::Arc;
 
 use tracing::{info, warn};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK,
     TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
@@ -40,25 +41,19 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::handle::{Handle, set_inheritable, value};
+use super::handle::{Handle, at, value};
 
 /// The exit code a helper gets when the service terminates it.
 pub const TERMINATED: u32 = 0xC000_013A;
 
 /// A helper's job object: closing it ends the helper, so the helper dies
 /// with the service.
-pub struct Job(Handle);
-
-/// Names the call that failed, in the error.
-fn at(call: &'static str) -> impl FnOnce(windows::core::Error) -> io::Error {
-    move |e| {
-        let e = io::Error::from(e);
-        io::Error::new(e.kind(), format!("{call}: {e}"))
-    }
+pub struct Job {
+    handle: Handle,
 }
 
 impl Job {
-    fn create() -> io::Result<Self> {
+    pub fn create() -> io::Result<Self> {
         // SAFETY: an unnamed job; no pointers.
         let job = unsafe {
             Handle::own(CreateJobObjectW(None, PCWSTR::null()).map_err(at("CreateJobObjectW"))?)
@@ -75,18 +70,38 @@ impl Job {
             )
         }
         .map_err(at("SetInformationJobObject"))?;
-        Ok(Self(job))
+        Ok(Self { handle: job })
+    }
+
+    /// Puts a process that has not run yet into the job.
+    pub fn assign(&self, process: &Handle) -> io::Result<()> {
+        // SAFETY: both handles are open.
+        unsafe { AssignProcessToJobObject(self.handle.raw(), process.raw()) }
+            .map_err(at("AssignProcessToJobObject"))
     }
 }
 
-/// A helper just started, with the service's ends of its handles.
-pub struct Spawned {
-    pub process: Arc<Handle>,
+/// A helper just created, suspended.
+pub struct Process {
+    pub id: u64,
     pub pid: u32,
-    pub mutex: Arc<Handle>,
-    pub event: Handle,
-    pub to_helper: File,
-    pub from_helper: File,
+    pub handle: Arc<Handle>,
+    /// Its main thread, until it is resumed.
+    thread: RefCell<Option<Handle>>,
+}
+
+impl Process {
+    /// Lets it run.
+    pub fn resume(&self) -> io::Result<()> {
+        let Some(thread) = self.thread.take() else {
+            return Err(io::Error::other("ResumeThread: resumed before"));
+        };
+        // SAFETY: the thread handle is open; it is closed after the call.
+        match unsafe { ResumeThread(thread.raw()) } {
+            u32::MAX => Err(at("ResumeThread")(windows::core::Error::from_thread())),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Whether a process is in any job.
@@ -133,7 +148,7 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 /// This process's token for session `session`, as a primary token.
-fn session_token(session: u32) -> io::Result<Handle> {
+pub fn session_token(session: u32) -> io::Result<Handle> {
     let mut own = HANDLE::default();
     // SAFETY: the out pointer is valid for the call.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own) }
@@ -224,55 +239,40 @@ impl Drop for HandleList {
     }
 }
 
-/// Starts `exe` in `session`, in a new job. The job is returned beside the
-/// helper: dropping it ends the helper.
-pub fn spawn(session: u32, exe: &Path) -> io::Result<(Job, Spawned)> {
-    let job = Job::create()?;
-    // SAFETY: unnamed objects; no pointers.
-    let mutex = unsafe { Handle::own(CreateMutexW(None, false, PCWSTR::null())?) };
-    // SAFETY: as above. Auto-reset, not signalled.
-    let event = unsafe { Handle::own(CreateEventW(None, false, false, PCWSTR::null())?) };
-    let (helper_reads, to_helper) = io::pipe()?;
-    let (from_helper, helper_writes) = io::pipe()?;
-    // The only pipe-specific `unsafe` is inside: the helper's ends become
-    // inheritable (§3.1). The handle list restricts what is inherited.
-    let inherited = [
-        HANDLE(mutex.raw().0),
-        HANDLE(event.raw().0),
-        HANDLE(helper_reads.as_raw_handle()),
-        HANDLE(helper_writes.as_raw_handle()),
-    ];
-    for h in inherited {
-        set_inheritable(h, true)?;
-    }
-    let result = start(&job, session, exe, &inherited);
-    // The service keeps its own copies of the mutex and the event, but they
-    // are no longer to be inherited; the helper's pipe ends are closed
-    // (rule 7).
-    let _ = set_inheritable(inherited[0], false);
-    let _ = set_inheritable(inherited[1], false);
-    drop(helper_reads);
-    drop(helper_writes);
-    let (process, pid) = result?;
-    let spawned = Spawned {
-        process: Arc::new(process),
-        pid,
-        mutex: Arc::new(mutex),
-        event,
-        to_helper: File::from(OwnedHandle::from(to_helper)),
-        from_helper: File::from(OwnedHandle::from(from_helper)),
-    };
-    Ok((job, spawned))
+/// An unnamed mutex, not owned.
+pub fn create_mutex() -> io::Result<Handle> {
+    // SAFETY: an unnamed object; no pointers. The handle is owned by nothing
+    // else.
+    unsafe { CreateMutexW(None, false, PCWSTR::null()).map(|h| Handle::own(h)) }
+        .map_err(at("CreateMutexW"))
 }
 
-fn start(
-    job: &Job,
-    session: u32,
+/// An unnamed event, auto-reset, not signalled.
+pub fn create_event() -> io::Result<Handle> {
+    // SAFETY: as in `create_mutex`.
+    unsafe { CreateEventW(None, false, false, PCWSTR::null()).map(|h| Handle::own(h)) }
+        .map_err(at("CreateEventW"))
+}
+
+/// The read end and the write end of a pipe, neither inheritable.
+pub fn create_pipe() -> io::Result<(Handle, Handle)> {
+    let (reads, writes) = io::pipe().map_err(at("CreatePipe"))?;
+    Ok((
+        Handle::from(OwnedHandle::from(reads)),
+        Handle::from(OwnedHandle::from(writes)),
+    ))
+}
+
+/// Creates helper `id` from `exe`, suspended, with the session of `token`. It
+/// inherits the mutex, the event, and the pipe ends it reads and writes.
+pub fn create_suspended(
+    id: u64,
     exe: &Path,
-    inherited: &[HANDLE; 4],
-) -> io::Result<(Handle, u32)> {
-    let token = session_token(session)?;
-    let list = HandleList::new(inherited)?;
+    token: &Handle,
+    inherited: [&Handle; 4],
+) -> io::Result<Process> {
+    let inherited = inherited.map(Handle::raw);
+    let list = HandleList::new(&inherited)?;
     let app = wide(exe.as_os_str());
     let mut command_line: Vec<u16> = format!(
         "\"{}\" --mutex {} --event {} --input {} --output {}",
@@ -317,32 +317,18 @@ fn start(
         )
     }
     .map_err(at("CreateProcessAsUserW"))?;
-    // SAFETY: CreateProcessAsUserW returned both handles to this process.
-    let (process, thread) = unsafe { (Handle::own(info.hProcess), info.hThread) };
+    // SAFETY: CreateProcessAsUserW returned both handles to this process,
+    // and nothing else owns them.
+    let (process, thread) = unsafe { (Handle::own(info.hProcess), Handle::own(info.hThread)) };
     // P2 stage 5, assumption A2: did it join the service's job?
     match in_job(process.raw()) {
         Ok(in_job) => info!(in_job, "helper created, before it joins its job"),
         Err(e) => warn!("the new helper: {e}"),
     }
-    // SAFETY: both handles are valid; the thread handle is closed here and
-    // not used again.
-    let joined = unsafe { AssignProcessToJobObject(job.0.raw(), process.raw()) };
-    if let Err(e) = joined {
-        terminate(&process);
-        // SAFETY: as above.
-        let _ = unsafe { CloseHandle(thread) };
-        return Err(at("AssignProcessToJobObject")(e));
-    }
-    // SAFETY: as above.
-    let resumed = match unsafe { ResumeThread(thread) } {
-        u32::MAX => Err(at("ResumeThread")(windows::core::Error::from_thread())),
-        _ => Ok(()),
-    };
-    // SAFETY: as above.
-    let _ = unsafe { CloseHandle(thread) };
-    if let Err(e) = resumed {
-        terminate(&process);
-        return Err(e);
-    }
-    Ok((process, info.dwProcessId))
+    Ok(Process {
+        id,
+        pid: info.dwProcessId,
+        handle: Arc::new(process),
+        thread: RefCell::new(Some(thread)),
+    })
 }

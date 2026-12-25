@@ -12,6 +12,7 @@ tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync"
 tracing = "0.1"
 utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
+utsushi-os = { path = "../utsushi-os" }
 utsushi-rfb = { path = "../utsushi-rfb" }
 
 # The service (P2 instruction stage 4): Windows only.

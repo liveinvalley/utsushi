@@ -11,9 +11,10 @@ use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, LogLevel, ServiceMessage};
+use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, LogLevel};
 use utsushi_ipc::layout::Layout;
 use utsushi_ipc::reader::{CollectedDamage, SectionReader};
+use utsushi_os::service::section::pass_section;
 
 use super::link::{Fault, HelperLink, Helpers, SectionHandle};
 use super::queue::Wake;
@@ -100,7 +101,7 @@ impl<H: Helpers> SectionSource<H> {
         if let Some(next) = &mut self.next {
             let section = next.section.as_mut()?;
             let reader = &mut next.reader;
-            let Some(collection) = section.locked(|mem| reader.collect(mem)) else {
+            let Some(collection) = section.collect(reader) else {
                 warn!("section mutex abandoned");
                 self.helper_ended();
                 return None;
@@ -125,7 +126,7 @@ impl<H: Helpers> SectionSource<H> {
         let shown = self.shown.as_mut()?;
         let section = shown.section.as_mut()?;
         let reader = &mut shown.reader;
-        let Some(collection) = section.locked(|mem| reader.collect(mem)) else {
+        let Some(collection) = section.collect(reader) else {
             warn!("section mutex abandoned");
             self.helper_ended();
             return None;
@@ -152,7 +153,8 @@ impl<H: Helpers> SectionSource<H> {
         let Some(link) = self.link.as_mut() else {
             return;
         };
-        let (mut section, handle) = match link.create_section(layout) {
+        let generation = self.generation.wrapping_add(1);
+        let mut section = match link.create_section(layout, generation) {
             Ok(created) => created,
             Err(e) => {
                 // The next helper reports its size again, and so gets another
@@ -162,18 +164,17 @@ impl<H: Helpers> SectionSource<H> {
                 return;
             }
         };
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
+        self.generation = generation;
         let reader = section.unshared(|mem| SectionReader::new(layout, mem, generation));
         info!(generation, width, height, "new section");
-        let replaced = link.sender().replace_section(ServiceMessage::Section {
-            handle,
-            generation,
-            width,
-            height,
-        });
-        if let Some(ServiceMessage::Section { handle, .. }) = replaced {
-            link.close_remote(handle);
+        // If the helper has ended, `wait` says so next.
+        if let Err(e) = pass_section(link) {
+            error!(
+                code = format_args!("{:#010x}", e.code),
+                width, height, "passing the section to the helper failed"
+            );
+            link.sender().terminate(Fault::NoSection);
+            return;
         }
         // The older section is no longer published into.
         if let Some(shown) = &mut self.shown {

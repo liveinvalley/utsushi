@@ -10,27 +10,11 @@ use std::time::Duration;
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
 use utsushi_ipc::layout::Layout;
 use utsushi_ipc::memory::SectionMemory;
+use utsushi_ipc::reader::{Collection, SectionReader};
+pub use utsushi_os::service::os::Fault;
+use utsushi_os::service::section::RemoteHandles;
 
 use super::queue::{Outbox, Sent, Wake};
-
-/// Why the service ends a helper that is still running. Each counts toward
-/// the back-off (specifications §6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// The watchdog: no `Hello` 5 pings after the start.
-    NoHello,
-    /// The watchdog: the heartbeat counter stopped for 5 pings.
-    Stalled,
-    /// A queue the helper feeds, or the one to it, was full (rules 1 and 3).
-    QueueFull,
-    /// Bytes on the pipe that are not a message, or a message that breaks
-    /// the protocol (a size out of range, another codec version).
-    Invalid,
-    /// The helper cannot be given a section: creating it, or passing it on,
-    /// failed on either side. It would answer pings and never publish (P2
-    /// stage 5, finding F4).
-    NoSection,
-}
 
 /// Ends the helper's process. Never waits for it to exit: the exit is seen
 /// on the process handle, and [`HelperLink::wait`] returns [`Wake::Ended`].
@@ -60,12 +44,24 @@ impl Sender {
         sent
     }
 
-    /// Puts `Section` into the slot (rule 2). Returns the `Section` it
-    /// replaced, whose handle the helper will never receive.
-    pub fn replace_section(&self, message: ServiceMessage) -> Option<ServiceMessage> {
-        match self.outbox.replace(message) {
+    /// Puts `Section` with this handle into the slot (rule 2). Returns the
+    /// handle the helper will never receive: that of the `Section` it
+    /// replaced, or this one if the helper has ended.
+    pub fn replace_section(&self, handle: u64, generation: u32, layout: Layout) -> Option<u64> {
+        let size = layout.size();
+        let message = ServiceMessage::Section {
+            handle,
+            generation,
+            width: size.width,
+            height: size.height,
+        };
+        let unsent = match self.outbox.replace(message) {
             Ok(replaced) => replaced,
             Err(unsent) => Some(unsent),
+        };
+        match unsent {
+            Some(ServiceMessage::Section { handle, .. }) => Some(handle),
+            _ => None,
         }
     }
 
@@ -129,17 +125,20 @@ pub fn deliver_to(
 pub trait SectionHandle: Send {
     type Memory: SectionMemory;
 
-    /// Waits for the mutex, without a time-out (§3.3), and runs `f` on the
-    /// section while holding it. `None`: the mutex was abandoned, so the
-    /// helper died holding it; `f` has not run.
-    fn locked<R>(&mut self, f: impl FnOnce(&mut Self::Memory) -> R) -> Option<R>;
+    /// Collects under the mutex, by [`collect_locked`]. `None`: the mutex was
+    /// abandoned, so the helper died holding it, or the wait failed; the
+    /// reader's frame is as before.
+    ///
+    /// [`collect_locked`]: utsushi_os::service::section::collect_locked
+    fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection>;
 
     /// Runs `f` on a section that is not yet shared (no lock needed).
     fn unshared<R>(&mut self, f: impl FnOnce(&mut Self::Memory) -> R) -> R;
 }
 
-/// One running helper, as the service's frame thread sees it.
-pub trait HelperLink: Send + 'static {
+/// One running helper, as the service's frame thread sees it. As
+/// [`RemoteHandles`] it passes on the section created last.
+pub trait HelperLink: RemoteHandles + Send + 'static {
     type Section: SectionHandle;
 
     /// `wait` of §3.4.
@@ -148,14 +147,8 @@ pub trait HelperLink: Send + 'static {
     /// `send` of §3.4, for any thread.
     fn sender(&self) -> &Sender;
 
-    /// Creates a section of `layout.section_size()` bytes and makes a handle
-    /// to it in the helper's process. Returns the section and that handle's
-    /// value, for the `Section` message.
-    fn create_section(&mut self, layout: Layout) -> io::Result<(Self::Section, u64)>;
-
-    /// Closes a handle made by [`Self::create_section`] in the helper's
-    /// process, whose `Section` message was replaced before it was sent.
-    fn close_remote(&mut self, handle: u64);
+    /// Creates a section of `layout.section_size()` bytes.
+    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<Self::Section>;
 }
 
 /// The helpers one after another, as the supervisor starts them.

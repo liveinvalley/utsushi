@@ -1,15 +1,15 @@
 //! The service's side of the helper, platform-independent (P2 instruction
 //! stage 3): the frame source and input sink over the section and the
-//! control pipes, the pipes' reader and writer threads with their queues, the
-//! watchdog's decision and the console-following state machine.
+//! control pipes, the pipes' reader and writer threads with their queues, and
+//! the watchdog's decision. What is held, how a section is passed on and
+//! collected, and which console session is followed is decided by the verified
+//! `utsushi-os` (ADR-019).
 //!
 //! The Windows-only module (stage 4) implements [`HelperLink`] and
-//! [`Helpers`] over the real handles, and drives [`Follower`] and
-//! [`Watchdog`].
+//! [`Helpers`] over the real handles, and drives [`Watchdog`].
 
 #![forbid(unsafe_code)]
 
-mod follow;
 mod link;
 mod queue;
 mod sink;
@@ -17,10 +17,6 @@ mod source;
 mod watchdog;
 mod wire;
 
-pub use follow::{
-    Action, ExitCounted, FIRST_DELAY, Follower, Input, MAX_DELAY, MAX_ENDING, PROVISIONAL,
-    RESET_AFTER, State, StopCause,
-};
 pub use link::{
     Fault, Heartbeat, HelperLink, Helpers, SectionHandle, Sender, Terminate, deliver_to,
 };
