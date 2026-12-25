@@ -41,6 +41,14 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Rejected.** Windows.Graphics.Capture (no secure desktop; unnecessary on the supported builds).
 
+**Amended (2026-12-25, P2 review).** The rule "no picture without a present" does not remove the black picture after a lock: Windows presents it (B 3 of 3, A 2 of 2; the lock screen follows 0.13 to 0.45 s later). Three ways were compared:
+
+| Way | Result |
+|---|---|
+| Publish it, as until now | Black for up to half a second. An overview that samples once a second (P5) can show it for a whole second. With Raw only, one full update more. |
+| **The helper holds back a first picture that is all black, for at most 1 s** | Chosen. 1 s is about twice the longest time measured. A screen that is really black comes 1 s late. No formal text changes: the hold is in the helper's publisher, outside `Capture::next` (H-2), and the changes are kept meanwhile. |
+| The service holds it back | The same effect in a second place, with no gain. |
+
 ---
 
 ## ADR-004: Listener-centred configuration with ordered session selectors
@@ -72,6 +80,14 @@ Each record can be split into its own file under `docs/adr/` later.
 **Consequences.** Fast switching. One small idle process per session.
 
 **Amended (2026-12-10, P0).** An RDP reconnect creates a session that lives for about a second. Starting a helper in it is allowed to fail; failures for sessions that have ended do not count toward back-off.
+
+**Amended (2026-12-25, P2 review).** For P3, which runs several helpers:
+
+- A helper stays when its session leaves the console or is disconnected. It is ended when its session is no longer in the session list. (P2 ended the helper when the console left, because it served the console only.)
+- Each session has its own restart state: the state machine that P2 proved for the console session (`Follower`), one instance for each session, told whether its session is in the list. Considered next to it: one state machine over the set of all sessions. It states the properties directly, but gives up the proved one.
+- The restart state ends with the session. So the back-off of a session that signs out reaches nobody, and the 3 s window in which a sign-out undoes counted exits stays as it is (measured: 1.1 to 2.85 s on B).
+- One job object for each helper (P2: a job takes processes of one session only).
+- One thread creates all processes.
 
 ---
 
@@ -151,6 +167,8 @@ Each record can be split into its own file under `docs/adr/` later.
     - the service stops using a blocking thread per helper;
     - or the number of sessions makes the threads a measured problem;
     - or a CI test shows that a blocked synchronous read or write cannot be released in bounded time by ending the helper and cancelling the I/O.
+
+**Confirmed (2026-12-25, P2).** Handle inheritance by an explicit list into another session works (CI, and B in five sessions), and `CancelIoEx` releases a blocked synchronous read and write on a pipe whose other end stays open (CI, both architectures). The pipe kind stays.
 
 ---
 
@@ -358,3 +376,19 @@ Status: Accepted (2026-12-25, the Owner's approval of pull request #50).
 | Kani over short sequences | Bounded; the properties are about sequences of any length. |
 
 **Consequences.** A new Windows call with a rule about order or state gets a trait method with its `requires` and the quotation. The Windows-only code gets thinner. A wrong `ensures` in a trait would make proofs worthless, so each change to a trait needs the Owner's approval, like other formal text (ADR-015).
+
+**Amended (2026-12-25, P2 review).** P2's properties assume one helper at a time. P3 runs one for each session. What that changes:
+
+| Property | In P3 |
+|---|---|
+| L-1, L-2, L-6, L-9, L-10, H-3 | As they are: each is about one job, one helper or one section. |
+| L-3 | As it is, on the rule that one thread creates all processes. |
+| L-4 | The session of a start is in a reading of the session list made after the last event; never session 0 or `0xFFFFFFFF`. |
+| L-5 | No helper is started in a session while another helper of that session exists. |
+| L-8 | For the list of sessions and for each session in it, what P2 says for the console session. |
+| H-1 | The record of what a helper held is kept for each session. A new contract is added: a release that Windows refused is tried again. |
+| H-2 | Restated for several outputs in one frame. |
+
+The formal text of these is written in P3 stage 1 and approved there (ADR-015).
+
+**Not adopted now: way F** (the helper counts the inputs it carried out in shared memory; os-constraints §2.6). It is the only way that covers a helper that hangs with input on its way. It changes `create_suspended`, `Record` and the theorem of H-1, which P4 rewrites for the input arbiter. P4 compares it there. No helper has hung on hardware.
