@@ -1,14 +1,39 @@
 //! Where client input goes.
 
-/// Identifies one connection for its whole life; never reused by a server.
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Identifies one connection for its whole life, also when it moves to another
+/// session. Never used again by a service, whichever listener it came to: the
+/// helper of a session keeps what is held by this id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnectionId(pub u64);
+
+/// Gives out the ids of one service. Every listener takes them from the same
+/// one.
+#[derive(Debug)]
+pub struct ConnectionIds(AtomicU64);
+
+impl ConnectionIds {
+    pub fn new() -> Self {
+        Self(AtomicU64::new(1))
+    }
+
+    pub fn next(&self) -> ConnectionId {
+        ConnectionId(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for ConnectionIds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Receives the input of every authenticated connection. Called from the
 /// connection tasks, so each call should return quickly.
 pub trait InputSink: Send + Sync + 'static {
-    /// A connection has passed the handshake. Called once for each, before
-    /// any other call for it.
+    /// A connection is bound to this session from now on. Called before any
+    /// other call for it.
     fn connection_opened(&self, conn: ConnectionId) {
         let _ = conn;
     }
@@ -23,7 +48,8 @@ pub trait InputSink: Send + Sync + 'static {
     /// `n + 1`.
     fn pointer(&self, conn: ConnectionId, x: u16, y: u16, buttons: u8);
 
-    /// The connection has closed: release every key and button it holds.
-    /// Called once for every connection that passed the handshake.
+    /// The connection has closed or moves to another session: release every key
+    /// and button it holds here. Called once for each
+    /// [`Self::connection_opened`].
     fn connection_closed(&self, conn: ConnectionId);
 }

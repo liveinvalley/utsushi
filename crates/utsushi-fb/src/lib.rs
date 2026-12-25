@@ -7,6 +7,7 @@ pub mod cursor;
 pub mod damage;
 pub mod frame;
 pub mod pixel;
+pub mod placeholder;
 pub mod rect;
 pub mod region;
 pub mod tile;

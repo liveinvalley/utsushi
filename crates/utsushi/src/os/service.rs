@@ -1,5 +1,5 @@
-//! The service control manager's side (P2 instruction §3.7), and the
-//! wiring of P1's networking to `SectionSource` and `PipeSink`.
+//! The service control manager's side (P2 instruction §3.7), and the wiring of
+//! the listeners to the supervisor.
 
 use std::ffi::c_void;
 use std::fs::OpenOptions;
@@ -10,14 +10,14 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use tokio::net::TcpListener;
 use tracing::level_filters::LevelFilter;
 use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use utsushi_fb::rect::FrameSize;
 use utsushi_os::service::os::Event;
 use utsushi_os::service::status::{Report, ServiceState, Status, StatusOs};
+use utsushi_session::binding::Rebind;
+use utsushi_session::select::Selector;
 use windows::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
     ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
@@ -32,15 +32,10 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{PWSTR, w};
 
-use super::link::WinHelpers;
 use super::supervisor::{WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
-use crate::helper::{PipeSink, SectionSource};
-use crate::net::{FrameHub, InputSink, ServerConfig, serve};
-
-/// The frame shown before the first helper's first publish (stage 3
-/// reading 1).
-const INITIAL_SIZE: FrameSize = FrameSize::new(1024, 768);
+use crate::config::{Listener, Monitor};
+use crate::sessions::{self, Sessions};
 
 /// What `service_main` and the control handler share.
 struct Shared {
@@ -263,32 +258,40 @@ fn serve_until_stopped(
         return Err(format!("{} not found", exe.display()));
     }
 
-    let sink = Arc::new(PipeSink::new());
-    let (links, next) = mpsc::channel();
-    let source = SectionSource::new(WinHelpers(next), INITIAL_SIZE);
-    let frames = FrameHub::spawn(source).map_err(|e| format!("frame thread: {e}"))?;
-    let mut config = ServerConfig::new(password);
-    config.name = options.name.clone();
-    config.max_clients = options.max_clients;
-    config.trusted_sources = options.trusted_sources.clone();
+    // The one listener of the command line, until `--config` (P3 stage 5).
+    let listeners = vec![Listener {
+        name: options.name.clone(),
+        bind: options.bind,
+        password,
+        select: vec![Selector::Console],
+        rebind: Rebind::Follow,
+        monitor: Monitor::All,
+        max_clients: options.max_clients,
+        trusted_sources: options.trusted_sources.clone(),
+    }];
+    let sessions = Sessions::new(&listeners);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("tokio: {e}"))?;
-    let listener = runtime
-        .block_on(TcpListener::bind(options.bind))
-        .map_err(|e| format!("cannot listen on {}: {e}", options.bind))?;
-    let input: Arc<dyn InputSink> = sink.clone();
+    let listeners = listeners
+        .into_iter()
+        .map(|l| match sessions::bind(l.bind) {
+            Ok(socket) => Ok((l, socket)),
+            Err(e) => Err(format!("cannot listen on {}: {e}", l.bind)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let bindings = sessions.bindings();
     let stop = events.clone();
-    // Why the server ended by itself: the service then stops, as a failure
-    // (P2 stage 5, finding F7).
+    // Why the service ended by itself: it then stops, as a failure (P2 stage 5,
+    // finding F7).
     let failure = Arc::new(OnceLock::new());
     let failed = Arc::clone(&failure);
     thread::Builder::new()
         .name("network".into())
         .spawn(move || {
-            let result = runtime.block_on(serve(listener, config, frames, input));
+            let result = runtime.block_on(sessions::serve_all(bindings, listeners));
             let reason = match result {
                 Ok(()) => "the server ended".to_owned(),
                 Err(e) => format!("the server failed: {e}"),
@@ -316,7 +319,7 @@ fn serve_until_stopped(
         .flatten()
         .ok_or("Windows refused the report that the service is running")?;
     info!("running");
-    let os = WinOs::new(received, events, exe, sink, links);
+    let os = WinOs::new(received, events, exe, sessions, Arc::clone(&failure));
     let supervisor = thread::Builder::new()
         .name("supervisor".into())
         .spawn(move || run_supervisor(os, accepting))

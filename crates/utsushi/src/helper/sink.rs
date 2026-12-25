@@ -1,9 +1,10 @@
 //! `PipeSink`: P1's `InputSink` over the control pipe (P2 instruction stage
-//! 3, §3.2).
+//! 3, §3.2). One for each session: a new session that Windows gives the id of an
+//! old one gets a new sink, and nothing of what was held in the old one.
 //!
 //! It sends `Key`, `Pointer` and `ConnectionClosed` to the current helper,
-//! `StartCapture` when the first connection has passed the handshake and
-//! `StopCapture` when the last one has closed. It remembers which keys and
+//! `StartCapture` when the first connection is bound to the session and
+//! `StopCapture` when the last one has left it. It remembers which keys and
 //! buttons are held: when a helper ends, they stay down in its session, and
 //! the next helper there gets them in `ReleaseAll` (P2 stage 5, finding F16).
 //! Nothing else is released, because a release is an input event even if
@@ -15,7 +16,7 @@
 //! `ReleaseAll`; `Hello` is the nearest sign that it ran (os-constraints
 //! §2.6, the fourth case).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tracing::{info, warn};
@@ -29,7 +30,6 @@ use crate::net::{ConnectionId, InputSink};
 /// The current helper.
 struct Current {
     sender: Sender,
-    session: u32,
     /// Says whether its `Hello` has arrived.
     heartbeat: Arc<Heartbeat>,
     /// The `ReleaseAll` queued to it.
@@ -43,9 +43,8 @@ struct State {
     open: BTreeSet<ConnectionId>,
     /// What the connections hold in the current helper's session.
     held: Record,
-    /// By session: the `ReleaseAll` for what was held when the last helper
-    /// there ended.
-    left_down: HashMap<u32, ServiceMessage>,
+    /// The `ReleaseAll` for what was held when the last helper ended.
+    left_down: Option<ServiceMessage>,
 }
 
 impl State {
@@ -94,7 +93,7 @@ impl State {
             helper.release
         };
         if let Some(release) = release {
-            self.left_down.insert(helper.session, release);
+            self.left_down = Some(release);
         }
     }
 }
@@ -105,7 +104,7 @@ impl Default for State {
             helper: None,
             open: BTreeSet::new(),
             held: Record::new(),
-            left_down: HashMap::new(),
+            left_down: None,
         }
     }
 }
@@ -125,21 +124,20 @@ impl PipeSink {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A new helper has started in `session`: input goes to it from now on.
-    /// Sends `ReleaseAll` if the last helper in that session ended with a key
-    /// or button held, and `StartCapture` if a connection is open.
+    /// A new helper has started: input goes to it from now on.
+    /// Sends `ReleaseAll` if the last helper ended with a key
+    /// or button held, and `StartCapture` if a connection is bound here.
     /// `heartbeat` is where the helper's reader thread records its `Hello`.
-    pub fn attach(&self, helper: Sender, session: u32, heartbeat: Arc<Heartbeat>) {
+    pub fn attach(&self, helper: Sender, heartbeat: Arc<Heartbeat>) {
         let mut state = self.lock();
         state.detach();
         state.helper = Some(Current {
             sender: helper,
-            session,
             heartbeat,
             release: None,
             open: true,
         });
-        if let Some(release) = state.left_down.remove(&session) {
+        if let Some(release) = state.left_down.take() {
             if let ServiceMessage::ReleaseAll { keys, buttons } = &release {
                 // Which keys is not logged: they may be typed text.
                 info!(
@@ -153,7 +151,7 @@ impl PipeSink {
                 }
             } else {
                 // The helper has ended already.
-                state.left_down.insert(session, release);
+                state.left_down = Some(release);
             }
         }
         if !state.open.is_empty() {
@@ -237,7 +235,7 @@ mod tests {
             let outbox = Arc::new(Outbox::new(capacity));
             let heartbeat = Arc::new(Heartbeat::default());
             let sender = Sender::new(Arc::clone(&outbox), Arc::new(Ended));
-            sink.attach(sender, 1, Arc::clone(&heartbeat));
+            sink.attach(sender, Arc::clone(&heartbeat));
             Self { outbox, heartbeat }
         }
 

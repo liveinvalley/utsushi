@@ -43,6 +43,12 @@ pub trait FrameSource: Send + 'static {
         self.frame().size()
     }
 
+    /// False as long as the frame is only a stand-in, since nothing has been
+    /// captured yet.
+    fn has_picture(&self) -> bool {
+        true
+    }
+
     /// Blocks until something changes. `None`: the source has ended, and the
     /// last frame stays.
     fn next_event(&mut self) -> Option<SourceEvent>;

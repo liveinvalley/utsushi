@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use tokio::sync::Notify;
-use tracing::{debug, info, warn};
+use tracing::{Span, debug, info, warn};
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::damage::{ConnectionDamage, Update};
 use utsushi_fb::frame::FrameRef;
@@ -37,7 +37,7 @@ fn cropped(size: FrameSize) -> FrameSize {
     )
 }
 
-fn copy_of(source: &FrameRef<'_>) -> Frame {
+pub(crate) fn copy_of(source: &FrameRef<'_>) -> Frame {
     FrameCopy::cropped(source, MAX_FRAME_DIMENSION)
 }
 
@@ -51,20 +51,21 @@ pub(crate) enum CursorUpdate {
 /// What one connection takes in one critical section.
 pub(crate) struct Taken {
     pub(crate) frame: Arc<Frame>,
-    pub(crate) size_changed: bool,
     pub(crate) cursor: Option<CursorUpdate>,
     pub(crate) update: Update,
 }
 
 struct Client {
     damage: ConnectionDamage,
-    size_changed: bool,
     cursor_changed: bool,
     notify: Arc<Notify>,
 }
 
 struct State {
     frame: Arc<Frame>,
+    /// The source has shown a picture: `frame` is not only what it starts
+    /// with.
+    picture: bool,
     cursor: Option<Arc<CursorShape>>,
     cursor_visible: bool,
     clients: HashMap<ConnectionId, Client>,
@@ -78,7 +79,8 @@ pub(crate) struct Stats {
     pub(crate) move_rects: AtomicU64,
 }
 
-/// One frame source shared by any number of connections.
+/// One frame source shared by any number of connections, or a frame that never
+/// changes.
 pub struct FrameHub {
     state: Mutex<State>,
     pub(crate) stats: Stats,
@@ -86,20 +88,30 @@ pub struct FrameHub {
 
 impl FrameHub {
     /// Copies the source's current frame and starts a thread that applies its
-    /// events until it ends.
+    /// events until it ends. The thread logs in the span of the caller.
     pub fn spawn(source: impl FrameSource) -> io::Result<Arc<Self>> {
-        let hub = Arc::new(Self::new(&source.frame()));
+        let hub = Arc::new(Self::new(
+            Arc::new(copy_of(&source.frame())),
+            source.has_picture(),
+        ));
         let pump = Arc::clone(&hub);
+        let span = Span::current();
         thread::Builder::new()
             .name("frame-source".into())
-            .spawn(move || pump.run(source))?;
+            .spawn(move || span.in_scope(|| pump.run(source)))?;
         Ok(hub)
     }
 
-    fn new(frame: &FrameRef<'_>) -> Self {
+    /// A hub without a source: this frame, for good, and no cursor.
+    pub(crate) fn still(frame: Arc<Frame>) -> Arc<Self> {
+        Arc::new(Self::new(frame, true))
+    }
+
+    fn new(frame: Arc<Frame>, picture: bool) -> Self {
         Self {
             state: Mutex::new(State {
-                frame: Arc::new(copy_of(frame)),
+                frame,
+                picture,
                 cursor: None,
                 cursor_visible: true,
                 clients: HashMap::new(),
@@ -116,14 +128,16 @@ impl FrameHub {
 
     fn run(&self, mut source: impl FrameSource) {
         while let Some(event) = source.next_event() {
-            self.apply(&source.frame(), event);
+            self.apply(&source.frame(), event, source.has_picture());
         }
         info!("frame source ended; the last frame stays");
     }
 
-    /// Applies one event; `frame` is the source frame after it.
-    fn apply(&self, frame: &FrameRef<'_>, event: SourceEvent) {
+    /// Applies one event; `frame` is the source frame after it, and `picture`
+    /// says whether that is a picture.
+    fn apply(&self, frame: &FrameRef<'_>, event: SourceEvent, picture: bool) {
         let mut state = self.lock();
+        state.picture = picture;
         match event {
             SourceEvent::Frame { moves, dirty } => {
                 // A copy of another size than the source's would mean that
@@ -182,7 +196,6 @@ impl FrameHub {
         state.frame = Arc::new(copy);
         for client in state.clients.values_mut() {
             client.damage.on_resize(size);
-            client.size_changed = true;
             client.notify.notify_one();
         }
     }
@@ -199,9 +212,19 @@ impl FrameHub {
         self.lock().frame.size()
     }
 
-    /// Adds a connection: everything is pending for it. Returns the frame size
-    /// it starts with and what wakes it when something changes.
-    pub(crate) fn register(&self, id: ConnectionId) -> (FrameSize, Arc<Notify>) {
+    /// False until the source has shown its first picture.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.lock().picture
+    }
+
+    /// How many connections are registered.
+    pub(crate) fn clients(&self) -> usize {
+        self.lock().clients.len()
+    }
+
+    /// Adds a connection: everything is pending for it. Returns what wakes it
+    /// when something changes.
+    pub(crate) fn register(&self, id: ConnectionId) -> Arc<Notify> {
         let mut state = self.lock();
         let size = state.frame.size();
         let notify = Arc::new(Notify::new());
@@ -209,12 +232,11 @@ impl FrameHub {
             id,
             Client {
                 damage: ConnectionDamage::new(size),
-                size_changed: false,
                 cursor_changed: true,
                 notify: Arc::clone(&notify),
             },
         );
-        (size, notify)
+        notify
     }
 
     pub(crate) fn unregister(&self, id: ConnectionId) {
@@ -257,7 +279,6 @@ impl FrameHub {
         };
         Some(Taken {
             frame,
-            size_changed: std::mem::take(&mut client.size_changed),
             cursor,
             update: client.damage.take_update(),
         })

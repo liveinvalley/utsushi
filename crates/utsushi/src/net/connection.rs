@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::pixel::{self, ValidPixelFormat, convert};
-use utsushi_fb::rect::Rect;
+use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::messages::{
     ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
@@ -23,6 +25,7 @@ use utsushi_rfb::stream::{MAX_READ, receive};
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
+use super::seat::Seat;
 use super::server::Shared;
 
 /// The client's format as `utsushi-fb` checks it.
@@ -89,6 +92,17 @@ impl From<io::Error> for Close {
 struct Connection<'a> {
     shared: &'a Arc<Shared>,
     id: ConnectionId,
+    /// Says that the listener's binding has changed.
+    changes: watch::Receiver<()>,
+    /// `None` only for the moment of a move.
+    seat: Option<Seat>,
+    /// The size of the frame as the client knows it.
+    size: FrameSize,
+    /// The client shows the cursor of a session: the last one sent was not
+    /// hidden.
+    cursor_shown: bool,
+    /// That session is one the connection has left.
+    cursor_stale: bool,
     auth: Authenticated,
     parser: ParserConfig,
     format: ValidPixelFormat,
@@ -99,27 +113,21 @@ struct Connection<'a> {
     requested: bool,
 }
 
-/// Removes the connection from the hub however the loop ends.
-struct Registration<'a>(&'a Shared, ConnectionId);
-
-impl Drop for Registration<'_> {
-    fn drop(&mut self) {
-        self.0.frames.unregister(self.1);
-    }
-}
-
 /// Sends ServerInit and serves the connection until it closes. `leftover` holds
 /// client bytes that followed ClientInit.
 pub(crate) async fn run(
     shared: &Arc<Shared>,
     id: ConnectionId,
+    changes: watch::Receiver<()>,
     stream: TcpStream,
     auth: Authenticated,
     leftover: Vec<u8>,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
-    let (size, notify) = shared.frames.register(id);
-    let _registration = Registration(shared, id);
+    // Gives up the place however the loop ends, wherever the connection has
+    // moved by then.
+    let mut seat = Seat::take(shared.bound.screen(), &shared.stills, id);
+    let size = seat.size(&shared.stills);
 
     let mut out = Vec::new();
     write_server_init(
@@ -135,6 +143,11 @@ pub(crate) async fn run(
     let mut connection = Connection {
         shared,
         id,
+        changes,
+        seat: Some(seat),
+        size,
+        cursor_shown: false,
+        cursor_stale: false,
         parser: ParserConfig::new(&auth),
         auth,
         format: validate(&SERVER_PIXEL_FORMAT).expect("the server's format is valid"),
@@ -153,11 +166,16 @@ pub(crate) async fn run(
             if connection.requested
                 && let Some(update) = connection.update()?
             {
-                writer.write_all(&update).await?;
+                connection.send(&mut writer, &update).await?;
                 connection.requested = false;
                 continue;
             }
+            let notify = connection.seat().notify();
             tokio::select! {
+                // A move first: what the client does next is meant for what it
+                // is shown next.
+                biased;
+                Ok(()) = connection.changes.changed() => connection.follow(),
                 read = reader.read(&mut chunk) => {
                     let n = read?;
                     if n == 0 {
@@ -181,6 +199,42 @@ pub(crate) async fn run(
 }
 
 impl Connection<'_> {
+    fn seat(&mut self) -> &mut Seat {
+        self.seat.as_mut().expect("only `follow` takes it")
+    }
+
+    /// The binding of the listener has changed: moves the connection there, in
+    /// the order of P3 instruction §3.3. The desktop size, the full update and
+    /// the cursor go out with the next update that the client asks for.
+    fn follow(&mut self) {
+        let screen = self.shared.bound.screen();
+        if self.seat().is_at(screen.as_ref()) {
+            return;
+        }
+        let from = self.seat().session();
+        // Lets go of the old session before it takes a place at the new one.
+        self.seat = None;
+        let seat = self
+            .seat
+            .insert(Seat::take(screen, &self.shared.stills, self.id));
+        info!(?from, to = ?seat.session(), "moved");
+        self.cursor_stale = self.cursor_shown;
+    }
+
+    /// Writes an update. A client that is slow to read it does not hold up a
+    /// move: what it holds in the old session is released at once.
+    async fn send(&mut self, writer: &mut OwnedWriteHalf, update: &[u8]) -> io::Result<()> {
+        let write = writer.write_all(update);
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                biased;
+                Ok(()) = self.changes.changed() => self.follow(),
+                result = &mut write => return result,
+            }
+        }
+    }
+
     /// Adds one read to the buffer and handles every complete message.
     fn handle_input(&mut self, buffer: &mut Vec<u8>, data: &[u8]) -> Result<(), Close> {
         let received = receive(buffer, data, &self.parser);
@@ -196,7 +250,6 @@ impl Connection<'_> {
     }
 
     fn handle_message(&mut self, message: ClientMessage) -> Result<(), Close> {
-        let frames = &self.shared.frames;
         match message {
             ClientMessage::SetPixelFormat(format) => {
                 let Some(valid) = validate(&format) else {
@@ -204,14 +257,14 @@ impl Connection<'_> {
                 };
                 debug!(?format, "pixel format");
                 self.format = valid;
-                frames.request_full(self.id);
-                frames.request_cursor(self.id);
+                self.seat().request_full();
+                self.seat().request_cursor();
             }
             ClientMessage::SetEncodings(list) => {
                 let new = Encodings::from_list(&list);
                 debug!(?list, "encodings");
                 if new.cursor && !self.encodings.cursor {
-                    frames.request_cursor(self.id);
+                    self.seat().request_cursor();
                 }
                 if new.extended_key_event && !self.parser.extended_key_event_enabled() {
                     self.ack_due = true;
@@ -221,7 +274,7 @@ impl Connection<'_> {
             ClientMessage::FramebufferUpdateRequest { incremental, .. } => {
                 // The whole frame is served whatever area the client asks for.
                 if !incremental {
-                    frames.request_full(self.id);
+                    self.seat().request_full();
                 }
                 self.requested = true;
             }
@@ -229,7 +282,10 @@ impl Connection<'_> {
                 if self.shared.config.log_keys {
                     info!(down, keysym = format_args!("{keysym:#x}"), "key");
                 }
-                self.shared.input.key(self.id, keysym, down);
+                let id = self.id;
+                if let Some(input) = self.seat().input() {
+                    input.key(id, keysym, down);
+                }
             }
             ClientMessage::ExtendedKeyEvent {
                 down,
@@ -244,12 +300,16 @@ impl Connection<'_> {
                         "extended key"
                     );
                 }
-                self.shared
-                    .input
-                    .extended_key(self.id, keysym, keycode, down);
+                let id = self.id;
+                if let Some(input) = self.seat().input() {
+                    input.extended_key(id, keysym, keycode, down);
+                }
             }
             ClientMessage::PointerEvent { button_mask, x, y } => {
-                self.shared.input.pointer(self.id, x, y, button_mask);
+                let id = self.id;
+                if let Some(input) = self.seat().input() {
+                    input.pointer(id, x, y, button_mask);
+                }
             }
             ClientMessage::ClientCutText(text) => {
                 debug!(bytes = text.len(), "client cut text dropped");
@@ -260,15 +320,18 @@ impl Connection<'_> {
 
     /// The FramebufferUpdate to send now, or `None` if nothing is pending.
     fn update(&mut self) -> Result<Option<Vec<u8>>, Close> {
+        let (shared, cursor) = (self.shared, self.encodings.cursor);
         let Some(Taken {
             frame,
-            size_changed,
             cursor,
             mut update,
-        }) = self.shared.frames.take(self.id, self.encodings.cursor)
+        }) = self.seat().update(&shared.stills, cursor)
         else {
             return Err(Close::Protocol("not registered".into()));
         };
+        // Compared with what the client knows, so it does not matter whether the
+        // frame has changed its size or the connection has moved.
+        let size_changed = frame.size() != self.size;
         if size_changed && !self.encodings.desktop_size {
             return Err(Close::Protocol(
                 "frame size changed and the client did not list DesktopSize".into(),
@@ -281,7 +344,17 @@ impl Connection<'_> {
                 .damage
                 .extend(update.moves.drain(..).map(|m| m.dst()));
         }
-        let cursor = cursor.and_then(|c| self.cursor_data(c));
+        self.size = frame.size();
+        let mut cursor = cursor.and_then(|c| self.cursor_data(c));
+        if cursor.is_none() && self.cursor_stale && self.encodings.cursor {
+            // Where the connection is now, no shape is known: the one of the
+            // session it has left must not stay.
+            cursor = self.cursor_data(CursorUpdate::Hidden);
+        }
+        if let Some((rect, _)) = &cursor {
+            self.cursor_shown = rect.width > 0 && rect.height > 0;
+            self.cursor_stale = false;
+        }
 
         let count = usize::from(self.ack_due)
             + usize::from(size_changed)

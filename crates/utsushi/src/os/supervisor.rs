@@ -6,22 +6,19 @@
 //! decided there, by verified code (ADR-019). [`WinOs`] makes the calls, one
 //! for each method, and tells the log and the other threads.
 //!
-//! The watchdog thread sends `Ping` every second and terminates a helper
-//! whose counter has not advanced over 5 pings, or that has sent no `Hello`
-//! by the 5th. It waits only on its timer: `send` and `terminate` never
-//! block, and it holds the lock of the watched helper only to read it.
+//! The watchdog thread calls [`Watched::ping`] every second, for the helpers of
+//! all sessions. It waits only on its timer.
 
 use std::fs::File;
 use std::io;
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
-use utsushi_ipc::control::ServiceMessage;
 use utsushi_os::service::follower::ExitCounted;
 use utsushi_os::service::os::{Event, MAX_TIME, Millis, News, OsError, ServiceOs};
 use utsushi_os::service::status::Accepting;
@@ -32,7 +29,8 @@ use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use super::handle::{Handle, os_error, set_inheritable};
 use super::link::{self, Spawned, Started, WinLink};
 use super::spawn::{self, Job, Process};
-use crate::helper::{Fault, Heartbeat, PipeSink, Sender, Verdict, Watchdog};
+use crate::helper::Watched;
+use crate::sessions::Sessions;
 
 /// The console session now; `None` for `0xFFFFFFFF`.
 pub fn console() -> Option<u32> {
@@ -58,26 +56,6 @@ fn session_event(kind: u32) -> &'static str {
     }
 }
 
-/// A helper being watched.
-struct Watched {
-    id: u64,
-    sender: Sender,
-    heartbeat: Arc<Heartbeat>,
-    dog: Watchdog,
-}
-
-type Watch = Arc<Mutex<Option<Watched>>>;
-
-fn lock(watch: &Watch) -> std::sync::MutexGuard<'_, Option<Watched>> {
-    watch.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The helper that runs, for the reading and for `Shutdown`.
-struct Running {
-    session: u32,
-    sender: Sender,
-}
-
 /// The supervisor thread's Windows calls. The decisions, and the rules the
 /// calls must keep, are in `utsushi-os`.
 pub struct WinOs {
@@ -85,10 +63,9 @@ pub struct WinOs {
     /// For each helper's threads to report on.
     report: mpsc::Sender<Event>,
     exe: PathBuf,
-    sink: Arc<PipeSink>,
-    /// `None` once the service stops: the frame thread then ends.
-    links: Option<mpsc::Sender<WinLink>>,
-    watch: Watch,
+    sessions: Sessions<WinLink>,
+    /// Why the service stops by itself, if it does.
+    stopped_by: Arc<OnceLock<String>>,
     epoch: Instant,
     /// The console as last read; `None` before the first read.
     last_console: Option<Option<u32>>,
@@ -96,7 +73,6 @@ pub struct WinOs {
     notified: Option<(u32, u32)>,
     /// The helper connected last, until it runs: its process id and threads.
     connected: Option<(u32, Started)>,
-    running: Option<Running>,
     /// The exit code of the helper that exited last.
     exited: Option<u32>,
     /// Why the last start failed.
@@ -108,21 +84,19 @@ impl WinOs {
         events: mpsc::Receiver<Event>,
         report: mpsc::Sender<Event>,
         exe: PathBuf,
-        sink: Arc<PipeSink>,
-        links: mpsc::Sender<WinLink>,
+        sessions: Sessions<WinLink>,
+        stopped_by: Arc<OnceLock<String>>,
     ) -> Self {
         Self {
             events,
             report,
             exe,
-            sink,
-            links: Some(links),
-            watch: Arc::default(),
+            sessions,
+            stopped_by,
             epoch: Instant::now(),
             last_console: None,
             notified: None,
             connected: None,
-            running: None,
             exited: None,
             failure: String::new(),
         }
@@ -139,18 +113,14 @@ impl WinOs {
             os_error(&e)
         })
     }
-
-    fn unwatch(&mut self) {
-        *lock(&self.watch) = None;
-    }
 }
 
 /// Follows the session list until [`Event::Stop`]; then stops the helpers.
 pub fn run(mut os: WinOs, accepting: Accepting) {
-    let watch = Arc::clone(&os.watch);
+    let watched = os.sessions.watched();
     if let Err(e) = thread::Builder::new()
         .name("watchdog".into())
-        .spawn(move || watchdog(watch))
+        .spawn(move || watchdog(&watched))
     {
         error!("watchdog thread: {e}");
     }
@@ -188,8 +158,7 @@ impl ServiceOs for WinOs {
 
     /// Until P3 stage 5 reads the session list: a list of the console's
     /// session only, as if somebody were signed in there. It is left out while
-    /// the helper of another session still runs, because the frame hub and the
-    /// input sink know one helper until stage 4. So a helper that the console
+    /// the helper of another session still runs. So a helper that the console
     /// left is ended, and the next one starts after its exit, as in P2.
     fn read_sessions(&mut self, _accepting: &Accepting) -> Result<Reading, OsError> {
         let c = console();
@@ -208,15 +177,13 @@ impl ServiceOs for WinOs {
                 "session change"
             );
         }
-        let sessions = match (c, &self.running) {
-            (Some(id), running) if running.as_ref().is_none_or(|r| r.session == id) => {
-                vec![SessionInfo {
-                    id,
-                    state: ConnectState::Active,
-                    protocol: Protocol::Console,
-                    user: None,
-                }]
-            }
+        let sessions = match c {
+            Some(id) if self.sessions.with_helper().all(|s| s == id) => vec![SessionInfo {
+                id,
+                state: ConnectState::Active,
+                protocol: Protocol::Console,
+                user: None,
+            }],
             _ => Vec::new(),
         };
         Ok(Reading {
@@ -225,8 +192,13 @@ impl ServiceOs for WinOs {
         })
     }
 
-    /// The registry comes with P3 stage 4.
-    fn publish(&mut self, _reading: Reading, _admitted: &Vec<u32>, _now: Millis) {}
+    fn publish(&mut self, reading: Reading, admitted: &Vec<u32>, now: Millis) {
+        if let Err(reason) = self.sessions.publish(&reading, admitted, now) {
+            error!("{reason}: the service stops");
+            let _ = self.stopped_by.set(reason);
+            let _ = self.report.send(Event::Stop);
+        }
+    }
 
     fn stop(&mut self) {
         error!("no helper ids are left: the service stops");
@@ -317,21 +289,8 @@ impl ServiceOs for WinOs {
                     return;
                 };
                 info!(helper = id, session, pid, "helper started");
-                *lock(&self.watch) = Some(Watched {
-                    id,
-                    sender: started.sender.clone(),
-                    heartbeat: Arc::clone(&started.heartbeat),
-                    dog: Watchdog::new(),
-                });
-                self.sink
-                    .attach(started.sender.clone(), session, started.heartbeat);
-                self.running = Some(Running {
-                    session,
-                    sender: started.sender,
-                });
-                if let Some(links) = &self.links {
-                    let _ = links.send(started.link);
-                }
+                self.sessions
+                    .started(id, session, started.sender, started.heartbeat, started.link);
             }
             News::StartFailed {
                 session,
@@ -342,10 +301,8 @@ impl ServiceOs for WinOs {
                 error!(session, "starting the helper failed: {}", self.failure);
                 info!(cause = ?counted, next_delay_s = seconds(next_delay), "failed start");
             }
-            News::Exited { code, .. } => {
-                self.unwatch();
-                self.sink.detach();
-                self.running = None;
+            News::Exited { id, code, .. } => {
+                self.sessions.exited(id);
                 self.exited = Some(code);
             }
             News::ExitCounted {
@@ -379,7 +336,10 @@ impl ServiceOs for WinOs {
                     "the session is signing out: no helper is started in it"
                 );
             }
-            News::SignedOut { session } => info!(session, "the session has signed out"),
+            News::SignedOut { session } => {
+                info!(session, "the session has signed out");
+                self.sessions.signed_out(session);
+            }
             News::Terminating { id, session } => {
                 info!(helper = id, session, "terminating the helper");
             }
@@ -394,11 +354,7 @@ impl ServiceOs for WinOs {
             ),
             News::Stopping => {
                 info!("stopping");
-                self.unwatch();
-                self.links = None;
-                if let Some(r) = &self.running {
-                    r.sender.send(ServiceMessage::Shutdown);
-                }
+                self.sessions.stopping();
             }
             News::ExitedAtStop { id, code } => info!(
                 helper = id,
@@ -413,28 +369,9 @@ impl ServiceOs for WinOs {
 }
 
 /// The watchdog thread (§3.3).
-fn watchdog(watch: Watch) {
+fn watchdog(watched: &Watched) {
     loop {
         thread::sleep(Duration::from_secs(1));
-        let mut watched = lock(&watch);
-        let Some(w) = watched.as_mut() else {
-            continue;
-        };
-        w.sender.send(ServiceMessage::Ping);
-        let (hello, counter) = w.heartbeat.read();
-        let fault = match w.dog.on_ping(hello, counter) {
-            Verdict::Alive => continue,
-            Verdict::NoHello => Fault::NoHello,
-            Verdict::Stalled => Fault::Stalled,
-        };
-        warn!(
-            helper = w.id,
-            ?fault,
-            ?counter,
-            "watchdog: the helper is stuck"
-        );
-        w.sender.terminate(fault);
-        // Watched again only once the supervisor starts the next one.
-        *watched = None;
+        watched.ping();
     }
 }

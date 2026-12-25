@@ -76,9 +76,9 @@ async fn shows(c: &mut Client, model: &Model) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_client_follows_the_fake_helper() {
     let (h, addr) = harness().await;
-    // The client connects before any helper: it sees the black frame.
+    // The client connects before any helper: it sees a black frame.
     let mut c = client(addr).await;
-    assert_eq!((c.width, c.height), (32, 24));
+    assert_eq!((c.width, c.height), (1024, 768));
     assert!(c.frame.iter().all(|b| *b == 0));
 
     let (mut helper, event) = first_publish(&h, 64, 48, 0x5eed);
@@ -327,10 +327,10 @@ async fn a_helper_without_a_section_is_ended() {
     shows(&mut c, &third.model).await;
 }
 
-/// `ReleaseAll` carries what the last helper of that session held, and nothing
+/// `ReleaseAll` carries what the last helper of the session held, and nothing
 /// else (P2 stage 5, finding F16).
 #[test]
-fn release_all_carries_what_was_held_in_that_session() {
+fn release_all_carries_what_was_held() {
     let h = Harness::new(FrameSize::new(8, 8));
     let (a, b) = (ConnectionId(1), ConnectionId(2));
     let release_alls = |helper: &mut FakeHelper| -> Vec<ServiceMessage> {
@@ -345,7 +345,7 @@ fn release_all_carries_what_was_held_in_that_session() {
         shortcut,
     };
 
-    let mut first = h.start_in(1, 8, 8, 1);
+    let mut first = h.start(8, 8, 1);
     assert_eq!(release_alls(&mut first), []);
     h.sink.key(a, 0x62, true);
     h.sink.key(a, 0xffe3, true); // Control
@@ -364,18 +364,10 @@ fn release_all_carries_what_was_held_in_that_session() {
     // Pressed without a helper: never reaches one.
     h.sink.key(a, 0x64, true);
 
-    // Another session: nothing is down there.
-    let mut second = h.start_in(2, 8, 8, 2);
-    assert_eq!(release_alls(&mut second), []);
-    h.sink.key(a, 0x65, true);
-    h.sink.key(a, 0x65, false);
-    h.sink.pointer(a, 1, 1, 0);
-    h.sink.detach();
-
-    // Back in the first one, once.
-    let mut third = h.start_in(1, 8, 8, 3);
+    // Once.
+    let mut second = h.start(8, 8, 2);
     assert_eq!(
-        release_alls(&mut third),
+        release_alls(&mut second),
         [ServiceMessage::ReleaseAll {
             keys: vec![
                 held(0x61, None, true),
@@ -386,7 +378,10 @@ fn release_all_carries_what_was_held_in_that_session() {
             buttons: 0b101,
         }]
     );
+    h.sink.key(a, 0x65, true);
+    h.sink.key(a, 0x65, false);
+    h.sink.pointer(a, 1, 1, 0);
     h.sink.detach();
-    let mut fourth = h.start_in(1, 8, 8, 4);
-    assert_eq!(release_alls(&mut fourth), []);
+    let mut third = h.start(8, 8, 3);
+    assert_eq!(release_alls(&mut third), []);
 }

@@ -41,8 +41,8 @@ use super::handle::{Handle, value};
 use super::section::WinSection;
 use super::spawn::terminate;
 use crate::helper::{
-    Fault, Heartbeat, HelperLink, Helpers, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox,
-    ReaderEnd, Sender, Terminate, Wake, deliver_to, run_reader, run_writer,
+    Fault, Heartbeat, HelperLink, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, ReaderEnd,
+    Sender, Terminate, Wake, deliver_to, run_reader, run_writer,
 };
 
 /// How long the waiter waits for the reader and the writer to end after the
@@ -151,17 +151,6 @@ impl RemoteHandles for WinLink {
                 DUPLICATE_CLOSE_SOURCE,
             )
         };
-    }
-}
-
-/// The links, one per helper, as the supervisor starts them.
-pub struct WinHelpers(pub mpsc::Receiver<WinLink>);
-
-impl Helpers for WinHelpers {
-    type Link = WinLink;
-
-    fn next(&mut self) -> Option<WinLink> {
-        self.0.recv().ok()
     }
 }
 
