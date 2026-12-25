@@ -1,5 +1,4 @@
 //! Sending items, and what that does to the sequence of inputs.
-
 use super::items::*;
 use super::*;
 
@@ -188,7 +187,8 @@ pub(super) fn send<O: InputOs>(
         releases_ok(final(happened)@),
         taken_in(final(happened)@) == final(os).taken(),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken() && r == items@.len(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> r == items@.len(),
         changed(
             down_after(old(happened)@),
             down_after(final(happened)@),
@@ -196,6 +196,12 @@ pub(super) fn send<O: InputOs>(
             down,
         ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
+        !down && first@.len() == 0 ==> only_releases(
+            final(happened)@,
+            old(happened)@.len() as int,
+            final(happened)@.len() as int,
+            ISet::new(|item: Item| items@.contains(item)),
+        ),
 {
     let ghost h = happened@;
     let ghost start = first@;
@@ -241,6 +247,17 @@ pub(super) fn send<O: InputOs>(
         lemma_batch(h, inputs@, start, items@, down, r as int);
     }
     *happened = Ghost(h + took(inputs@.take(r as int)));
+    proof {
+        if !down && start.len() == 0 {
+            assert forall|i: int| h.len() <= i < happened@.len() implies (
+            #[trigger] happened@[i] matches Happened::Took(input) && change(input) matches Some(
+                (item, false),
+            ) && items@.contains(item)) by {
+                let k = i - h.len();
+                assert(change(inputs@[k]) == Some((items@[k], down)));
+            }
+        }
+    }
     if r > before {
         r - before
     } else {

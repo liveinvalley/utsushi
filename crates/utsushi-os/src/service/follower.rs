@@ -428,6 +428,12 @@ impl Follower {
         self.state
     }
 
+    /// The session it was last told is there.
+    #[verus_spec(r => ensures r == self@.console)]
+    pub(super) fn console(&self) -> Option<u32> {
+        self.console
+    }
+
     /// The delay the next counted exit waits.
     #[verus_spec(r => ensures r == self@.delay)]
     pub fn delay(&self) -> Millis {

@@ -1,5 +1,5 @@
 //! The trusted interface of the supervisor thread: processes, jobs, handles,
-//! the console session, and the thread's queue of events.
+//! the session list, and the thread's queue of events.
 //!
 //! [`World`] is ghost: what the calls so far have done, as far as the service
 //! can know it. A process counts as exited only once its exit was reported.
@@ -9,6 +9,7 @@
 
 use super::follower::ExitCounted;
 use super::status::Accepting;
+use utsushi_session::reading::*;
 use vstd::prelude::*;
 
 /// Milliseconds since the service started.
@@ -44,7 +45,8 @@ pub enum Event {
 #[verus_verify]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
-    /// Helper `id` runs in `session`. Input and pings go to it from now on.
+    /// Helper `id` runs in `session`. Input for that session and pings go to
+    /// it from now on.
     Started { id: u64, session: u32 },
     /// The start in `session` failed, and how that was counted.
     StartFailed {
@@ -52,23 +54,31 @@ pub enum News {
         counted: Option<ExitCounted>,
         next_delay: Millis,
     },
-    /// Helper `id` has exited: input goes nowhere until the next one.
-    Exited { id: u64, code: u32 },
+    /// Helper `id` has exited: input for its session goes nowhere until the
+    /// next one.
+    Exited { id: u64, session: u32, code: u32 },
     /// How that exit was counted.
     ExitCounted {
         id: u64,
+        session: u32,
         counted: Option<ExitCounted>,
         next_delay: Millis,
     },
-    /// The last exits no longer count: the session signed out, or the console
-    /// left it.
-    Undone { next_delay: Millis },
-    /// The console's session is signing out: no helper is started in it.
-    SigningOut,
+    /// The last exits in `session` no longer count: it signed out.
+    Undone { session: u32, next_delay: Millis },
+    /// `session` is signing out: no helper is started in it.
+    SigningOut { session: u32 },
+    /// The user of `session` signed out and its helper has exited: its entry in
+    /// the registry ends.
+    SignedOut { session: u32 },
     /// Helper `id` is about to be terminated.
-    Terminating { id: u64 },
-    /// The service stops. If there is a helper, it is to be sent `Shutdown`.
-    Stopping { helper: Option<u64> },
+    Terminating { id: u64, session: u32 },
+    /// `session` is beyond the limit of [`MAX_HELPERS`]. Once for the session.
+    OverLimit { session: u32 },
+    /// Reading the session list failed. The list stays as it was.
+    ReadingFailed { code: u32 },
+    /// The service stops. Every helper is to be sent `Shutdown`.
+    Stopping,
     /// Helper `id` has exited after `Shutdown`.
     ExitedAtStop { id: u64, code: u32 },
     /// Helper `id` still runs at the end of the wait after `Shutdown`.
@@ -84,8 +94,8 @@ pub struct OsError {
 
 verus! {
 
-/// The longest a console reading is in use (L-8).
-pub const CONSOLE_POLL: Millis = 1_000;
+/// The longest a reading of the session list is in use (L-8).
+pub const SESSION_POLL: Millis = 1_000;
 
 /// The clock never goes beyond this: 146 million years. It leaves room to add
 /// the constants without overflow.
@@ -122,15 +132,18 @@ pub struct World {
     pub handles: Map<int, bool>,
     /// The clock, as last read.
     pub now: Millis,
-    /// The console reading made since the last event or time-out, if any.
-    pub reading: Option<Option<u32>>,
-    /// When the console was last read.
+    /// The reading of the session list made since the last event or time-out,
+    /// if any.
+    pub reading: Option<Seq<Listed>>,
+    /// When the session list was last read, or reading it last failed.
     pub last_reading: Option<Millis>,
-    /// What that reading gave.
-    pub console: Option<u32>,
+    /// That reading failed.
+    pub failed: bool,
+    /// What the last reading that did not fail gave.
+    pub sessions: Seq<Listed>,
     /// Until when the last wait was to last.
     pub waited_until: Millis,
-    /// [`Event::Stop`] has arrived.
+    /// [`Event::Stop`] has arrived, or the service has decided to stop.
     pub stopping: bool,
 }
 
@@ -178,17 +191,19 @@ pub open spec fn l3_nothing_inheritable(w: World) -> bool {
     forall|h: int| #[trigger] w.handles.dom().contains(h) ==> !w.handles[h]
 }
 
-/// L-4 and L-8: a helper is created only for a console session that a reading
-/// gave, made after the last event the service received. `0xFFFFFFFF` means
-/// that there is none (WTSGetActiveConsoleSessionId).
+/// L-4 and L-8: a helper is created only for an interactive session of a
+/// reading of the session list that was made after the last event the service
+/// received. [`interactive`] excludes session 0 and `0xFFFFFFFF`.
 pub open spec fn l4_l8_session_just_read(w: World, session: u32) -> bool {
-    &&& w.reading == Some(Some(session))
-    &&& session != u32::MAX
+    w.reading matches Some(list) && interactive(list, session)
 }
 
-/// L-5: no helper that could run exists.
-pub open spec fn l5_no_helper(w: World) -> bool {
-    forall|id: u64| #[trigger] w.processes.dom().contains(id) ==> gone(w.processes[id])
+/// L-5: no helper of `session` that could run exists.
+pub open spec fn l5_no_helper_in(w: World, session: u32) -> bool {
+    forall|id: u64| #[trigger]
+        w.processes.dom().contains(id) && w.processes[id].session == session ==> gone(
+            w.processes[id],
+        )
 }
 
 /// L-6: a job is closed only if its helper is gone, or at stop.
@@ -198,17 +213,18 @@ pub open spec fn l6_may_close(w: World, job: int) -> bool {
         && gone(w.processes[id]))
 }
 
-/// L-8: a wait starts only while the console reading is less than 1 s old,
-/// and ends before the reading is older. At stop the console is not followed.
+/// L-8: a wait starts only while the last reading of the session list is less
+/// than 1 s old, and ends before it is older. At stop the list is not
+/// followed.
 pub open spec fn l8_may_wait(w: World, until: Millis) -> bool {
-    w.stopping || (w.last_reading matches Some(t) && w.now < t + CONSOLE_POLL && until <= t
-        + CONSOLE_POLL)
+    w.stopping || (w.last_reading matches Some(t) && w.now < t + SESSION_POLL && until <= t
+        + SESSION_POLL)
 }
 
 // ---- What the calls do --------------------------------------------------------
 
-/// `w` after an event was received: a console reading made before it no longer
-/// allows a start.
+/// `w` after an event was received: a reading made before it no longer allows a
+/// start.
 pub open spec fn received(w: World, event: Option<Event>, until: Millis) -> World {
     World {
         reading: None,
@@ -302,17 +318,49 @@ pub trait ServiceOs: Sized {
             final(self).world() == old(self).world(),
     ;
 
-    /// `WTSGetActiveConsoleSessionId`; `None` for `0xFFFFFFFF`. L-7: read only
-    /// once session notifications are accepted, which `accepting` shows.
-    fn read_console(&mut self, accepting: &Accepting) -> (r: Option<u32>)
+    /// One reading of the session list: `WTSGetActiveConsoleSessionId`, then
+    /// `WTSEnumerateSessionsExW`, then `WTSQuerySessionInformationW` for the
+    /// protocol of each connected session but the console's. If that query
+    /// fails, the session stays in the reading, with `Protocol::NotRead`.
+    ///
+    /// `Err`: the enumeration failed ("If the function fails, the return value
+    /// is zero", WTSEnumerateSessionsExW). Nothing is known then, so it allows
+    /// no start, and the list stays as it was.
+    ///
+    /// L-7: read only once session notifications are accepted, which
+    /// `accepting` shows.
+    fn read_sessions(&mut self, accepting: &Accepting) -> (r: Result<Reading, OsError>)
         ensures
-            r != Some(u32::MAX),
-            final(self).world() == (World {
-                reading: Some(r),
-                last_reading: Some(old(self).world().now),
-                console: r,
-                ..old(self).world()
-            }),
+            match r {
+                Ok(reading) => final(self).world() == (World {
+                    reading: Some(listed(reading.sessions@)),
+                    last_reading: Some(old(self).world().now),
+                    failed: false,
+                    sessions: listed(reading.sessions@),
+                    ..old(self).world()
+                }),
+                Err(_) => final(self).world() == (World {
+                    reading: None,
+                    last_reading: Some(old(self).world().now),
+                    failed: true,
+                    ..old(self).world()
+                }),
+            },
+    ;
+
+    /// Hands a reading made at `now` to the registry, with the sessions that
+    /// are admitted (`admits` in `supervisor.rs`). Calls nothing that has a rule, and does not wait.
+    fn publish(&mut self, reading: Reading, admitted: &Vec<u32>, now: Millis)
+        requires
+            admitted@.len() <= MAX_HELPERS,
+        ensures
+            final(self).world() == old(self).world(),
+    ;
+
+    /// The service stops by itself: the ids are used up.
+    fn stop(&mut self)
+        ensures
+            final(self).world() == (World { stopping: true, ..old(self).world() }),
     ;
 
     /// `CreateMutexW`, unnamed, not owned, not inheritable.
@@ -431,7 +479,7 @@ pub trait ServiceOs: Sized {
                 ],
             ),
             l4_l8_session_just_read(old(self).world(), Self::token_session(token)),
-            l5_no_helper(old(self).world()),
+            l5_no_helper_in(old(self).world(), Self::token_session(token)),
             !old(self).world().stopping,
         ensures
             match r {

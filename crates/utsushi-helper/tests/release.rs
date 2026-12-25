@@ -2,7 +2,7 @@
 //! makes the next helper release exactly what the dead one had pressed (P2
 //! stage 5). `utsushi-os` proves it for its own record and injector (H-1); this
 //! shows that the service's sink feeds them what the proof assumes. The
-//! system takes every input.
+//! system takes every input, but in the last test.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -51,11 +51,14 @@ struct System {
     down: BTreeSet<(u16, u16, u32)>,
     /// Releases of something that was not down.
     stray: usize,
+    /// How many inputs of each call are taken, from the last on; then all.
+    accept: Vec<usize>,
 }
 
 impl InputOs for System {
     fn send(&mut self, inputs: &[Input]) -> usize {
-        for i in inputs {
+        let n = self.accept.pop().unwrap_or(inputs.len()).min(inputs.len());
+        for i in &inputs[..n] {
             let (what, down) = match *i {
                 Input::Key(k) => (
                     (k.vk, k.scan, k.flags & !KEYEVENTF_KEYUP),
@@ -74,7 +77,7 @@ impl InputOs for System {
                 self.stray += 1;
             }
         }
-        inputs.len()
+        n
     }
 
     fn read_layout(&mut self) {}
@@ -183,6 +186,31 @@ proptest! {
         sink.detach();
         let third = helper(&sink, true);
         run(&mut system, &third);
+        prop_assert!(system.down.is_empty(), "{:?}", system.down);
+        prop_assert_eq!(system.stray, 0);
+    }
+
+    /// The system refuses some inputs, and the connections end. Once it takes
+    /// everything again, nothing stays down, and nothing was released that was
+    /// not (P3 instruction §3.5).
+    #[test]
+    fn what_was_refused_is_released_in_the_end(
+        events in prop::collection::vec(event(), 0..60),
+        accept in prop::collection::vec(0usize..4, 0..40),
+    ) {
+        let sink = PipeSink::new();
+        let outbox = helper(&sink, true);
+        feed(&sink, &events);
+        feed(&sink, &[(1, Event::Closed), (2, Event::Closed)]);
+
+        let mut system = System { accept, ..System::default() };
+        let mut injector = Injector::new(&system);
+        while let Some(m) = outbox.try_next() {
+            injector.message(&mut system, &m);
+        }
+        while injector.retry_pending() {
+            injector.retry(&mut system);
+        }
         prop_assert!(system.down.is_empty(), "{:?}", system.down);
         prop_assert_eq!(system.stray, 0);
     }

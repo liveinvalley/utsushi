@@ -22,7 +22,8 @@
     clippy::manual_range_contains,
     clippy::implicit_saturating_sub,
     clippy::collapsible_if,
-    clippy::redundant_field_names
+    clippy::redundant_field_names,
+    clippy::vec_init_then_push
 )]
 
 pub mod helper;

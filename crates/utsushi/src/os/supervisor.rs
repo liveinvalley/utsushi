@@ -26,6 +26,7 @@ use utsushi_os::service::follower::ExitCounted;
 use utsushi_os::service::os::{Event, MAX_TIME, Millis, News, OsError, ServiceOs};
 use utsushi_os::service::status::Accepting;
 use utsushi_os::service::supervisor::Supervisor;
+use utsushi_session::reading::{ConnectState, MAX_HELPERS, Protocol, Reading, SessionInfo};
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 
 use super::handle::{Handle, os_error, set_inheritable};
@@ -71,7 +72,7 @@ fn lock(watch: &Watch) -> std::sync::MutexGuard<'_, Option<Watched>> {
     watch.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The helper that runs, for the log and for `Shutdown`.
+/// The helper that runs, for the reading and for `Shutdown`.
 struct Running {
     session: u32,
     sender: Sender,
@@ -96,8 +97,8 @@ pub struct WinOs {
     /// The helper connected last, until it runs: its process id and threads.
     connected: Option<(u32, Started)>,
     running: Option<Running>,
-    /// The session and exit code of the helper that exited last.
-    exited: Option<(u32, u32)>,
+    /// The exit code of the helper that exited last.
+    exited: Option<u32>,
     /// Why the last start failed.
     failure: String,
 }
@@ -144,7 +145,7 @@ impl WinOs {
     }
 }
 
-/// Follows the console session until [`Event::Stop`]; then stops the helper.
+/// Follows the session list until [`Event::Stop`]; then stops the helpers.
 pub fn run(mut os: WinOs, accepting: Accepting) {
     let watch = Arc::clone(&os.watch);
     if let Err(e) = thread::Builder::new()
@@ -185,7 +186,12 @@ impl ServiceOs for WinOs {
         Some(event)
     }
 
-    fn read_console(&mut self, _accepting: &Accepting) -> Option<u32> {
+    /// Until P3 stage 5 reads the session list: a list of the console's
+    /// session only, as if somebody were signed in there. It is left out while
+    /// the helper of another session still runs, because the frame hub and the
+    /// input sink know one helper until stage 4. So a helper that the console
+    /// left is ended, and the next one starts after its exit, as in P2.
+    fn read_sessions(&mut self, _accepting: &Accepting) -> Result<Reading, OsError> {
         let c = console();
         if self.last_console != Some(c) {
             info!(console = ?c, previous = ?self.last_console.flatten(), "console session");
@@ -202,7 +208,28 @@ impl ServiceOs for WinOs {
                 "session change"
             );
         }
-        c
+        let sessions = match (c, &self.running) {
+            (Some(id), running) if running.as_ref().is_none_or(|r| r.session == id) => {
+                vec![SessionInfo {
+                    id,
+                    state: ConnectState::Active,
+                    protocol: Protocol::Console,
+                    user: None,
+                }]
+            }
+            _ => Vec::new(),
+        };
+        Ok(Reading {
+            console: c,
+            sessions,
+        })
+    }
+
+    /// The registry comes with P3 stage 4.
+    fn publish(&mut self, _reading: Reading, _admitted: &Vec<u32>, _now: Millis) {}
+
+    fn stop(&mut self) {
+        error!("no helper ids are left: the service stops");
     }
 
     fn create_mutex(&mut self) -> Result<Handle, OsError> {
@@ -318,33 +345,54 @@ impl ServiceOs for WinOs {
             News::Exited { code, .. } => {
                 self.unwatch();
                 self.sink.detach();
-                self.exited = self.running.take().map(|r| (r.session, code));
+                self.running = None;
+                self.exited = Some(code);
             }
             News::ExitCounted {
                 id,
+                session,
                 counted,
                 next_delay,
             } => {
-                let (session, code) = self.exited.take().unzip();
+                let code = self.exited.take().unwrap_or(0);
                 info!(
                     helper = id,
                     session,
-                    code = format_args!("{:#x}", code.unwrap_or(0)),
+                    code = format_args!("{code:#x}"),
                     counts_toward_back_off = counted == Some(ExitCounted::Yes),
                     cause = ?counted,
                     next_delay_s = seconds(next_delay),
                     "helper exited"
                 );
             }
-            News::Undone { next_delay } => info!(
+            News::Undone {
+                session,
+                next_delay,
+            } => info!(
+                session,
                 next_delay_s = seconds(next_delay),
-                "the last exits do not count: the session signed out, or the console left it"
+                "the last exits do not count: the session signed out"
             ),
-            News::SigningOut => {
-                info!("the console session is signing out: no helper is started in it");
+            News::SigningOut { session } => {
+                info!(
+                    session,
+                    "the session is signing out: no helper is started in it"
+                );
             }
-            News::Terminating { id } => info!(helper = id, "terminating the helper"),
-            News::Stopping { .. } => {
+            News::SignedOut { session } => info!(session, "the session has signed out"),
+            News::Terminating { id, session } => {
+                info!(helper = id, session, "terminating the helper");
+            }
+            News::OverLimit { session } => warn!(
+                session,
+                limit = MAX_HELPERS,
+                "too many sessions: no helper is started in this one"
+            ),
+            News::ReadingFailed { code } => warn!(
+                code = format_args!("{code:#x}"),
+                "reading the session list failed; the last list stays in use"
+            ),
+            News::Stopping => {
                 info!("stopping");
                 self.unwatch();
                 self.links = None;

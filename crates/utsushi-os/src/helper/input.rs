@@ -219,8 +219,8 @@ pub trait InputOs {
     /// The inputs Windows has taken from this helper.
     spec fn taken(&self) -> Seq<Input>;
 
-    /// Windows has taken every input so far.
-    spec fn all_taken(&self) -> bool;
+    /// How often Windows took fewer inputs than it was given.
+    spec fn refusals(&self) -> nat;
 
     /// The keyboard layouts read so far: the foreground window's each time.
     spec fn layouts(&self) -> Seq<Layout>;
@@ -233,7 +233,11 @@ pub trait InputOs {
         ensures
             r <= inputs@.len(),
             final(self).taken() == old(self).taken() + inputs@.take(r as int),
-            final(self).all_taken() <==> old(self).all_taken() && r == inputs@.len(),
+            final(self).refusals() == old(self).refusals() + if r == inputs@.len() {
+                0nat
+            } else {
+                1nat
+            },
             final(self).layouts() == old(self).layouts(),
     ;
 
@@ -244,7 +248,7 @@ pub trait InputOs {
             final(self).layouts().len() == old(self).layouts().len() + 1,
             final(self).layouts().drop_last() == old(self).layouts(),
             final(self).taken() == old(self).taken(),
-            final(self).all_taken() == old(self).all_taken(),
+            final(self).refusals() == old(self).refusals(),
     ;
 
     /// `VkKeyScanExW` with that layout. The caller must not rely on the range:
@@ -261,7 +265,7 @@ pub trait InputOs {
     fn unmapped(&mut self)
         ensures
             final(self).taken() == old(self).taken(),
-            final(self).all_taken() == old(self).all_taken(),
+            final(self).refusals() == old(self).refusals(),
             final(self).layouts() == old(self).layouts(),
     ;
 
@@ -271,7 +275,7 @@ pub trait InputOs {
             self.layouts().len() > 0,
     ;
 
-    /// The captured output's place, once known.
+    /// The place of the frame on the virtual desktop, once known.
     fn output(&self) -> Option<Place>;
 
     /// The virtual desktop: `GetSystemMetrics`, which gives 0 on failure.
@@ -280,16 +284,19 @@ pub trait InputOs {
 
 } // verus!
 
-/// The keys and buttons that the connections hold.
+/// The keys and buttons that the connections hold, and the releases to try
+/// again.
 #[verus_verify]
 pub struct Injector {
     connections: Vec<Holder>,
-    /// What the last helper left down, until it is released.
+    /// What the last helper left down, until it is let go of.
     left: Vec<Item>,
+    /// What was let go of, but Windows refused the release.
+    refused: Vec<Item>,
     happened: Ghost<Seq<Happened>>,
     given: Ghost<Seq<ServiceMessage>>,
     layouts: Ghost<Seq<Layout>>,
-    all_taken: Ghost<bool>,
+    refusals: Ghost<nat>,
 }
 
 #[verus_verify]
@@ -298,7 +305,7 @@ struct Holder {
     /// Each key the client holds, in the order of the presses, with what
     /// Windows took for it. A key that is not mapped has no items.
     keys: Vec<(utsushi_ipc::control::HeldKey, Vec<Item>)>,
-    /// The buttons that Windows took and that are not released.
+    /// The buttons that Windows took and that the client has not let go of.
     buttons: u8,
     /// The mask the client last sent.
     mask: u8,
@@ -344,12 +351,18 @@ impl Injector {
         self.given@
     }
 
-    /// What the last helper left down and this one has not released.
+    /// What the last helper left down and nobody has let go of here. Empty after
+    /// the `ReleaseAll` that names it.
     pub closed spec fn left(&self) -> ISet<Item> {
         ISet::new(|item: Item| self.left@.contains(item))
     }
 
-    /// The items pressed for a connection and not released.
+    /// The items to release again: let go of, but Windows refused the release.
+    pub closed spec fn refused(&self) -> ISet<Item> {
+        ISet::new(|item: Item| self.refused@.contains(item))
+    }
+
+    /// The items pressed for a connection, which has not let go of them.
     pub closed spec fn holds(&self, connection: u64) -> ISet<Item> {
         ISet::new(
             |item: Item|
@@ -374,9 +387,9 @@ impl Injector {
         self.layouts@
     }
 
-    /// Windows took every input since this helper started.
-    pub closed spec fn all_taken(&self) -> bool {
-        self.all_taken@
+    /// How often Windows refused an input since this helper started.
+    pub closed spec fn refusals(&self) -> nat {
+        self.refusals@
     }
 
     /// Facts for the proofs only.
@@ -384,30 +397,38 @@ impl Injector {
         &&& self.left@.no_duplicates()
         &&& items::all_sendable(self.left@)
         &&& self.layouts@.len() == 0 ==> self.left@.len() == 0
+        &&& inject::list_ok(self.refused@, self.layouts@)
         &&& inject::holders_ok(
             self.connections@,
             held_after(self.given@),
-            self.all_taken@,
+            self.refusals@ == 0,
             self.layouts@,
         )
     }
 
-    /// H-1. An item is down exactly while something holds it: it is released
-    /// when the last holder lets go.
+    /// Something holds the item: a connection, or the last helper's record.
+    pub open spec fn held(&self, item: Item) -> bool {
+        self.left().contains(item) || exists|c: u64| #[trigger] self.holds(c).contains(item)
+    }
+
+    /// H-1. An item is down exactly while something holds it or its release is
+    /// still to be tried again. So a refused release is never forgotten.
     pub open spec fn ok<O: InputOs>(&self, os: &O) -> bool {
         &&& self.wf()
         &&& releases_ok(self.happened())
         &&& taken_in(self.happened()) == os.taken()
         &&& self.layouts() == os.layouts()
-        &&& self.all_taken() == os.all_taken()
+        &&& self.refusals() == os.refusals()
         &&& forall|item: Item| #[trigger]
-            down_after(self.happened()).contains(item) <==> self.left().contains(item) || exists|
-                c: u64,
-            | #[trigger]
-                self.holds(c).contains(item)
-        // *Added*: this side agrees with the service's record of the same
+            down_after(self.happened()).contains(item) <==> self.held(item)
+                || self.refused().contains(item)
+        // An item that something holds, again or still, is not released.
+        &&& forall|item: Item| #[trigger]
+            self.refused().contains(item) ==> !self.held(item)
+        &&& os.refusals() == 0 ==> self.refused() == ISet::<Item>::empty()
+        // *Added in P2*: this side agrees with the service's record of the same
         // messages, unless Windows refused an input or the layout changed.
-        &&& os.all_taken() && one_layout(os) ==> forall|c: u64| #[trigger]
+        &&& os.refusals() == 0 && one_layout(os) ==> forall|c: u64| #[trigger]
             self.holds(c) == items_held(
                 usable(os.layouts().last()),
                 held_by(held_after(self.given()), c),
@@ -438,6 +459,50 @@ pub open spec fn left_only_by(
             ),
             Happened::Took(_) => true,
         }
+}
+
+/// From `from` to `to`, `h` has only releases of items of `items`.
+pub open spec fn only_releases(h: Seq<Happened>, from: int, to: int, items: ISet<Item>) -> bool {
+    forall|i: int|
+        from <= i < to ==> (#[trigger] h[i] matches Happened::Took(input) && change(input) matches Some(
+            (item, false),
+        ) && items.contains(item))
+}
+
+/// Between `before` and `after` came the retries first: releases of the items
+/// in `refused`, and of all of them if Windows refused nothing.
+pub open spec fn retried_first(
+    before: Seq<Happened>,
+    after: Seq<Happened>,
+    refused: ISet<Item>,
+    nothing_refused: bool,
+) -> bool {
+    exists|n: int|
+        {
+            &&& before.len() <= n <= after.len()
+            &&& #[trigger] only_releases(after, before.len() as int, n, refused)
+            &&& nothing_refused ==> forall|item: Item| #[trigger]
+                refused.contains(item) ==> !down_after(after.take(n)).contains(item)
+        }
+}
+
+/// What the message lets go of.
+pub open spec fn lets_go(before: Injector, layout: Layout, message: ServiceMessage, item: Item) -> bool {
+    match message {
+        ServiceMessage::Key { connection, .. } => before.holds(connection).contains(item),
+        ServiceMessage::Pointer { connection, .. } => before.holds(connection).contains(item),
+        ServiceMessage::ConnectionClosed { connection } => before.holds(connection).contains(item),
+        ServiceMessage::ReleaseAll { keys, buttons } => before.left().contains(item) || items_held(
+            layout,
+            Held { keys: keys@, buttons: buttons & HELD_BUTTONS },
+        ).contains(item),
+        _ => false,
+    }
+}
+
+/// The message is an input of a connection, or ends what somebody holds.
+pub open spec fn is_input(message: ServiceMessage) -> bool {
+    message is Key || message is Pointer || message is ConnectionClosed || message is ReleaseAll
 }
 
 } // verus!
@@ -484,15 +549,17 @@ impl Injector {
             r.happened().len() == 0,
             r.given().len() == 0,
             r.left() == ISet::<Item>::empty(),
+            r.refused() == ISet::<Item>::empty(),
             forall|c: u64| #[trigger] r.holds(c) == ISet::<Item>::empty(),
     {
         let r = Injector {
             connections: Vec::new(),
             left: Vec::new(),
+            refused: Vec::new(),
             happened: Ghost(Seq::empty()),
             given: Ghost(Seq::empty()),
             layouts: Ghost(os.layouts()),
-            all_taken: Ghost(os.all_taken()),
+            refusals: Ghost(os.refusals()),
         };
         let none = inject::nobody(0);
         proof {
@@ -504,12 +571,14 @@ impl Injector {
                 assert(r.holds(c) =~= ISet::empty());
             }
             assert(r.left() =~= ISet::empty());
+            assert(r.refused() =~= ISet::empty());
         }
         r
     }
 
     /// Carries out one input message of the service: `Key`, `Pointer`,
-    /// `ConnectionClosed` or `ReleaseAll`. Others do nothing.
+    /// `ConnectionClosed` or `ReleaseAll`. Others do nothing. First it tries the
+    /// refused releases again.
     pub fn message<O: InputOs>(&mut self, os: &mut O, message: &ServiceMessage)
         requires
             old(self).ok(old(os)),
@@ -527,35 +596,57 @@ impl Injector {
             forall|c: u64| #![trigger final(self).holds(c)]
                 !concerns(*message, c) ==> final(self).holds(c) == old(self).holds(c),
             !(message is ReleaseAll) ==> final(self).left() == old(self).left(),
-            // If Windows took everything, what ends lets go of everything.
-            final(os).all_taken() ==> match *message {
+            // What ends lets go of everything. (P2: if Windows took everything.)
+            match *message {
                 ServiceMessage::ConnectionClosed { connection } => final(self).holds(connection)
                     == ISet::<Item>::empty(),
                 ServiceMessage::ReleaseAll { .. } => final(self).left() == ISet::<Item>::empty(),
                 _ => true,
             },
+            // The retry.
+            is_input(*message) ==> retried_first(
+                old(self).happened(),
+                final(self).happened(),
+                old(self).refused(),
+                final(os).refusals() == old(os).refusals(),
+            ),
+            // Only what was let go of is to be tried again, and nothing if
+            // Windows took everything this time.
+            forall|item: Item| #[trigger]
+                final(self).refused().contains(item) ==> old(self).refused().contains(item)
+                    || lets_go(*old(self), usable(final(os).layouts().last()), *message, item),
+            is_input(*message) && final(os).refusals() == old(os).refusals()
+                ==> final(self).refused() == ISet::<Item>::empty(),
     {
         let ghost before = *self;
+        if let ServiceMessage::Key { .. } | ServiceMessage::ReleaseAll { .. } = message {
+            self.read(os);
+        }
         match message {
-            ServiceMessage::Key { connection, .. } => {
-                self.read(os);
-                proof {
-                    before.lemma_same_holds(self);
-                }
-                self.event(os, message, *connection);
-            },
-            ServiceMessage::Pointer { connection, .. }
+            ServiceMessage::Key { connection, .. }
+            | ServiceMessage::Pointer { connection, .. }
             | ServiceMessage::ConnectionClosed { connection } => {
+                self.again(os);
+                let ghost mid = *self;
                 self.event(os, message, *connection);
+                proof {
+                    before.lemma_same_holds(&mid);
+                    before.lemma_after(mid, *self, os.refusals() == old(os).refusals(), ISet::empty());
+                }
             },
             ServiceMessage::ReleaseAll { keys, buttons } => {
-                self.read(os);
+                self.again(os);
+                let ghost mid = *self;
                 self.release_all(os, message, keys, *buttons);
                 proof {
+                    let all = items_held(
+                        usable(os.layouts().last()),
+                        Held { keys: keys@, buttons: buttons & HELD_BUTTONS },
+                    );
+                    before.lemma_same_holds(&mid);
                     before.lemma_same_holds(self);
-                    if os.all_taken() {
-                        assert(self.left() =~= ISet::empty());
-                    }
+                    before.lemma_after(mid, *self, os.refusals() == old(os).refusals(), all);
+                    assert(self.left() =~= ISet::empty());
                 }
             },
             _ => {
@@ -574,15 +665,84 @@ impl Injector {
         }
     }
 
-    /// The helper ends with the service: releases what every connection holds.
-    /// Nothing is carried out after this.
+    /// Tries the refused releases again: after a desktop switch, and every
+    /// second while [`Self::retry_pending`].
+    pub fn retry<O: InputOs>(&mut self, os: &mut O)
+        requires
+            old(self).ok(old(os)),
+        ensures
+            final(self).ok(final(os)),
+            // Nothing but releases of what was refused.
+            old(self).happened().len() <= final(self).happened().len(),
+            final(self).happened().take(old(self).happened().len() as int) == old(
+                self,
+            ).happened(),
+            only_releases(
+                final(self).happened(),
+                old(self).happened().len() as int,
+                final(self).happened().len() as int,
+                old(self).refused(),
+            ),
+            final(self).refused().subset_of(old(self).refused()),
+            final(os).refusals() == old(os).refusals() ==> final(self).refused() == ISet::<
+                Item,
+            >::empty(),
+            final(self).given() == old(self).given(),
+            final(self).left() == old(self).left(),
+            forall|c: u64| #[trigger] final(self).holds(c) == old(self).holds(c),
+            final(os).layouts() == old(os).layouts(),
+    {
+        let ghost before = *self;
+        self.again(os);
+        proof {
+            before.lemma_same_holds(self);
+            if os.refusals() == old(os).refusals() {
+                assert(self.refused() =~= ISet::empty());
+            }
+        }
+    }
+
+    /// A refused release is still to be tried again.
+    pub fn retry_pending(&self) -> (r: bool)
+        ensures
+            r <==> self.refused() != ISet::<Item>::empty(),
+    {
+        proof {
+            if self.refused@.len() > 0 {
+                assert(self.refused().contains(self.refused@[0]));
+            } else {
+                assert(self.refused() =~= ISet::empty());
+            }
+        }
+        !self.refused.is_empty()
+    }
+
+    /// How many refused releases are to be tried again, for the log.
+    pub fn retries(&self) -> (r: usize)
+        ensures
+            r > 0 <==> self.refused() != ISet::<Item>::empty(),
+    {
+        proof {
+            if self.refused@.len() > 0 {
+                assert(self.refused().contains(self.refused@[0]));
+            } else {
+                assert(self.refused() =~= ISet::empty());
+            }
+        }
+        self.refused.len()
+    }
+
+    /// The helper ends with the service: releases what every connection holds,
+    /// and what was refused. Nothing is carried out after this.
     pub fn end<O: InputOs>(&mut self, os: &mut O)
         requires
             old(self).ok(old(os)),
         ensures
             releases_ok(final(self).happened()),
             taken_in(final(self).happened()) == final(os).taken(),
-            final(os).all_taken() ==> down_after(final(self).happened()) == ISet::<Item>::empty(),
+            // P2: if Windows took everything since the helper started.
+            final(os).refusals() == old(os).refusals() ==> down_after(final(self).happened())
+                == ISet::<Item>::empty(),
             // Nothing is said to be left.
             left_only_by(
                 old(self).happened(),
@@ -609,13 +769,10 @@ pub open spec fn concerns(message: ServiceMessage, c: u64) -> bool {
     }
 }
 
-/// H-1 across helpers: if the dead helper carried out every message that was
-/// queued to it, Windows took every input, and the layout stayed the same,
-/// then what it left down is what the service's `ReleaseAll` names.
-/// ([`Record::release_all`] ensures the last three premises.)
-///
-/// The first three premises are the cases that F16's fix does not cover
-/// (`os-constraints.md` §2.5).
+/// H-1 across helpers of the same session: if the dead helper carried out every
+/// message that was queued to it, Windows took every input, and the layout
+/// stayed the same, then what it left down is what the service's `ReleaseAll`
+/// names. P2's theorem, for this injector.
 pub proof fn h1_the_next_helper_releases_what_the_last_one_left<O: InputOs>(
     dead: Injector,
     os: O,
@@ -626,7 +783,7 @@ pub proof fn h1_the_next_helper_releases_what_the_last_one_left<O: InputOs>(
     requires
         dead.ok(&os),
         dead.given() == sent,
-        os.all_taken(),
+        os.refusals() == 0,
         one_layout(&os),
         // It had released what the helper before it left.
         dead.left() == ISet::<Item>::empty(),

@@ -53,7 +53,7 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
         !old(os).world().stopping,
         l3_nothing_inheritable(old(os).world()),
         l4_l8_session_just_read(old(os).world(), session),
-        l5_no_helper(old(os).world()),
+        l5_no_helper_in(old(os).world(), session),
     ensures
         // L-3, on every path.
         l3_nothing_inheritable(final(os).world()),
@@ -72,7 +72,7 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
             // L-2, L-5: nothing runs.
             Err(_) => {
                 &&& start_undone(old(os).world(), final(os).world(), id)
-                &&& l5_no_helper(final(os).world())
+                &&& l5_no_helper_in(final(os).world(), session)
             },
         },
         // Nothing else changes but the handles.

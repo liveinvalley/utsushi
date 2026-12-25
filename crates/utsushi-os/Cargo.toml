@@ -14,21 +14,16 @@ utsushi-session = { path = "../utsushi-session" }
 vstd = "=0.0.0-2026-12-06-0432"
 
 [dev-dependencies]
-# The follower's property tests.
+# The property tests of the follower and the supervisor.
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 # Marks the crate for scripts/verify.sh.
 [package.metadata.verus]
 verify = true
 
-# P3 stage 1: specifications without proofs. Stage 3 removes the first two,
-# stage 6 the last.
+# P3 stage 1: specifications without proofs. Stage 6 removes this.
 [package.metadata.utsushi]
-proofs-pending-modules = [
-    "service::several::supervisor",
-    "helper::refused",
-    "helper::outputs",
-]
+proofs-pending-modules = ["helper::outputs"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

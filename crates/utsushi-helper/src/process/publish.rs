@@ -28,6 +28,7 @@ use super::handles::{self, Event, Mutex};
 use super::section::Mapped;
 use super::{EXIT_QUEUE_FULL, exit};
 use crate::capture::{self, Halt, Msg, Output, TICK_INTERVAL};
+use crate::input::InputCounts;
 
 /// How often the summary line is logged.
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
@@ -88,6 +89,8 @@ pub struct Publisher {
     first: bool,
     closed: bool,
     counts: Counts,
+    /// The injection thread's, for the summary line.
+    input: Arc<InputCounts>,
     summary_at: Instant,
 }
 
@@ -98,6 +101,7 @@ impl Publisher {
         heartbeat: Arc<AtomicU64>,
         mutex: Mutex,
         event: Event,
+        input: Arc<InputCounts>,
     ) -> Self {
         Self {
             commands,
@@ -114,6 +118,7 @@ impl Publisher {
             first: true,
             closed: false,
             counts: Counts::default(),
+            input,
             summary_at: Instant::now() + SUMMARY_INTERVAL,
         }
     }
@@ -291,11 +296,14 @@ impl Publisher {
         }
         self.summary_at = now + SUMMARY_INTERVAL;
         let c = std::mem::take(&mut self.counts);
-        if c.publishes > 0 || c.moves > 0 {
+        let (refused, retried) = self.input.take();
+        if c.publishes > 0 || c.moves > 0 || refused > 0 || retried > 0 {
             info!(
                 publishes = c.publishes,
                 rects = c.rects,
                 moves_as_damage = c.moves,
+                refused_inputs = refused,
+                retried_releases = retried,
                 "capture summary"
             );
         }
@@ -397,6 +405,8 @@ impl Output for Publisher {
             if self.full {
                 self.publish();
             }
+            // The last client's releases may be refused after it has left.
+            self.summary();
         }
     }
 
