@@ -162,9 +162,12 @@ An ordered list of selectors; the first one that matches a session wins.
 | Selector | Matches |
 |---|---|
 | `console` | the session currently attached to the physical console |
-| `rdp:active` | a connected RDP session; if several, the most recently connected |
-| `rdp:user=<name>` | a connected RDP session of that user |
+| `rdp:active` | a connected RDP session with a user signed in; if several, the most recently connected |
+| `rdp:signin` | an RDP session that has waited for a sign-in for 3 s; if several, the most recently connected |
+| `rdp:user=<name>` | a connected RDP session of that user, signed in |
 | `session=<id>` | that session id |
+
+`["rdp:active", "rdp:signin", "console"]` also shows the sign-in screen of an RDP session, and does not leave a session in use for one that is only being signed in to. The 3 s keep out the session that a reconnect creates for about a second (§5).
 
 A disconnected RDP session matches nothing (ADR-005). If no selector matches, clients keep their connection and see a placeholder frame.
 
@@ -206,7 +209,7 @@ The helper implements a `Capture` trait with two back ends.
 
 ### 7.3 Multi-monitor
 
-The shared frame is the bounding box of the selected outputs in virtual-desktop coordinates (`monitor = "all"`), or one output. Rotated outputs are un-rotated in the helper. Areas not covered by any output are black.
+The shared frame is the bounding box of all outputs in virtual-desktop coordinates. The service cuts out the part that a listener's `monitor` names (ADR-008), by the places of the outputs in the same generation of the section. Rotated outputs are un-rotated in the helper. Areas not covered by any output are black.
 
 ### 7.4 Limits that cannot be fixed on the server side
 

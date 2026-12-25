@@ -65,6 +65,7 @@ Ordered by what they can break. "Checks" are the stage 5 checks that can show th
 | A7 | The desktop texture has one mip level, one array slice and no multisampling, so a staging copy with those values matches it. | Not stated; `CopyResource` needs "identical dimensions" ([page](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-copyresource)) | Log the source description once per duplication. Holds in CI and on B (1600×900). |
 | A8 | A start into a session that is ending fails or dies, and does not hang. | No page | Checks 3, 4, 8. On B all three outcomes, none hung: refused (`os error 5`), died within 20 ms (`0xc000013a`, `0xc0000142`), and lived until the service stopped ([results/B](results/B/results.md), note 3). Living is the case of F15. |
 | A9 | The manifest's PerMonitorV2 takes effect, so `DuplicateOutput1` is allowed. | The requirement is only in a comment of Microsoft's sample, on no Learn page | Log the thread's DPI awareness at helper start. Holds in CI and on B. |
+| A10 | On a rotated output, dirty and move rectangles are in the coordinates of the surface, and `DXGI_MODE_ROTATION_ROTATE90` turns the picture clockwise. *Added in P3 stage 1.* | On no page read. Microsoft's sample computes so: `DestDirty.left = Width - Dirty->bottom; DestDirty.top = Dirty->left;` for 90° ([DisplayManager.cpp](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/DXGIDesktopDuplication/cpp/DisplayManager.cpp)) | P3 stage 7, check 10 |
 
 ### 2.3 Known and accepted
 
@@ -310,6 +311,30 @@ Added after F16. A call can meet every precondition and still change the system 
 | `SetServiceStatus(STOPPED)` with exit code 0 | The service control manager treats the stop as clean and runs no recovery action | `os/service.rs:173-181` | F7 | P: L-7 |
 | `DuplicateOutput1` | Takes one of the few duplications of the output (check 7: four probes left none). Another program may then fail. | `capture/worker.rs`: the duplication is released while no client is connected (`capture paused`) | OK | N |
 | `AssignProcessToJobObject` while the service is in a job | Our job is nested in the service's job, whose limits then apply to the helper ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)) | `os/spawn.rs` | A2 does not hold on B. The service's own job sets no limit that would apply (`0x1800`); the job a new helper is in before the assignment is not known | T |
+| `SendInput`, a release tried again (P3) | It comes up to a second or more after the first try. If the person at the machine holds the same key by then, it is released for them. | `Injector::retry` | Accepted: the item is one that utsushi pressed; otherwise it stays down | T |
+| `WTSEnumerateSessionsExW`, `WTSQuerySessionInformationW` (P3) | They run on the supervisor thread. No page bounds their time; while one does not return, no helper is started or ended. | `ServiceOs::read_sessions` | Time measured in CI (P3 stage 5) | T |
+| `DuplicateOutput1` for each output (P3) | Takes one of the few duplications of *every* output shown | P3 stage 6 | As above: released while no client is bound | N |
+
+### 3.7 The session list and rotation (P3)
+
+Added in P3 stage 1 (P3 instruction §2 rule 5). The code column names the trait method or the text; the Windows side follows in stages 5 and 6.
+
+| API ([page]) | Constraint | Code | Kind |
+|---|---|---|---|
+| [WTSEnumerateSessionsExW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsenumeratesessionsexw) | `pLevel`: "Always set this parameter to one"; `Filter`: "Always set this parameter to zero" | `read_sessions` | T |
+| WTSEnumerateSessionsExW | "If the function fails, the return value is zero". Whether it works while Remote Desktop Services is stopped: on no page (`WTSGetActiveConsoleSessionId` does) | `read_sessions` returns `Err`; the list stays, no start | P: L-8; T: P3 stage 5 |
+| WTSEnumerateSessionsExW | "call the WTSFreeMemoryEx function and set the WTSClassType parameter to WTSTypeSessionInfoLevel1" | `read_sessions` | P (ownership) |
+| WTSEnumerateSessionsExW | "you need to have the Query Information permission for that session" | LocalSystem *(not read: that it has it)* | T |
+| WTSEnumerateSessionsExW | Which sessions it lists, in which order, and whether an id comes once: on no page | `interactive` takes any list; the first entry of an id counts | P: S-2 |
+| [WTS_SESSION_INFO_1W](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wts_session_info_1w) | "If no user is logged on to the session, the string contains NULL" | `SessionInfo::user` is an `Option` | P |
+| [WTS_CONNECTSTATE_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) | `WTSListen`: "A listener session cannot be … changed to a regular client session" | `interactive_state` excludes it | P: S-2, L-4 |
+| [WTSQuerySessionInformationW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) | "If Remote Desktop Services is not running, calls to WTSQuerySessionInformation fail" | Not asked for the console's session; else `Protocol::NotRead`, the session stays | P: S-2; T: P3 stage 5 |
+| WTSQuerySessionInformationW | "To free the returned buffer, call the WTSFreeMemory function" | `read_sessions` | P (ownership) |
+| [WTS_INFO_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_info_class) | `WTSClientProtocolType`: 0 "The console session", 2 "The RDP protocol" | `Protocol` | T: a disconnected session gives 0 (P0, B) |
+| [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) | "returns the number of events that it successfully inserted"; neither it nor `GetLastError` says that UIPI blocked | `Injector::retry`: tried again whatever the cause | P: H-1 |
+| [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) | "In a rotated mode, the surface that you receive from AcquireNextFrame is always in the un-rotated orientation" | `outputs.rs`: `turned`, `draw`; A10 | P: H-2 |
+| [DXGI_OUTPUT_DESC](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_output_desc) | "Desktop coordinates depend on the dots per inch (DPI) of the desktop" | `Place` of each output; A5 | T: P3 check 9 |
+| [The virtual screen](https://learn.microsoft.com/en-us/windows/win32/gdi/the-virtual-screen) | "The primary monitor contains the origin (0,0)"; other parts may have negative coordinates | `arranged` takes any `i32` | P: H-2 |
 
 ## 4. Proposal: what to prove
 
