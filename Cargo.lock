@@ -539,6 +539,7 @@ dependencies = [
  "tracing-subscriber",
  "utsushi-fb",
  "utsushi-ipc",
+ "utsushi-os",
  "utsushi-rfb",
  "windows",
 ]

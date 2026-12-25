@@ -16,6 +16,8 @@ use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use utsushi_fb::rect::FrameSize;
+use utsushi_os::service::os::Event;
+use utsushi_os::service::status::{Report, ServiceState, Status, StatusOs};
 use windows::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
     ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
@@ -25,14 +27,13 @@ use windows::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE,
     SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING,
-    SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
-    StartServiceCtrlDispatcherW,
+    SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING, SERVICE_STOPPED,
+    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows::core::{PWSTR, w};
 
 use super::link::WinHelpers;
-use super::supervisor::{Event, Supervisor};
+use super::supervisor::{WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
 use crate::helper::{PipeSink, SectionSource};
 use crate::net::{FrameHub, InputSink, ServerConfig, serve};
@@ -45,9 +46,8 @@ const INITIAL_SIZE: FrameSize = FrameSize::new(1024, 768);
 struct Shared {
     options: Options,
     events: Mutex<Option<Sender<Event>>>,
-    /// The `SERVICE_STATUS_HANDLE`, as a number: the handle is only a
-    /// value to pass back to `SetServiceStatus`.
-    status: Mutex<Option<usize>>,
+    /// Once the handler is registered.
+    status: Mutex<Option<Status<WinStatus>>>,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -90,43 +90,60 @@ pub fn run(options: Options) -> ExitCode {
     }
 }
 
-/// Reports a state. Nothing is reported after `SERVICE_STOPPED`: the handle
-/// is taken then, and the lock is held over the call, so that a stop control
-/// arriving meanwhile cannot report after it (P2 stage 5, finding F6).
-fn set_status(state: SERVICE_STATUS_CURRENT_STATE, exit: Option<u32>) {
-    let mut status_handle = shared().status.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(handle) = *status_handle else {
-        return;
-    };
-    if state == SERVICE_STOPPED {
-        *status_handle = None;
+/// The status handle. [`Status`] decides what is reported.
+struct WinStatus(SERVICE_STATUS_HANDLE);
+
+// SAFETY: the handle is only a value to pass back to `SetServiceStatus`,
+// which may be called from any thread.
+unsafe impl Send for WinStatus {}
+
+impl StatusOs for WinStatus {
+    fn report(&mut self, r: Report) -> bool {
+        let state = match r.state {
+            ServiceState::StartPending => SERVICE_START_PENDING,
+            ServiceState::Running => SERVICE_RUNNING,
+            ServiceState::StopPending => SERVICE_STOP_PENDING,
+            ServiceState::Stopped => SERVICE_STOPPED,
+        };
+        let pending = matches!(
+            r.state,
+            ServiceState::StartPending | ServiceState::StopPending
+        );
+        let status = SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            dwControlsAccepted: if r.accepts_controls {
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
+            } else {
+                0
+            },
+            dwWin32ExitCode: if r.exit != 0 {
+                ERROR_SERVICE_SPECIFIC_ERROR.0
+            } else {
+                NO_ERROR.0
+            },
+            dwServiceSpecificExitCode: r.exit,
+            dwCheckPoint: 0,
+            dwWaitHint: if pending { 10_000 } else { 0 },
+        };
+        // SAFETY: the handle came from RegisterServiceCtrlHandlerExW; the
+        // pointer is valid for the call.
+        match unsafe { SetServiceStatus(self.0, &status) } {
+            Ok(()) => true,
+            Err(e) => {
+                error!(state = ?r.state, "SetServiceStatus: {e}");
+                false
+            }
+        }
     }
-    let handle = SERVICE_STATUS_HANDLE(handle as *mut c_void);
-    let accepted = if state == SERVICE_RUNNING {
-        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
-    } else {
-        0
-    };
-    let status = SERVICE_STATUS {
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        dwControlsAccepted: accepted,
-        dwWin32ExitCode: if exit.is_some() {
-            ERROR_SERVICE_SPECIFIC_ERROR.0
-        } else {
-            NO_ERROR.0
-        },
-        dwServiceSpecificExitCode: exit.unwrap_or(0),
-        dwCheckPoint: 0,
-        dwWaitHint: if state == SERVICE_RUNNING || state == SERVICE_STOPPED {
-            0
-        } else {
-            10_000
-        },
-    };
-    // SAFETY: the handle came from RegisterServiceCtrlHandlerExW; the
-    // pointer is valid for the call.
-    let _ = unsafe { SetServiceStatus(handle, &status) };
+}
+
+/// Runs `f` on the status; `None` before the handler is registered. The lock
+/// is held over the call, so that a stop control cannot report after
+/// `SERVICE_STOPPED` (P2 stage 5, finding F6).
+fn with_status<R>(f: impl FnOnce(&mut Status<WinStatus>) -> R) -> Option<R> {
+    let mut status = shared().status.lock().unwrap_or_else(|e| e.into_inner());
+    status.as_mut().map(f)
 }
 
 fn send(event: Event) {
@@ -143,7 +160,7 @@ unsafe extern "system" fn handler(
 ) -> u32 {
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-            set_status(SERVICE_STOP_PENDING, None);
+            with_status(Status::stop_pending);
             send(Event::Stop);
             NO_ERROR.0
         }
@@ -175,17 +192,17 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
         Ok(h) => h,
         Err(_) => return,
     };
-    *shared().status.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.0 as usize);
-    set_status(SERVICE_START_PENDING, None);
-    let exit = match serve_until_stopped(&shared().options, events, received) {
-        Ok(()) => None,
+    *shared().status.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Status::new(WinStatus(handle)));
+    let failed = match serve_until_stopped(&shared().options, events, received) {
+        Ok(()) => false,
         Err(message) => {
             error!("{message}");
-            Some(1)
+            true
         }
     };
     info!("stopped");
-    set_status(SERVICE_STOPPED, exit);
+    with_status(|s| s.stopped(failed));
 }
 
 /// To the `--log` file, appended, at the level of `UTSUSHI_LOG`.
@@ -295,12 +312,14 @@ fn serve_until_stopped(
     // Running, and so accepting session notifications, before the
     // supervisor reads the console: a change in between is then queued, not
     // lost (P2 stage 5, finding F1).
-    set_status(SERVICE_RUNNING, None);
+    let accepting = with_status(Status::running)
+        .flatten()
+        .ok_or("Windows refused the report that the service is running")?;
     info!("running");
-    let supervisor = Supervisor::new(received, events, exe, sink, links);
+    let os = WinOs::new(received, events, exe, sink, links);
     let supervisor = thread::Builder::new()
         .name("supervisor".into())
-        .spawn(move || supervisor.run())
+        .spawn(move || run_supervisor(os, accepting))
         .map_err(|e: io::Error| format!("supervisor thread: {e}"))?;
     if supervisor.join().is_err() {
         return Err("the supervisor thread panicked".into());

@@ -26,8 +26,11 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
 use utsushi_ipc::layout::Layout;
+use utsushi_os::service::os::{Event, OsError};
+use utsushi_os::service::section::RemoteHandles;
 use windows::Win32::Foundation::{
-    DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0,
+    DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INVALID_HANDLE, HANDLE,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::System::IO::{CancelIoEx, CancelSynchronousIo};
 use windows::Win32::System::Threading::{
@@ -36,8 +39,7 @@ use windows::Win32::System::Threading::{
 
 use super::handle::{Handle, value};
 use super::section::WinSection;
-use super::spawn::{Spawned, terminate};
-use super::supervisor::Event;
+use super::spawn::terminate;
 use crate::helper::{
     Fault, Heartbeat, HelperLink, Helpers, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox,
     ReaderEnd, Sender, Terminate, Wake, deliver_to, run_reader, run_writer,
@@ -79,6 +81,8 @@ pub struct WinLink {
     sender: Sender,
     process: Arc<Handle>,
     mutex: Arc<Handle>,
+    /// The section created last: its mapping, generation and layout.
+    newest: Option<(Arc<Handle>, u32, Layout)>,
 }
 
 impl HelperLink for WinLink {
@@ -92,32 +96,54 @@ impl HelperLink for WinLink {
         &self.sender
     }
 
-    fn create_section(&mut self, layout: Layout) -> io::Result<(WinSection, u64)> {
+    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<WinSection> {
         let section = WinSection::create(layout.section_size(), Arc::clone(&self.mutex))?;
+        self.newest = Some((Arc::clone(section.mapping()), generation, layout));
+        Ok(section)
+    }
+}
+
+impl RemoteHandles for WinLink {
+    fn duplicate(&mut self) -> Result<u64, OsError> {
+        let Some((mapping, _, _)) = &self.newest else {
+            return Err(OsError {
+                code: ERROR_INVALID_HANDLE.0,
+            });
+        };
         let mut remote = HANDLE::default();
         // SAFETY: both process handles and the mapping are open; the out
         // pointer is valid for the call.
         unsafe {
             DuplicateHandle(
                 GetCurrentProcess(),
-                section.mapping().raw(),
+                mapping.raw(),
                 self.process.raw(),
                 &mut remote,
                 0,
                 false,
                 DUPLICATE_SAME_ACCESS,
             )
-        }?;
-        Ok((section, value(remote)))
+        }
+        .map_err(|e| OsError {
+            code: e.code().0 as u32,
+        })?;
+        Ok(value(remote))
     }
 
-    fn close_remote(&mut self, handle: u64) {
+    fn offer(&mut self, value: u64) -> Option<u64> {
+        let Some((_, generation, layout)) = &self.newest else {
+            return Some(value);
+        };
+        self.sender.replace_section(value, *generation, *layout)
+    }
+
+    fn close_remote(&mut self, value: u64) {
         // SAFETY: closes a handle this process made in the helper's
         // process; a wrong value makes the call fail, nothing else.
         let _ = unsafe {
             DuplicateHandle(
                 self.process.raw(),
-                HANDLE(handle as usize as *mut _),
+                HANDLE(value as usize as *mut _),
                 HANDLE::default(),
                 std::ptr::null_mut(),
                 0,
@@ -144,7 +170,16 @@ pub struct Started {
     pub link: WinLink,
     pub sender: Sender,
     pub heartbeat: Arc<Heartbeat>,
+}
+
+/// A helper that has not run yet, with the service's ends of its handles.
+pub struct Spawned {
     pub process: Arc<Handle>,
+    pub pid: u32,
+    pub mutex: Arc<Handle>,
+    pub event: Handle,
+    pub to_helper: File,
+    pub from_helper: File,
 }
 
 fn spawn_thread<T: Send + 'static>(
@@ -154,7 +189,7 @@ fn spawn_thread<T: Send + 'static>(
     thread::Builder::new().name(name.into()).spawn(f)
 }
 
-/// Starts the threads of helper `id`.
+/// Starts the threads of helper `id`, before it runs.
 pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Result<Started> {
     let Spawned {
         process,
@@ -247,12 +282,12 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
         link: WinLink {
             inbox,
             sender: sender.clone(),
-            process: Arc::clone(&process),
+            process,
             mutex,
+            newest: None,
         },
         sender,
         heartbeat,
-        process,
     })
 }
 

@@ -14,6 +14,7 @@ use utsushi::helper::{
 use utsushi::net::{ConnectionId, InputSink};
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, ServiceMessage};
+use utsushi_ipc::layout::Layout;
 
 /// How long a thread may take to end once its peer has gone.
 const JOIN: Duration = Duration::from_secs(10);
@@ -100,12 +101,8 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                 match inbox.wait(Duration::from_secs(1)) {
                     Wake::Message(HelperMessage::Resized { width, height }) => {
                         generation += 1;
-                        sender.replace_section(ServiceMessage::Section {
-                            handle: 0x40,
-                            generation,
-                            width,
-                            height,
-                        });
+                        let layout = Layout::new(width, height).unwrap();
+                        sender.replace_section(0x40, generation, layout);
                     }
                     Wake::Message(HelperMessage::CursorShape { .. }) => shapes += 1,
                     Wake::Message(_) | Wake::Frame | Wake::TimedOut => {}
