@@ -22,6 +22,13 @@ pub struct Entry {
     pub id: u32,
     pub kind: Kind,
     pub connected: bool,
+    /// `WTSActive`: connected, and a user is signed in.
+    pub active: bool,
+    /// An RDP session that is connected and waits for a sign-in: the time of the
+    /// reading that first showed it so, without a break since.
+    pub waiting: Option<u64>,
+    /// It has waited for [`SIGNIN_HOLD`]: `rdp:signin` matches it.
+    pub signin: bool,
     pub user: Option<User>,
     /// The time of the reading that first showed it connected in this way;
     /// `None` if it was never seen connected.
@@ -81,9 +88,10 @@ pub open spec fn has_key(r: RegistryView, key: u64) -> bool {
     exists|i: int| 0 <= i < r.entries.len() && (#[trigger] r.entries[i]).key == key
 }
 
-/// The kind of a connected session.
-pub open spec fn kind_of(p: Protocol) -> Kind {
+/// The kind of a connected session. `before` is the kind of its entry before.
+pub open spec fn kind_of(p: Protocol, before: Kind) -> Kind {
     match p {
+        Protocol::NotRead => before,
         Protocol::Console => Kind::Console,
         Protocol::Rdp => Kind::Rdp,
         Protocol::Unknown => Kind::Unknown,
@@ -99,15 +107,28 @@ pub open spec fn kind_of(p: Protocol) -> Kind {
 pub open spec fn entry_after(old: Option<Entry>, info: SessionInfo, now: u64, e: Entry) -> bool {
     &&& e.id == info.id
     &&& e.connected == connected(info.state)
+    &&& e.active == (info.state is Active)
     &&& same_user(e.user, info.user)
-    &&& e.kind == if connected(info.state) {
-        kind_of(info.protocol)
-    } else {
-        match old {
+    &&& e.kind == {
+        let before = match old {
             Some(o) => o.kind,
             None => Kind::Unknown,
+        };
+        if connected(info.state) {
+            kind_of(info.protocol, before)
+        } else {
+            before
         }
     }
+    &&& e.waiting == if e.connected && !e.active && e.kind is Rdp {
+        match old {
+            Some(o) if o.waiting is Some => o.waiting,
+            _ => Some(now),
+        }
+    } else {
+        None
+    }
+    &&& e.signin == (e.waiting matches Some(t) && now - t >= SIGNIN_HOLD)
     &&& e.since == match old {
         Some(o) => if e.connected && !(o.connected && o.kind == e.kind) {
             Some(now)
@@ -122,8 +143,9 @@ pub open spec fn entry_after(old: Option<Entry>, info: SessionInfo, now: u64, e:
     }
 }
 
-/// S-2: `b` is `a` after a reading at `now`. `admitted` are the sessions
-/// within the limit.
+/// S-2: `b` is `a` after a reading at `now`. `admitted` are the sessions that
+/// the supervisor admits: within the limit, and not signed out (`admits` in
+/// `utsushi-os`).
 pub open spec fn applied(
     a: RegistryView,
     reading: Reading,
@@ -135,7 +157,7 @@ pub open spec fn applied(
     &&& registry_ok(b)
     &&& b.console == reading.console
     &&& a.next_key <= b.next_key
-    // Exactly the interactive sessions of the reading within the limit.
+    // Exactly the interactive sessions of the reading that are admitted.
     &&& forall|s: u32| #[trigger]
         has_id(b, s) <==> interactive(list, s) && admitted.contains(s)
     // Each as the reading shows it.
@@ -201,7 +223,8 @@ impl Registry {
     }
 
     /// The user of session `id` signed out and its helper has exited: the
-    /// entry ends. If a later reading still has the id, that is a new entry.
+    /// entry ends. The supervisor admits the session again only once it is no
+    /// longer signing out; that is then a new entry.
     #[verus_spec(
         requires
             registry_ok(old(self)@),

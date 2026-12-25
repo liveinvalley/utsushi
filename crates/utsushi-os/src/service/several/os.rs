@@ -255,8 +255,8 @@ pub trait ServiceOs: Sized {
 
     /// One reading of the session list: `WTSGetActiveConsoleSessionId`, then
     /// `WTSEnumerateSessionsExW`, then `WTSQuerySessionInformationW` for the
-    /// protocol of each connected session but the console's. A session for
-    /// which that query fails is left out.
+    /// protocol of each connected session but the console's. If that query
+    /// fails, the session stays in the reading, with `Protocol::NotRead`.
     ///
     /// `Err`: the enumeration failed ("If the function fails, the return value
     /// is zero", WTSEnumerateSessionsExW). Nothing is known then, so it allows
@@ -284,7 +284,7 @@ pub trait ServiceOs: Sized {
     ;
 
     /// Hands a reading made at `now` to the registry, with the sessions that
-    /// are within the limit. Calls nothing that has a rule, and does not wait.
+    /// are admitted (`admits` in `supervisor.rs`). Calls nothing that has a rule, and does not wait.
     fn publish(&mut self, reading: Reading, admitted: &Vec<u32>, now: Millis)
         requires
             admitted@.len() <= MAX_HELPERS,

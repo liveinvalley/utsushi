@@ -59,6 +59,11 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Consequences.** Clients may be moved between sessions while connected; clients must support DesktopSize or are disconnected on a size change.
 
+**Amended (2026-12-25, P3 stage 1).** `rdp:active` and `rdp:user` match only sessions with a user signed in (`WTSActive`). A new selector `rdp:signin` matches an RDP session that has waited for a sign-in for 3 s. The reason is the session that an RDP reconnect creates for about a second (P0, C): it would have drawn `follow` clients to it and back. Considered next to it:
+
+- `rdp:active` matches a session without a user too, after 3 s. No new selector, but a sign-in screen opened by someone else would take the clients away from a session in use.
+- A session without a user matches only while no RDP session is disconnected. No time in it, but on a server disconnected sessions stay for long and would hide the sign-in screen.
+
 ---
 
 ## ADR-005: A disconnected RDP session is not shown

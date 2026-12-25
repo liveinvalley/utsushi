@@ -322,13 +322,13 @@ Added in P3 stage 1 (P3 instruction §2 rule 5). The code column names the trait
 | API ([page]) | Constraint | Code | Kind |
 |---|---|---|---|
 | [WTSEnumerateSessionsExW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsenumeratesessionsexw) | `pLevel`: "Always set this parameter to one"; `Filter`: "Always set this parameter to zero" | `read_sessions` | T |
-| WTSEnumerateSessionsExW | "If the function fails, the return value is zero" | `read_sessions` returns `Err`; the list stays, no start | P: L-8 |
+| WTSEnumerateSessionsExW | "If the function fails, the return value is zero". Whether it works while Remote Desktop Services is stopped: on no page (`WTSGetActiveConsoleSessionId` does) | `read_sessions` returns `Err`; the list stays, no start | P: L-8; T: P3 stage 5 |
 | WTSEnumerateSessionsExW | "call the WTSFreeMemoryEx function and set the WTSClassType parameter to WTSTypeSessionInfoLevel1" | `read_sessions` | P (ownership) |
 | WTSEnumerateSessionsExW | "you need to have the Query Information permission for that session" | LocalSystem *(not read: that it has it)* | T |
 | WTSEnumerateSessionsExW | Which sessions it lists, in which order, and whether an id comes once: on no page | `interactive` takes any list; the first entry of an id counts | P: S-2 |
 | [WTS_SESSION_INFO_1W](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wts_session_info_1w) | "If no user is logged on to the session, the string contains NULL" | `SessionInfo::user` is an `Option` | P |
 | [WTS_CONNECTSTATE_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) | `WTSListen`: "A listener session cannot be … changed to a regular client session" | `interactive_state` excludes it | P: S-2, L-4 |
-| [WTSQuerySessionInformationW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) | "If Remote Desktop Services is not running, calls to WTSQuerySessionInformation fail" | Not asked for the console's session | N |
+| [WTSQuerySessionInformationW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) | "If Remote Desktop Services is not running, calls to WTSQuerySessionInformation fail" | Not asked for the console's session; else `Protocol::NotRead`, the session stays | P: S-2; T: P3 stage 5 |
 | WTSQuerySessionInformationW | "To free the returned buffer, call the WTSFreeMemory function" | `read_sessions` | P (ownership) |
 | [WTS_INFO_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_info_class) | `WTSClientProtocolType`: 0 "The console session", 2 "The RDP protocol" | `Protocol` | T: a disconnected session gives 0 (P0, B) |
 | [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) | "returns the number of events that it successfully inserted"; neither it nor `GetLastError` says that UIPI blocked | `Injector::retry`: tried again whatever the cause | P: H-1 |

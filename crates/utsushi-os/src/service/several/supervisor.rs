@@ -173,6 +173,27 @@ pub open spec fn slot_ok(slot: SlotView, w: World) -> bool {
         && w.processes[id].terminated)
 }
 
+/// The slot's session is signing out and its helper has exited. No helper is
+/// started in it until the mark ends, and no listener is to show it.
+pub open spec fn signed_out(slot: SlotView, now: Millis) -> bool {
+    slot.current is None && marked(slot.follower, now)
+}
+
+/// S-2: the sessions that the registry may hold: those with a slot, but not one
+/// that has signed out. Without the exception such a session, if Windows still
+/// lists it, would come back as the one that became connected last, and draw
+/// the clients of `rdp:active` away from a session that lives.
+pub open spec fn admits(s: SupervisorView, now: Millis, admitted: Seq<u32>) -> bool {
+    &&& admitted.len() <= MAX_HELPERS
+    &&& admitted.no_duplicates()
+    &&& forall|session: u32| #[trigger]
+        admitted.contains(session) <==> exists|i: int|
+            0 <= i < s.slots.len() && (#[trigger] s.slots[i]).session == session && !signed_out(
+                s.slots[i],
+                now,
+            )
+}
+
 /// Between two steps, while the service runs.
 pub open spec fn following(s: SupervisorView, w: World) -> bool {
     &&& agrees(s, w)
@@ -364,6 +385,21 @@ impl<O: ServiceOs> Supervisor<O> {
             ),
     )]
     pub fn new(os: &mut O, accepting: Accepting) -> Self {
+        unimplemented!()
+    }
+
+    /// The sessions for [`ServiceOs::publish`]. Every reading that did not fail
+    /// is published with them, once the slots are those of that reading.
+    #[verus_spec(r =>
+        requires
+            self.view().slots.len() <= MAX_HELPERS,
+            forall|i: int, j: int|
+                0 <= i < j < self.view().slots.len() ==> (#[trigger] self.view().slots[i]).session
+                    != (#[trigger] self.view().slots[j]).session,
+        ensures
+            admits(self.view(), now, r@),
+    )]
+    fn admitted(&self, now: Millis) -> Vec<u32> {
         unimplemented!()
     }
 

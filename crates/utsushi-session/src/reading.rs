@@ -26,6 +26,10 @@ pub enum Protocol {
     Rdp,
     /// Any other value, or not asked because the session is not connected.
     Unknown,
+    /// The query failed. The session stays in the reading, and the registry
+    /// keeps the kind it had: one failed query must not end a helper or a
+    /// binding.
+    NotRead,
 }
 
 /// The user signed in to a session. Both names are folded: names that differ
@@ -63,6 +67,12 @@ verus! {
 /// At most this many helpers, and sessions in the registry (P3 instruction
 /// §3.1).
 pub const MAX_HELPERS: usize = 16;
+
+/// How long, in milliseconds, an RDP session must have waited for a sign-in
+/// before `rdp:signin` matches it. An RDP reconnect to a server creates a
+/// session that ends within about a second (P0, C). Provisional: measured in P3
+/// stage 7, check 12.
+pub const SIGNIN_HOLD: u64 = 3_000;
 
 /// What decides whether a session is interactive.
 pub struct Listed {

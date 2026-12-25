@@ -10,8 +10,11 @@ use vstd::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
     Console,
+    /// An RDP session with a user signed in.
     RdpActive,
-    /// Without a domain, the name matches in any domain.
+    /// An RDP session that has waited for a sign-in for [`SIGNIN_HOLD`].
+    RdpSignin,
+    /// As `RdpActive`, of this user. Without a domain, the name matches in any domain.
     RdpUser {
         domain: Option<Vec<char>>,
         name: Vec<char>,
@@ -40,8 +43,13 @@ pub open spec fn user_matches(domain: Option<Vec<char>>, name: Vec<char>, user: 
 pub open spec fn selects(selector: Selector, e: Entry, console: Option<u32>) -> bool {
     e.connected && match selector {
         Selector::Console => console == Some(e.id),
-        Selector::RdpActive => e.kind is Rdp,
-        Selector::RdpUser { domain, name } => e.kind is Rdp && user_matches(domain, name, e.user),
+        Selector::RdpActive => e.kind is Rdp && e.active,
+        Selector::RdpSignin => e.kind is Rdp && e.signin,
+        Selector::RdpUser { domain, name } => e.kind is Rdp && e.active && user_matches(
+            domain,
+            name,
+            e.user,
+        ),
         Selector::Session(id) => e.id == id,
     }
 }
@@ -100,6 +108,27 @@ pub proof fn s1_the_selection_is_unique(
         selection(r, select, b),
     ensures
         a == b,
+{
+}
+
+/// A session that waits for a sign-in, as the one that Windows creates for a
+/// moment at an RDP reconnect, is matched by no `rdp:` selector until it has
+/// waited for [`SIGNIN_HOLD`].
+pub proof fn s1_a_short_session_is_not_matched(
+    old: Option<Entry>,
+    info: SessionInfo,
+    now: u64,
+    e: Entry,
+    selector: Selector,
+    console: Option<u32>,
+)
+    requires
+        entry_after(old, info, now, e),
+        info.state is Connected,
+        old matches Some(o) ==> (o.waiting matches Some(t) ==> now - t < SIGNIN_HOLD),
+        selector is RdpActive || selector is RdpSignin || selector is RdpUser,
+    ensures
+        !selects(selector, e, console),
 {
 }
 

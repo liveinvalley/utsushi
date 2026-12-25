@@ -1,6 +1,6 @@
 # P3 specifications
 
-Version 1.0 (2026-12-25), P3 stage 1. For approval by the Owner (design §14.1, ADR-015).
+Version 1.1 (2026-12-25), P3 stage 1, revised after an adversarial review (stage 1 report). For approval by the Owner (design §14.1, ADR-015).
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -35,14 +35,14 @@ Until then P2's text stays, and stays proved. `service/several/compare.rs` goes 
 
 - **The `Ex` form** gives state and user name in one call, so the state and the user of a session are from the same moment.
 - **The protocol is not asked where the answer is known or not used.** The session that `WTSGetActiveConsoleSessionId` names is the console's by definition. A disconnected session reports the console protocol whatever it was (P0, B). It also makes the console's helper independent of a query that fails: "If Remote Desktop Services is not running, calls to WTSQuerySessionInformation fail".
-- **A query that fails** leaves its session out of the reading (instruction §3.1).
+- **A query that fails** gives `NotRead`. The session stays in the reading and keeps the kind it had.
 - **An enumeration that fails** gives no reading: §5.3.
 
 `interactive`: the state is active, connected or disconnected, and the id is neither 0 nor `0xFFFFFFFF`.
 
 ### 2.2 The registry
 
-`registry.rs`. One `Entry` for each interactive session within the limit:
+`registry.rs`. One `Entry` for each interactive session that the supervisor admits:
 
 | Field | Meaning |
 |---|---|
@@ -50,11 +50,14 @@ Until then P2's text stays, and stays proved. `service/several/compare.rs` goes 
 | `id` | The session id |
 | `kind` | `Console` or `Rdp`: recorded while connected, kept while disconnected. `Unknown` until first seen connected. |
 | `connected` | Active or connected |
+| `active` | Active: a user is signed in |
+| `waiting` | For an RDP session that is connected but not active: the time of the reading that first showed it so, without a break since |
+| `signin` | `waiting` is at least `SIGNIN_HOLD` = 3 s ago. Computed at each reading, so no timer is needed: `rdp:signin` matches 3 to 4 s after the connection. |
 | `user` | As in the reading |
 | `since` | The time of the reading that first showed it connected in this way |
 
 - **Order of connecting**: by `since`, then by id. All sessions of the first reading have the same time, so they are ordered by id.
-- **The limit is decided once**, by the supervisor (`publish(reading, admitted, now)`); the registry takes the sessions it admits. So the sessions with a helper and the sessions a selector can match are the same. A session keeps its place while it is in the list; places that become free go to the others in the order of the list.
+- **The limit is decided once**, by the supervisor (`publish(reading, admitted, now)`); the registry takes the sessions it admits. It admits the sessions that have a slot (§5), but not one that has signed out and has no helper (`admits` in `supervisor.rs`): Windows may still list it, and as a new entry it would be the one connected last and draw the clients of `rdp:active` away from a living session. A session keeps its place while it is in the list; places that become free go to the others in the order of the list.
 - **End of an entry**: a reading without its id, or `Registry::signed_out` (`News::SignedOut`: a logoff arrived and the helper has exited, in either order).
 
 ## 3. Selectors and the configuration file
@@ -62,7 +65,7 @@ Until then P2's text stays, and stays proved. `service/several/compare.rs` goes 
 ### 3.1 Selectors
 
 ```
-selector  = "console" | "rdp:active" | "rdp:user=" user | "session=" id
+selector  = "console" | "rdp:active" | "rdp:signin" | "rdp:user=" user | "session=" id
 user      = [ domain "\" ] name          split at the first "\"; no part empty
 id        = decimal digits, 1 to 4294967294
 ```
@@ -136,7 +139,7 @@ P2's console reading could not fail; `WTSEnumerateSessionsExW` can. Taking a fai
 - no start is made (`reading` is `None`); a start that a follower asks for is a failed start;
 - the next reading is made within 1 s. A start that is due waits for it (`nothing_overdue`), so the loop does not spin.
 
-This is an exception to the words of L-8, "the one in use is never older than 1 s": it holds from one reading that succeeds to the next. It needs the Owner's approval (stage 1 report, question 1).
+This is an exception to the words of L-8, "the one in use is never older than 1 s": it holds from one reading that succeeds to the next. Decided by the Owner's approval of this stage (stage 1 report, decision 1).
 
 ### 5.4 Comparison with P2
 
@@ -203,7 +206,7 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 
 | Id | Where | How the formal text expresses the words |
 |---|---|---|
-| S-1 | `select.rs`: `selection`, ensured by `choose_session` | The entry is in the registry and connected; no earlier selector of the list matches any entry; every other entry the selector matches became connected earlier. *Added*: proved that at most one answer satisfies this (`s1_the_selection_is_unique`). |
+| S-1 | `select.rs`: `selection`, ensured by `choose_session` | The entry is in the registry and connected; no earlier selector of the list matches any entry; every other entry the selector matches became connected earlier. *Added*: proved that at most one answer satisfies this (`s1_the_selection_is_unique`), and that no `rdp:` selector matches a session that has waited less than 3 s for its sign-in (`s1_a_short_session_is_not_matched`). |
 | S-2 | `registry.rs`: `registry_ok`, `applied`, `removed`; `reading.rs`: `interactive` | A session is in the registry exactly if it is interactive in the reading and admitted. `entry_after` says each field from the entry before and the reading. *Added*: keys are never used again; `signed_out` removes that entry only. |
 | S-3 | `binding.rs`: `binding_ok`, `after_change`, `after_open`, `after_close` | The table of §4. `binding_ok` is ensured by every call against the registry of that moment. |
 | L-4, L-5, L-8 | `service/several/` | §5 |
@@ -217,11 +220,12 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 
 Continues the numbers of P2 specifications §7.2.
 
-27. **"Became connected last"** (S-1, S-2): a session that goes from the console to RDP, or back, without being seen disconnected becomes connected anew. The words of S-2 say that a session that stays connected keeps its time. Taken literally, a user who takes over the console session by RDP would count as connected since the console logon, and `rdp:active` could prefer an older RDP connection.
+27. **"Became connected last"** (S-1, S-2): a session that goes from the console to RDP, or back, without being seen disconnected becomes connected anew. The words of S-2 said that a session that stays connected keeps its time. Taken literally, a user who takes over the console session by RDP would count as connected since the console logon, and `rdp:active` could prefer an older RDP connection.
 28. **`rdp:user` with several sessions** of that user: the one connected last, as for `rdp:active`.
 29. **`on_connect` with no match**: the clients see the placeholder until the last one leaves, also if a session appears meanwhile. S-3 allows no change but to none.
-30. **An entry that ended by a logoff** comes back as a new entry if the next reading still has the id, since S-2 asks for exactly the sessions of the reading. For the second or so that Windows still lists a session that signs out, `follow` can show it. The mark in the `Follower` still keeps a helper from being started there.
+30. **An entry that ended by a logoff** does not come back while the mark of the sign-out lasts, at most 30 s, even if Windows still lists the session (`admits`). If the session is still there afterwards, it gets a helper and a new entry.
 31. **"Black"** (H-2): all four bytes 0.
 32. **A rotated output's rectangles** are in the coordinates of the surface, and 90° turns clockwise. No page says either; both are as in Microsoft's sample (assumption A10).
 33. **A surface whose size is not that of its output** (a mode change under way) is not drawn; the outputs are read again.
 34. **Outputs that do not fit** in 16384 × 16384, the limit of the section: `arrange` returns `None`. The helper then captures the primary output only and logs it (stage 6). Five 4K monitors in a row are too wide.
+35. **A state that is neither active nor connected** never counts as waiting for a sign-in. That the session of a reconnect is listed as connected, without a user, is a guess; check 12 of stage 7 shows it.
