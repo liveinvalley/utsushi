@@ -104,7 +104,16 @@ impl<O: DesktopOs> Attached<O> {
     )]
     pub fn new(os: &O) -> Self {
         let _ = os;
-        unimplemented!()
+        Self {
+            desktop: None,
+            name: Vec::new(),
+        }
+    }
+
+    /// The name of the desktop the thread was last attached to; empty before.
+    #[verus_spec]
+    pub fn name(&self) -> &Name {
+        &self.name
     }
 
     /// Attaches the thread to the input desktop, always or only if its name
@@ -121,7 +130,63 @@ impl<O: DesktopOs> Attached<O> {
             r is Ok && always ==> final(self).desktop() != old(self).desktop(),
     )]
     pub fn attach(&mut self, os: &mut O, always: bool) -> Result<(), OsError> {
-        let _ = (os, always);
-        unimplemented!()
+        let d = match os.open_input_desktop() {
+            Ok(d) => d,
+            Err(e) => return Err(e),
+        };
+        let name = match os.name(&d) {
+            Ok(n) => n,
+            Err(e) => {
+                os.close_desktop(d);
+                proof! { assert(os.open() =~= old(os).open()); }
+                return Err(e);
+            }
+        };
+        if !always && self.desktop.is_some() && same(&name, &self.name) {
+            os.close_desktop(d);
+            proof! { assert(os.open() =~= old(os).open()); }
+            return Ok(());
+        }
+        if let Err(e) = os.set_thread_desktop(&d) {
+            os.close_desktop(d);
+            proof! { assert(os.open() =~= old(os).open()); }
+            return Err(e);
+        }
+        let before = self.desktop.take();
+        self.name = name;
+        if let Some(b) = before {
+            os.close_desktop(b);
+        }
+        self.desktop = Some(d);
+        proof! { assert(os.open() =~= Set::<int>::empty().insert(O::id(&d))); }
+        Ok(())
     }
 }
+
+verus! {
+
+fn same(a: &Name, b: &Name) -> (r: bool)
+    ensures
+        r <==> a@ == b@,
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant
+            i <= a@.len(),
+            a@.len() == b@.len(),
+            forall|k: int| 0 <= k < i ==> a@[k] == b@[k],
+        decreases a.len() - i,
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    assert(a@ =~= b@);
+    true
+}
+
+} // verus!

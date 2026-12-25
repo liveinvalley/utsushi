@@ -7,6 +7,7 @@
 //! full queue). That is not in the model and needs no rule: a helper may die
 //! at any time.
 
+use super::follower::ExitCounted;
 use super::status::Accepting;
 use vstd::prelude::*;
 
@@ -37,6 +38,41 @@ pub enum Event {
     Fault { id: u64, fault: Fault },
     /// The service is stopping.
     Stop,
+}
+
+/// What the supervisor tells the log and the other threads of the service.
+#[verus_verify]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// Helper `id` runs in `session`. Input and pings go to it from now on.
+    Started { id: u64, session: u32 },
+    /// The start in `session` failed, and how that was counted.
+    StartFailed {
+        session: u32,
+        counted: Option<ExitCounted>,
+        next_delay: Millis,
+    },
+    /// Helper `id` has exited: input goes nowhere until the next one.
+    Exited { id: u64, code: u32 },
+    /// How that exit was counted.
+    ExitCounted {
+        id: u64,
+        counted: Option<ExitCounted>,
+        next_delay: Millis,
+    },
+    /// The last exits no longer count: the session signed out, or the console
+    /// left it.
+    Undone { next_delay: Millis },
+    /// The console's session is signing out: no helper is started in it.
+    SigningOut,
+    /// Helper `id` is about to be terminated.
+    Terminating { id: u64 },
+    /// The service stops. If there is a helper, it is to be sent `Shutdown`.
+    Stopping { helper: Option<u64> },
+    /// Helper `id` has exited after `Shutdown`.
+    ExitedAtStop { id: u64, code: u32 },
+    /// Helper `id` still runs at the end of the wait after `Shutdown`.
+    StillRunning { id: u64 },
 }
 
 /// A Windows call failed, with its error code.
@@ -257,6 +293,13 @@ pub trait ServiceOs: Sized {
             r matches Some(Event::Exited { id, .. }) ==> old(self).world().processes.dom().contains(
                 id,
             ) && !old(self).world().processes[id].exited,
+    ;
+
+    /// Tells the log and the other threads of the service. Calls nothing that
+    /// has a rule.
+    fn tell(&mut self, news: News)
+        ensures
+            final(self).world() == old(self).world(),
     ;
 
     /// `WTSGetActiveConsoleSessionId`; `None` for `0xFFFFFFFF`. L-7: read only

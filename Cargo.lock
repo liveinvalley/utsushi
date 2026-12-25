@@ -577,6 +577,7 @@ dependencies = [
 name = "utsushi-os"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "utsushi-fb",
  "utsushi-ipc",
  "vstd",
