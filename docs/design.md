@@ -90,6 +90,7 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 | `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, key mapping function | any | Verus (auth, bounded parsing), Kani, fuzzing |
 | `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
 | `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Kani |
+| `utsushi-os` | Decisions about Windows calls, over a trusted interface (ADR-019) | any | Verus |
 | `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Kani, property tests |
 | `utsushi-simd` | Optional AVX2/NEON versions of hot loops in `utsushi-fb` | x64/arm64 | Differential tests against scalar code |
 | `utsushi` | Service, tokio networking, wiring. The networking part (listeners, connections, frame source and input sink traits) has no Windows code and is tested on Linux with synthetic frames. | Windows (networking: any) | Integration tests |

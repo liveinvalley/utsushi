@@ -152,6 +152,24 @@ A helper that reported each injection to the service would narrow this, but not 
 
 For A2 the service now logs the limit flags of its own job, and for each helper whether it was in a job before the service assigned it to one.
 
+### 2.6 Found while writing the formal text
+
+Writing L-1 to L-10 and H-1 to H-3 as formal text (ADR-019, [specifications.md](specifications.md) §7) showed places where the code after F1 to F16 does not keep the words. None was seen on hardware. The code is not changed yet; each fix comes with the move of its code into `utsushi-os`.
+
+| # | Finding | Where | Breaks | Consequence | Fix that the formal text asks for |
+|---|---|---|---|---|---|
+| F17 | The helper's threads are started after it was resumed. If a thread cannot be started, the helper is terminated and the next start does not wait for its exit. | `os/spawn.rs`, `os/link.rs` (`start`) | L-5 | For a moment two helpers may run | Start the threads before `ResumeThread` |
+| F18 | A failure to clear the inherit flag after the start is ignored. | `os/spawn.rs` (`spawn`) | L-3 | The next helper's handle list no longer names every inheritable handle | Clear before the resume; a failure is a failed start |
+| F19 | A `Logon` is fed to the follower before the console reading that was just made. | `os/supervisor.rs` (`run`) | L-8 | A start by a reading up to 1 s old, in a session the console has left | Feed the reading first |
+| F20 | The same key or button held twice is released twice: by two connections, or by two characters outside the BMP that share a surrogate. | helper `input.rs`, `keyboard.rs` | H-1 | The second release has no press. For the right button, a context menu, as in F16. The first release ends the other connection's drag. | Release when the last holder lets go |
+| F21 | A virtual key of 0 from `VkKeyScanExW` is passed on. | helper `input.rs` (`virtual_key_for`) | H-1 | `KEYBDINPUT` allows 1 to 254 only | Treat it as "no key" |
+| F22 | `ReleaseFrame` is called after a call on the frame returned `ACCESS_LOST`. | helper `capture/dxgi.rs` (`next`) | H-2 | None known: the duplication is dropped next | Skip it |
+| F23 | `Attached` closes its desktop when dropped, while the thread is on it. | helper `desktop.rs` (`Drop`) | H-3 | The call fails, as expected there | Leave the handle to the end of the process |
+| F24 | A refused `RUNNING` report is ignored. | `os/service.rs` (`set_status`) | L-7 | The console is followed without notifications | Stop as a failure |
+| F25 | `RowPitch` is used without a check that a row fits. | helper `capture/dxgi.rs` (`read_rects`) | H-2 | A read outside the mapping, if a driver gave a smaller pitch | Check it; an error otherwise |
+
+**A fourth case that F16's fix does not cover** (§2.5): a new helper that dies before it carries out `ReleaseAll`. The service forgets what was left down when it queues the message, so nobody releases it. H-1 as worded is about releases without a press, and holds. To cover it, the helper would have to confirm the message, a further change of the protocol. *Not proposed now.*
+
 ## 3. Constraint tables
 
 Rows are kept short. A row whose status is OK means the code meets the constraint in every situation of section 1.
@@ -339,4 +357,4 @@ F16 is a call that met every precondition and whose effect the design took to be
 1. **Fixes.** May F1, F2 and F4 to F14 be fixed now, in one pull request, before checks 3 to 6 and 8 continue? F1 and F2 can break checks 3, 4 and 8. The tests for F10, A2, A7 and A9 (log lines, and the handle count in CI) would come with it.
 2. **F3, the logoff that arrives after the exit.** *Decided (2026-12-24): the procedure of section 2.4, which also replaces F15's proposal.*
 3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3. *Decided (2026-12-24): H-1 (with the release rule), H-2 and H-3 are in scope, and L-7 and L-8 have the additions of 4.5.*
-4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row.
+4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row. *Written as ADR-019, with the formal text in the crate `utsushi-os` ([specifications.md](specifications.md) §7); both await the approval of their pull request.*
