@@ -168,7 +168,7 @@ Writing L-1 to L-10 and H-1 to H-3 as formal text (ADR-019, [specifications.md](
 | F24 | A refused `RUNNING` report is ignored. | `os/service.rs` (`set_status`) | L-7 | The console is followed without notifications | Stop as a failure |
 | F25 | `RowPitch` is used without a check that a row fits. | helper `capture/dxgi.rs` (`read_rects`) | H-2 | A read outside the mapping, if a driver gave a smaller pitch | Check it; an error otherwise |
 
-**A fourth case that F16's fix does not cover** (§2.5): a new helper that dies before it carries out `ReleaseAll`. The service forgets what was left down when it queues the message, so nobody releases it. H-1 as worded is about releases without a press, and holds. To cover it, the helper would have to confirm the message, a further change of the protocol. *Not proposed now.*
+**A fourth case that F16's fix does not cover** (§2.5): a new helper that dies before it carries out `ReleaseAll`. The service forgets what was left down when it queues the message, so nobody releases it. H-1 as worded is about releases without a press, and holds. To cover it, the helper would have to confirm the message, a further change of the protocol. *Left as it is (Owner, 2026-12-25).*
 
 ## 3. Constraint tables
 
@@ -357,4 +357,4 @@ F16 is a call that met every precondition and whose effect the design took to be
 1. **Fixes.** May F1, F2 and F4 to F14 be fixed now, in one pull request, before checks 3 to 6 and 8 continue? F1 and F2 can break checks 3, 4 and 8. The tests for F10, A2, A7 and A9 (log lines, and the handle count in CI) would come with it.
 2. **F3, the logoff that arrives after the exit.** *Decided (2026-12-24): the procedure of section 2.4, which also replaces F15's proposal.*
 3. **Scope.** L-1 to L-10, and whether to add H-1 to H-3. *Decided (2026-12-24): H-1 (with the release rule), H-2 and H-3 are in scope, and L-7 and L-8 have the additions of 4.5.*
-4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row. *Written as ADR-019, with the formal text in the crate `utsushi-os` ([specifications.md](specifications.md) §7); both await the approval of their pull request.*
+4. **The trusted interface (section 4.1).** It would go into an ADR: Windows constraints as preconditions of a trusted interface, with one source per row. *Written as ADR-019, with the formal text in the crate `utsushi-os` ([specifications.md](specifications.md) §7); approved by the Owner on 2026-12-25 (pull request #50).*

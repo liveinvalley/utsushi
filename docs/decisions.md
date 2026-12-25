@@ -329,7 +329,7 @@ Status: Accepted (2026-12-10, the Owner's review of pull request #17).
 
 ## ADR-019: Windows constraints as preconditions of a trusted interface
 
-Status: Proposed (2026-12-25, P2 stage 5). Accepted when the Owner approves the pull request that adds it.
+Status: Accepted (2026-12-25, the Owner's approval of pull request #50).
 
 **Context.** P2 stage 5 found a bug that a sentence of the Windows documentation describes (one job for all helpers). The review that followed (`docs/p2/os-constraints.md`) found 16 more places where the code broke a documented rule, or relied on something no page promises. Tests did not show them, because they depend on order and timing. The decisions about these calls were in Windows-only code, which no proof reaches.
 

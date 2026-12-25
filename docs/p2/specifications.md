@@ -4,7 +4,7 @@ Version 1.0 (2026-12-24), P2 stage 1. For approval by the Owner (design §14.1, 
 
 Version 1.1 (2026-12-24), P2 stage 5, codec version 2: `ReleaseAll` carries what the last helper held (finding F16 of [os-constraints.md](os-constraints.md)). Changed: §2.2, C-2 and C-3 in §3.2, readings 19 to 21.
 
-Version 1.2 (2026-12-25), P2 stage 5: §7, the Windows calls (ADR-019). For approval by the Owner. Nothing else changed.
+Version 1.2 (2026-12-25), P2 stage 5: §7, the Windows calls (ADR-019). Approved by the Owner on 2026-12-25. Nothing else changed.
 
 This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
