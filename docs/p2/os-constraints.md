@@ -57,7 +57,7 @@ Ordered by what they can break. "Checks" are the stage 5 checks that can show th
 | # | Assumption | Documentation | Test |
 |---|---|---|---|
 | A1 | A process started in another session inherits handles. The helper gets its mutex, event and pipes this way. | Contradicted: "**Terminal Services:** You cannot inherit handles across sessions. Additionally, if this parameter is TRUE, you must create the process in the same session as the caller." ([CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw)) | Works in CI (session 2, design §17 item 11) and on B: checks 1 and 2, and after sign-outs in checks 3, 4 and 8 (sessions 1, 3, 4, 5). If a Windows build ever enforced the sentence, every start would fail, as in check 3. Not inheriting at all (`DuplicateHandle` into the suspended helper, as for the section) is an alternative to put next to the current design if it ever fails. |
-| A2 | The service process is not in a job. If it were, the helper would also join that job, which is in session 0: the same conflict as the bug. | A child is associated "with every job in the job chain of its parent process" ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)); that services are not in a job is *(not read)* | Log `IsProcessInJob` at service start. **Does not hold on B**: `in_job=true` (CI: `false`), yet every helper start worked ([results/B](results/B/results.md), note 1). Next: log the job's limit flags, and whether the suspended helper is in a job before the assignment. |
+| A2 | The service process is not in a job. If it were, the helper would also join that job, which is in session 0: the same conflict as the bug. | A child is associated "with every job in the job chain of its parent process" ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)); that services are not in a job is *(not read)* | Log `IsProcessInJob` at service start. **Does not hold on B**: `in_job=true` (CI: `false`), yet every helper start worked ([results/B](results/B/results.md), note 1). The service's job lets children leave it (`limit_flags=0x1800`), but a new helper is in some job all the same before the assignment; which one is not known (note 13). Every assignment worked, in three sessions. |
 | A3 | `CancelIoEx` releases a blocked synchronous pipe read or write in another thread. | Only implied ([CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)); [ReadFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile) points to `CancelSynchronousIo` | The two `os/link.rs` tests, in CI on both architectures |
 | A4 | `NtQueryObject` gives the type names `Mutant`, `Event`, `File`. | "may be changed or removed from Windows without further notice"; the names are on no page ([NtQueryObject](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryobject)) | Every helper start in CI and on hardware |
 | A5 | `GetSystemMetrics` gives physical pixels in a per-monitor-aware thread. | "should not be used if the calling thread is per-monitor DPI aware" ([GetSystemMetrics](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics)) | Only a mixed-DPI multi-monitor test. The design assumes one monitor at 100 % (P1 stage 7). |
@@ -118,17 +118,17 @@ Decided by the Owner on 2026-12-24, after the measurements on B ([results/B](res
   - a restart (check 8) goes as before.
 - Remaining risks:
   - A start into an ending session that hangs. None was seen (A8, a test only). The code before this change has the same risk.
-  - The 3 s window rests on B's 1.1 to 1.5 s only. Beyond it, one exit more is counted, as before this change.
+  - The 3 s window is tight. It was chosen from 1.1 to 1.5 s on B; the recheck of 2026-12-25 gave 1.38 s and **2.85 s**. Beyond it, one exit more is counted, as before this change: the delay is one step higher (2 s) until a helper has run 60 s. The start in the new session is not slowed, as it does not wait for the delay (step 5).
   - A sign-out that takes more than 30 s: after the mark ends, starts go into the ending session, with back-off up to 30 s, as before this change.
 
-To test on hardware at the next opportunity (check 3 again): no start into the ending session after the `logoff` line, a helper in the new session within 1 s of the console reading that shows it, and `next_delay_s` not raised.
+Shown on hardware on 2026-12-25 (B, two sign-outs, [results/B](results/B/results.md)): no start into the ending session after the `logoff` line, a helper in the new session 8 ms after the console reading that showed it, and `next_delay_s` back at 1.
 
 ### 2.5 The fixes
 
 | # | Fix | Test |
 |---|---|---|
 | F1, F2 | Pull request #40. F2's reading while `None` is now part of F15's. | Hardware: [results/B](results/B/results.md), note 8 |
-| F3, F15 | The procedure of 2.4: `helper/follow.rs`; `os/supervisor.rs` reads the console every second and before every start on a wake | Unit and property tests; check 3 again on hardware |
+| F3, F15 | The procedure of 2.4: `helper/follow.rs`; `os/supervisor.rs` reads the console every second and before every start on a wake | Unit and property tests; check 3 again on hardware (B, 2026-12-25) |
 | F4 | A section that cannot be created ends the helper (`Fault::NoSection`). So does the helper's `Error` message, which it sends only when it cannot use its section: until now the service only logged it, with the same frozen picture. | `tests/helper.rs` |
 | F5 | A failed `ResumeThread` is a failed start; the process is terminated | Review only |
 | F6 | The status handle is given up when `STOPPED` is reported, under the lock that every report holds | Review only |
@@ -140,7 +140,7 @@ To test on hardware at the next opportunity (check 3 again): no start into the e
 | F12 | Keys (`keyboard.rs`) and buttons (`buttons.rs`) are recorded as `SendInput` inserted them. A refused press is not released and not tried again; a refused release stays recorded. | Unit tests |
 | F13 | The part of a move's destination inside the frame is damage, whatever its source | `capture/dxgi.rs`, in CI on Windows |
 | F14 | GDI hands back to duplication after 5 s at most. If that fails again, only the changes since the last picture are sent. | Review only |
-| F16 | `ReleaseAll` carries the keys and buttons that the last helper of the session held (codec version 2); a helper that ends with the service releases only what its connections hold | `utsushi-helper/tests/release.rs` (the next helper releases exactly what the last one had pressed, for random input), `tests/helper.rs`; `tests/service.rs` in CI on Windows; check 5 again on hardware |
+| F16 | `ReleaseAll` carries the keys and buttons that the last helper of the session held (codec version 2); a helper that ends with the service releases only what its connections hold | `utsushi-helper/tests/release.rs` (the next helper releases exactly what the last one had pressed, for random input), `tests/helper.rs`; `tests/service.rs` in CI on Windows; check 5 again on hardware (B, 2026-12-25: no menu) |
 
 **What F16's fix does not cover.** The service knows what it sent, not what the dead helper injected. In three cases the next helper can still release a key or button that is not down, or miss one:
 
@@ -175,7 +175,7 @@ The release and its record cannot happen at once, so each way leaves a moment in
 | | Way | Covers | Does not cover | Cost |
 |---|---|---|---|---|
 | A | Leave it | — | Every early death. With starts that fail one after another, the first one loses the record. | None |
-| **E** | **A helper that ends before its `Hello` is taken not to have run: its `ReleaseAll` is kept for the next one, and what was queued after it is forgotten.** | A death before `Hello`: a process that never reaches `main`, the watchdog's "no hello", a console change right after the start. On hardware `Hello` came 58 to 89 ms after the start (4 starts). | A death between `Hello` and the release (some ms, not measured). An input thread that could not be started or does not run: `Hello` is sent before it starts. | Service only; no change of the protocol or of the formal text. Not proved: tests. |
+| **E** | **A helper that ends before its `Hello` is taken not to have run: its `ReleaseAll` is kept for the next one, and what was queued after it is forgotten.** | A death before `Hello`: a process that never reaches `main`, the watchdog's "no hello", a console change right after the start. On hardware `Hello` came 18 to 89 ms after the start (11 starts). | A death between `Hello` and the release (about 1 ms: the input thread was ready less than 1 ms after `Hello`, 2 starts). An input thread that could not be started or does not run: `Hello` is sent before it starts. | Service only; no change of the protocol or of the formal text. Not proved: tests. |
 | B | The helper confirms `ReleaseAll` with a message of its own | What E covers, and the two cases E does not | A death after the release and before the confirmation: released twice | Codec version 3; the formal text and proofs of `utsushi-ipc` |
 | F | The helper counts the input messages it carried out in shared memory that outlives it; the service releases what was held after that many | What B covers, and the first case of §2.5 (input on its way to a helper that hung): no other way does | The message being carried out at the death | A section of its own and a fifth inherited handle (the frame section does not exist yet at the start); the contract of `create_suspended` (L-3), `Record` and the theorem of H-1 change; the service keeps the messages not yet counted |
 
@@ -309,7 +309,7 @@ Added after F16. A call can meet every precondition and still change the system 
 | `CreateProcessAsUserW` into a session that is ending | The process may live on in that session (A8, seen on B) | `os/supervisor.rs`: the console is read on notifications and exits | F15 | N |
 | `SetServiceStatus(STOPPED)` with exit code 0 | The service control manager treats the stop as clean and runs no recovery action | `os/service.rs:173-181` | F7 | P: L-7 |
 | `DuplicateOutput1` | Takes one of the few duplications of the output (check 7: four probes left none). Another program may then fail. | `capture/worker.rs`: the duplication is released while no client is connected (`capture paused`) | OK | N |
-| `AssignProcessToJobObject` while the service is in a job | Our job is nested in the service's job, whose limits then apply to the helper ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)) | `os/spawn.rs` | A2 does not hold on B; the limits are to be measured | T |
+| `AssignProcessToJobObject` while the service is in a job | Our job is nested in the service's job, whose limits then apply to the helper ([Nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)) | `os/spawn.rs` | A2 does not hold on B. The service's own job sets no limit that would apply (`0x1800`); the job a new helper is in before the assignment is not known | T |
 
 ## 4. Proposal: what to prove
 

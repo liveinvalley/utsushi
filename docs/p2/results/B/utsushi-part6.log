@@ -1,0 +1,323 @@
+2026-12-25T01:47:50.978647Z  INFO utsushi::os::service: utsushi service starting version="0.0.0"
+2026-12-25T01:47:50.978974Z  WARN utsushi::os::service: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13) bind=0.0.0.0:5900
+2026-12-25T01:47:50.986402Z  INFO utsushi::os::service: service process job in_job=true limit_flags=0x1800
+2026-12-25T01:47:50.986571Z  INFO utsushi::os::service: running
+2026-12-25T01:47:50.986672Z  INFO utsushi::net::server: listening address=0.0.0.0:5900
+2026-12-25T01:47:50.986786Z  INFO utsushi::os::supervisor: console session console=Some(1) previous=None
+2026-12-25T01:47:50.986834Z  INFO utsushi::os::supervisor: following the console session console=Some(1)
+2026-12-25T01:47:51.046440Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:47:51.046704Z  INFO utsushi::os::supervisor: helper started helper=1 session=1 pid=16388
+2026-12-25T01:47:51.079514Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=1 process_id=16388
+2026-12-25T01:47:51.079566Z  INFO helper: helper started version=0.0.0 session_id=1 process_id=16388
+2026-12-25T01:47:51.079571Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:47:51.079740Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:47:51.079747Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:47:51.123720Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=2880 height=1800
+2026-12-25T01:47:51.131990Z  INFO helper: desktop texture width=2880 height=1800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:47:51.157577Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:47:51.157641Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:47:51.157650Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:47:51.157658Z  INFO helper: screen size width=2880 height=1800
+2026-12-25T01:47:51.157817Z  INFO utsushi::helper::source: new section generation=1 width=2880 height=1800
+2026-12-25T01:47:51.317596Z  INFO helper: section mapped generation=1 width=2880 height=1800
+2026-12-25T01:47:51.390641Z  INFO utsushi::net::hub: frame size changed width=2880 height=1800
+2026-12-25T01:47:51.392124Z  INFO helper: capture paused
+2026-12-25T01:48:01.001578Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:48:10.990826Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:48:20.989466Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:48:31.001498Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:48:40.988049Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:48:51.000244Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:00.995749Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:10.995223Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:21.001114Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:31.003321Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:40.999326Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:49:51.002306Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:00.999314Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:10.995474Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:21.000402Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:30.995064Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:41.001154Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:50:50.993527Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:51:00.991781Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-25T01:51:01.123775Z  INFO connection{id=1 peer=192.168.1.8:62890}: utsushi::net::server: connected
+2026-12-25T01:51:01.139824Z  INFO connection{id=1 peer=192.168.1.8:62890}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-25T01:51:06.075725Z  INFO connection{id=1 peer=192.168.1.8:62890}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-25T01:51:06.079266Z  INFO helper: capture summary publishes=1 rects=1 moves_as_damage=0
+2026-12-25T01:51:06.167524Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:51:06.179307Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:51:06.188919Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:51:06.190672Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:51:06.190757Z  INFO utsushi::helper::source: new section generation=2 width=1360 height=768
+2026-12-25T01:51:06.413700Z  INFO helper: section mapped generation=2 width=1360 height=768
+2026-12-25T01:51:06.435642Z  INFO utsushi::net::hub: frame size changed width=1360 height=768
+2026-12-25T01:51:10.990248Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-25T01:51:13.403124Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:51:16.242140Z  INFO helper: capture summary publishes=53 rects=95 moves_as_damage=0
+2026-12-25T01:51:21.004354Z  INFO utsushi::net::server: last 10 s frames=84 dirty_rects=151 move_rects=0 clients=1
+2026-12-25T01:51:26.422015Z  INFO helper: capture summary publishes=32 rects=57 moves_as_damage=0
+2026-12-25T01:51:30.995294Z  INFO utsushi::net::server: last 10 s frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-25T01:51:36.628593Z  INFO helper: capture summary publishes=60 rects=182 moves_as_damage=0
+2026-12-25T01:51:40.998883Z  INFO utsushi::net::server: last 10 s frames=131 dirty_rects=266 move_rects=0 clients=1
+2026-12-25T01:51:46.734358Z  INFO helper: capture summary publishes=133 rects=277 moves_as_damage=0
+2026-12-25T01:51:50.996975Z  INFO utsushi::net::server: last 10 s frames=126 dirty_rects=295 move_rects=0 clients=1
+2026-12-25T01:51:56.794933Z  INFO helper: capture summary publishes=102 rects=154 moves_as_damage=0
+2026-12-25T01:51:58.850481Z  WARN helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:51:58.850504Z  INFO helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-25T01:51:58.850509Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:51:58.865476Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:51:58.878472Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:51:58.881941Z  INFO helper: capture recovered desktop=Winlogon
+2026-12-25T01:51:58.881991Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:51:58.910567Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:51:58.912714Z  INFO utsushi::os::link: helper process exited helper=1 pid=16388 code=0x40010004
+2026-12-25T01:51:58.912793Z  INFO utsushi::os::supervisor: helper exited helper=1 session=1 code=0x40010004 counts_toward_back_off=true cause=Some(Yes) next_delay_s=2
+2026-12-25T01:51:59.921350Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:51:59.921497Z  INFO utsushi::os::supervisor: helper started helper=2 session=1 pid=28860
+2026-12-25T01:51:59.939094Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=1 process_id=28860
+2026-12-25T01:51:59.939123Z  INFO helper: helper started version=0.0.0 session_id=1 process_id=28860
+2026-12-25T01:51:59.939128Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:51:59.939224Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:51:59.939234Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:51:59.969696Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:51:59.978206Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:51:59.982580Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:51:59.982613Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:51:59.982649Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:51:59.982655Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:51:59.982708Z  INFO utsushi::helper::source: new section generation=3 width=1360 height=768
+2026-12-25T01:51:59.993586Z  INFO helper: section mapped generation=3 width=1360 height=768
+2026-12-25T01:52:00.030445Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:52:00.030519Z  INFO utsushi::os::link: helper process exited helper=2 pid=28860 code=0x40010004
+2026-12-25T01:52:00.030543Z  INFO utsushi::os::supervisor: helper exited helper=2 session=1 code=0x40010004 counts_toward_back_off=true cause=Some(Yes) next_delay_s=4
+2026-12-25T01:52:00.297026Z  INFO utsushi::os::supervisor: session change event="logoff" session=1 console=Some(1)
+2026-12-25T01:52:00.297051Z  INFO utsushi::os::supervisor: the last exits do not count: the session signed out, or the console left it next_delay_s=1
+2026-12-25T01:52:00.297055Z  INFO utsushi::os::supervisor: the console session is signing out: no helper is started in it
+2026-12-25T01:52:00.990155Z  INFO utsushi::net::server: last 10 s frames=44 dirty_rects=77 move_rects=0 clients=1
+2026-12-25T01:52:01.308310Z  INFO utsushi::os::supervisor: console session console=Some(2) previous=Some(1)
+2026-12-25T01:52:01.316243Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:52:01.316387Z  INFO utsushi::os::supervisor: helper started helper=3 session=2 pid=21512
+2026-12-25T01:52:01.353567Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=2 process_id=21512
+2026-12-25T01:52:01.353596Z  INFO helper: helper started version=0.0.0 session_id=2 process_id=21512
+2026-12-25T01:52:01.353601Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:52:01.353879Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:52:01.353914Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:52:01.404994Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:52:01.411653Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:52:01.415912Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:52:01.415947Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:52:01.415956Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:52:01.415964Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:52:01.416037Z  INFO utsushi::helper::source: new section generation=4 width=1360 height=768
+2026-12-25T01:52:01.624175Z  INFO helper: section mapped generation=4 width=1360 height=768
+2026-12-25T01:52:08.303265Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:52:10.988151Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-25T01:52:11.541351Z  INFO helper: capture summary publishes=1 rects=1 moves_as_damage=0
+2026-12-25T01:52:20.995145Z  INFO utsushi::net::server: last 10 s frames=124 dirty_rects=151 move_rects=0 clients=1
+2026-12-25T01:52:21.542651Z  INFO helper: capture summary publishes=128 rects=155 moves_as_damage=0
+2026-12-25T01:52:23.613650Z  WARN helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:52:23.642545Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:52:23.645563Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:52:23.650726Z  INFO helper: capture recovered desktop=Winlogon
+2026-12-25T01:52:23.650773Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:52:26.087114Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:52:26.162226Z  WARN helper: capture error function=IDXGIOutputDuplication::GetFramePointerShape error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:52:26.162777Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:52:26.162792Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:52:26.189521Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:52:26.197688Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:52:26.201534Z  INFO helper: capture recovered desktop=Default
+2026-12-25T01:52:26.201561Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:52:30.432133Z  INFO utsushi::os::supervisor: session change event="console disconnect" session=1 console=Some(2)
+2026-12-25T01:52:30.993811Z  INFO utsushi::net::server: last 10 s frames=231 dirty_rects=967 move_rects=0 clients=1
+2026-12-25T01:52:31.572039Z  INFO helper: capture summary publishes=231 rects=967 moves_as_damage=0
+2026-12-25T01:52:32.475805Z  INFO utsushi::os::supervisor: session change event="console connect" session=2 console=Some(2)
+2026-12-25T01:52:32.478036Z  INFO utsushi::os::supervisor: session change event="logon" session=2 console=Some(2)
+2026-12-25T01:52:40.989721Z  INFO utsushi::net::server: last 10 s frames=12 dirty_rects=17 move_rects=0 clients=1
+2026-12-25T01:52:41.586321Z  INFO helper: capture summary publishes=8 rects=13 moves_as_damage=0
+2026-12-25T01:52:50.992780Z  INFO utsushi::net::server: last 10 s frames=49 dirty_rects=120 move_rects=0 clients=1
+2026-12-25T01:52:51.726658Z  INFO helper: capture summary publishes=49 rects=120 moves_as_damage=0
+2026-12-25T01:53:00.996962Z  INFO utsushi::net::server: last 10 s frames=135 dirty_rects=202 move_rects=0 clients=1
+2026-12-25T01:53:01.803878Z  INFO helper: capture summary publishes=144 rects=334 moves_as_damage=0
+2026-12-25T01:53:07.968175Z  WARN helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:53:07.968611Z  INFO helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-25T01:53:07.968622Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:53:07.985686Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:53:08.014852Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:53:08.014966Z  INFO utsushi::os::link: helper process exited helper=3 pid=21512 code=0x40010004
+2026-12-25T01:53:08.016217Z  INFO utsushi::os::supervisor: helper exited helper=3 session=2 code=0x40010004 counts_toward_back_off=true cause=Some(Yes) next_delay_s=2
+2026-12-25T01:53:09.027379Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:53:09.027512Z  INFO utsushi::os::supervisor: helper started helper=4 session=2 pid=13000
+2026-12-25T01:53:09.050627Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=2 process_id=13000
+2026-12-25T01:53:09.050654Z  INFO helper: helper started version=0.0.0 session_id=2 process_id=13000
+2026-12-25T01:53:09.050661Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:53:09.050666Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:53:09.050671Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:53:09.078967Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:53:09.095974Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:53:09.099604Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:53:09.099623Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:53:09.099716Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:53:09.099721Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:53:09.099764Z  INFO utsushi::helper::source: new section generation=5 width=1360 height=768
+2026-12-25T01:53:09.112972Z  INFO helper: section mapped generation=5 width=1360 height=768
+2026-12-25T01:53:10.678332Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:53:10.698597Z  INFO utsushi::os::link: helper process exited helper=4 pid=13000 code=0x40010004
+2026-12-25T01:53:10.698825Z  INFO utsushi::os::supervisor: helper exited helper=4 session=2 code=0x40010004 counts_toward_back_off=true cause=Some(Yes) next_delay_s=4
+2026-12-25T01:53:10.868002Z  INFO utsushi::os::supervisor: session change event="logoff" session=2 console=Some(2)
+2026-12-25T01:53:10.868025Z  INFO utsushi::os::supervisor: the last exits do not count: the session signed out, or the console left it next_delay_s=1
+2026-12-25T01:53:10.868029Z  INFO utsushi::os::supervisor: the console session is signing out: no helper is started in it
+2026-12-25T01:53:11.002872Z  INFO utsushi::net::server: last 10 s frames=167 dirty_rects=1903 move_rects=0 clients=1
+2026-12-25T01:53:11.871222Z  INFO utsushi::os::supervisor: console session console=Some(3) previous=Some(2)
+2026-12-25T01:53:11.878703Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:53:11.878828Z  INFO utsushi::os::supervisor: helper started helper=5 session=3 pid=21064
+2026-12-25T01:53:11.909154Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=3 process_id=21064
+2026-12-25T01:53:11.909191Z  INFO helper: helper started version=0.0.0 session_id=3 process_id=21064
+2026-12-25T01:53:11.909200Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:53:11.909479Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:53:11.909487Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:53:11.952165Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:53:11.962844Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:53:11.968617Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:53:11.968642Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:53:11.968661Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:53:11.968671Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:53:11.968767Z  INFO utsushi::helper::source: new section generation=6 width=1360 height=768
+2026-12-25T01:53:12.169677Z  INFO helper: section mapped generation=6 width=1360 height=768
+2026-12-25T01:53:13.666653Z  INFO helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-25T01:53:20.996661Z  INFO utsushi::net::server: last 10 s frames=164 dirty_rects=194 move_rects=0 clients=1
+2026-12-25T01:53:22.063105Z  INFO helper: capture summary publishes=167 rects=201 moves_as_damage=0
+2026-12-25T01:53:22.719779Z  WARN helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:53:22.745237Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:53:22.750854Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:53:22.756355Z  INFO helper: capture recovered desktop=Winlogon
+2026-12-25T01:53:22.756380Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:53:24.998891Z  WARN helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:53:24.999047Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:53:24.999057Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:53:25.022504Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:53:25.063170Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:53:25.067141Z  INFO helper: capture recovered desktop=Default
+2026-12-25T01:53:25.067169Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:53:28.071317Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:53:30.989846Z  INFO utsushi::net::server: last 10 s frames=254 dirty_rects=817 move_rects=0 clients=1
+2026-12-25T01:53:32.105832Z  INFO helper: capture summary publishes=280 rects=863 moves_as_damage=0
+2026-12-25T01:53:40.992788Z  INFO utsushi::net::server: last 10 s frames=34 dirty_rects=61 move_rects=0 clients=1
+2026-12-25T01:53:41.007707Z  INFO utsushi::os::supervisor: session change event="console disconnect" session=2 console=Some(3)
+2026-12-25T01:53:42.132267Z  INFO helper: capture summary publishes=6 rects=11 moves_as_damage=0
+2026-12-25T01:53:43.590071Z  INFO utsushi::os::supervisor: session change event="console connect" session=3 console=Some(3)
+2026-12-25T01:53:43.593830Z  INFO utsushi::os::supervisor: session change event="logon" session=3 console=Some(3)
+2026-12-25T01:53:50.998640Z  INFO utsushi::net::server: last 10 s frames=45 dirty_rects=130 move_rects=0 clients=1
+2026-12-25T01:53:52.150065Z  INFO helper: capture summary publishes=88 rects=177 moves_as_damage=0
+2026-12-25T01:54:01.001792Z  INFO utsushi::net::server: last 10 s frames=135 dirty_rects=159 move_rects=0 clients=1
+2026-12-25T01:54:02.245202Z  INFO helper: capture summary publishes=96 rects=222 moves_as_damage=0
+2026-12-25T01:54:10.989090Z  INFO utsushi::net::server: last 10 s frames=180 dirty_rects=332 move_rects=0 clients=1
+2026-12-25T01:54:12.257272Z  INFO helper: capture summary publishes=231 rects=384 moves_as_damage=0
+2026-12-25T01:54:20.990545Z  INFO utsushi::net::server: last 10 s frames=238 dirty_rects=240 move_rects=0 clients=1
+2026-12-25T01:54:22.327005Z  INFO helper: capture summary publishes=219 rects=222 moves_as_damage=0
+2026-12-25T01:54:30.995550Z  INFO utsushi::net::server: last 10 s frames=492 dirty_rects=510 move_rects=0 clients=1
+2026-12-25T01:54:32.328413Z  INFO helper: capture summary publishes=536 rects=554 moves_as_damage=0
+2026-12-25T01:54:40.994472Z  INFO utsushi::net::server: last 10 s frames=387 dirty_rects=406 move_rects=0 clients=1
+2026-12-25T01:54:42.478569Z  INFO helper: capture summary publishes=346 rects=363 moves_as_damage=0
+2026-12-25T01:54:50.995397Z  INFO utsushi::net::server: last 10 s frames=139 dirty_rects=139 move_rects=0 clients=1
+2026-12-25T01:54:52.628168Z  INFO helper: capture summary publishes=99 rects=99 moves_as_damage=0
+2026-12-25T01:55:00.992512Z  INFO utsushi::net::server: last 10 s frames=174 dirty_rects=248 move_rects=0 clients=1
+2026-12-25T01:55:02.787386Z  INFO helper: capture summary publishes=180 rects=258 moves_as_damage=0
+2026-12-25T01:55:10.992623Z  INFO utsushi::net::server: last 10 s frames=220 dirty_rects=329 move_rects=0 clients=1
+2026-12-25T01:55:11.660925Z  WARN helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:55:11.661186Z  INFO helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-25T01:55:11.661193Z  INFO utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-25T01:55:11.685442Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:55:11.704081Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:55:11.708013Z  INFO helper: capture recovered desktop=Winlogon
+2026-12-25T01:55:11.708057Z  INFO helper: first picture after creating the duplication desktop=Winlogon black=false
+2026-12-25T01:55:12.811947Z  INFO helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-25T01:55:12.812216Z  INFO helper: capture summary publishes=224 rects=332 moves_as_damage=0
+2026-12-25T01:55:13.862680Z  WARN helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST
+2026-12-25T01:55:13.862729Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:55:13.862738Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:55:13.893855Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:55:13.898340Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:55:13.904399Z  INFO helper: capture recovered desktop=Default
+2026-12-25T01:55:13.904433Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:55:15.700792Z  INFO helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-25T01:55:20.993981Z  INFO utsushi::net::server: last 10 s frames=103 dirty_rects=203 move_rects=0 clients=1
+2026-12-25T01:55:22.940739Z  INFO helper: capture summary publishes=99 rects=202 moves_as_damage=0
+2026-12-25T01:55:30.998764Z  INFO utsushi::net::server: last 10 s frames=59 dirty_rects=96 move_rects=0 clients=1
+2026-12-25T01:55:32.986631Z  INFO helper: capture summary publishes=57 rects=88 moves_as_damage=0
+2026-12-25T01:55:41.004984Z  INFO utsushi::net::server: last 10 s frames=19 dirty_rects=19 move_rects=0 clients=1
+2026-12-25T01:55:43.054366Z  INFO helper: capture summary publishes=19 rects=19 moves_as_damage=0
+2026-12-25T01:55:50.991961Z  INFO utsushi::net::server: last 10 s frames=158 dirty_rects=253 move_rects=0 clients=1
+2026-12-25T01:55:53.057399Z  INFO helper: capture summary publishes=232 rects=362 moves_as_damage=0
+2026-12-25T01:56:00.989252Z  INFO utsushi::net::server: last 10 s frames=284 dirty_rects=441 move_rects=0 clients=1
+2026-12-25T01:56:03.063876Z  INFO helper: capture summary publishes=215 rects=340 moves_as_damage=0
+2026-12-25T01:56:10.998989Z  INFO utsushi::net::server: last 10 s frames=47 dirty_rects=131 move_rects=0 clients=1
+2026-12-25T01:56:13.153548Z  INFO helper: capture summary publishes=84 rects=207 moves_as_damage=0
+2026-12-25T01:56:21.001331Z  INFO utsushi::net::server: last 10 s frames=163 dirty_rects=306 move_rects=0 clients=1
+2026-12-25T01:56:23.320106Z  INFO helper: capture summary publishes=153 rects=276 moves_as_damage=0
+2026-12-25T01:56:30.993884Z  INFO utsushi::net::server: last 10 s frames=56 dirty_rects=79 move_rects=0 clients=1
+2026-12-25T01:56:33.339540Z  INFO helper: capture summary publishes=28 rects=29 moves_as_damage=0
+2026-12-25T01:56:37.282181Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:56:37.302508Z  INFO utsushi::os::link: helper process exited helper=5 pid=21064 code=0x1
+2026-12-25T01:56:37.302749Z  INFO utsushi::os::supervisor: helper exited helper=5 session=3 code=0x1 counts_toward_back_off=true cause=Some(Yes) next_delay_s=2
+2026-12-25T01:56:38.317803Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:56:38.317982Z  INFO utsushi::os::supervisor: helper started helper=6 session=3 pid=10352
+2026-12-25T01:56:38.317994Z  INFO utsushi::helper::sink: release all on the new helper: what the last one held keys=1 buttons=0
+2026-12-25T01:56:38.353308Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=3 process_id=10352
+2026-12-25T01:56:38.353339Z  INFO helper: helper started version=0.0.0 session_id=3 process_id=10352
+2026-12-25T01:56:38.353348Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:56:38.353517Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:56:38.353667Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:56:38.353676Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:56:38.398139Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:56:38.400881Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:56:38.405711Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:56:38.405746Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:56:38.405754Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:56:38.405762Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:56:38.405832Z  INFO utsushi::helper::source: new section generation=7 width=1360 height=768
+2026-12-25T01:56:38.608827Z  INFO helper: section mapped generation=7 width=1360 height=768
+2026-12-25T01:56:40.997451Z  INFO utsushi::net::server: last 10 s frames=44 dirty_rects=190 move_rects=0 clients=1
+2026-12-25T01:56:48.376522Z  INFO helper: capture summary publishes=7 rects=7 moves_as_damage=0
+2026-12-25T01:56:50.988007Z  INFO utsushi::net::server: last 10 s frames=5 dirty_rects=5 move_rects=0 clients=1
+2026-12-25T01:56:58.540613Z  INFO helper: capture summary publishes=6 rects=7 moves_as_damage=0
+2026-12-25T01:57:00.988517Z  INFO utsushi::net::server: last 10 s frames=16 dirty_rects=20 move_rects=0 clients=1
+2026-12-25T01:57:08.683542Z  INFO helper: capture summary publishes=48 rects=187 moves_as_damage=0
+2026-12-25T01:57:10.994256Z  INFO utsushi::net::server: last 10 s frames=42 dirty_rects=178 move_rects=0 clients=1
+2026-12-25T01:57:18.687448Z  INFO helper: capture summary publishes=88 rects=193 moves_as_damage=0
+2026-12-25T01:57:20.999400Z  INFO utsushi::net::server: last 10 s frames=123 dirty_rects=270 move_rects=0 clients=1
+2026-12-25T01:57:28.820265Z  INFO helper: capture summary publishes=168 rects=414 moves_as_damage=0
+2026-12-25T01:57:30.996320Z  INFO utsushi::net::server: last 10 s frames=146 dirty_rects=352 move_rects=0 clients=1
+2026-12-25T01:57:38.841695Z  INFO helper: capture summary publishes=79 rects=264 moves_as_damage=0
+2026-12-25T01:57:40.997392Z  INFO utsushi::net::server: last 10 s frames=66 dirty_rects=250 move_rects=0 clients=1
+2026-12-25T01:57:44.276638Z  INFO utsushi::helper::source: helper ended; the last picture stays
+2026-12-25T01:57:44.276709Z  INFO utsushi::os::link: helper process exited helper=6 pid=10352 code=0x1
+2026-12-25T01:57:44.276883Z  INFO utsushi::os::supervisor: helper exited helper=6 session=3 code=0x1 counts_toward_back_off=true cause=Some(Yes) next_delay_s=2
+2026-12-25T01:57:45.303891Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-25T01:57:45.304335Z  INFO utsushi::os::supervisor: helper started helper=7 session=3 pid=26248
+2026-12-25T01:57:45.304359Z  INFO utsushi::helper::sink: release all on the new helper: what the last one held keys=1 buttons=0
+2026-12-25T01:57:45.353571Z  INFO utsushi::helper::source: helper hello codec_version=2 session_id=3 process_id=26248
+2026-12-25T01:57:45.353631Z  INFO helper: helper started version=0.0.0 session_id=3 process_id=26248
+2026-12-25T01:57:45.353639Z  INFO helper: dpi awareness per_monitor_v2=true
+2026-12-25T01:57:45.353893Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:57:45.353905Z  INFO helper: attached to the input desktop desktop=Default previous=
+2026-12-25T01:57:45.353913Z  INFO utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-25T01:57:45.453347Z  INFO helper: desktop duplication created method=DuplicateOutput1 adapter=Qualcomm(R) Adreno(TM) X1-85 GPU output=\\.\DISPLAY1 left=0 top=0 width=1360 height=768
+2026-12-25T01:57:45.457576Z  INFO helper: desktop texture width=1360 height=768 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-25T01:57:45.468116Z  INFO helper: capture back end backend=dxgi
+2026-12-25T01:57:45.468168Z  INFO utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-25T01:57:45.468178Z  INFO helper: first picture after creating the duplication desktop=Default black=false
+2026-12-25T01:57:45.468186Z  INFO helper: screen size width=1360 height=768
+2026-12-25T01:57:45.468265Z  INFO utsushi::helper::source: new section generation=8 width=1360 height=768
+2026-12-25T01:57:45.673885Z  INFO helper: section mapped generation=8 width=1360 height=768
+2026-12-25T01:57:50.988111Z  INFO utsushi::net::server: last 10 s frames=11 dirty_rects=18 move_rects=0 clients=1
+2026-12-25T01:57:55.542445Z  INFO helper: capture summary publishes=5 rects=6 moves_as_damage=0
+2026-12-25T01:58:00.991321Z  INFO utsushi::net::server: last 10 s frames=78 dirty_rects=83 move_rects=0 clients=1
+2026-12-25T01:58:05.737644Z  INFO helper: capture summary publishes=130 rects=153 moves_as_damage=0
+2026-12-25T01:58:10.996693Z  INFO utsushi::net::server: last 10 s frames=56 dirty_rects=75 move_rects=0 clients=1
+2026-12-25T01:58:20.991050Z  INFO utsushi::net::server: last 10 s frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-25T01:58:26.009260Z  INFO helper: capture summary publishes=1 rects=1 moves_as_damage=0
+2026-12-25T01:58:30.994809Z  INFO utsushi::net::server: last 10 s frames=48 dirty_rects=136 move_rects=0 clients=1
+2026-12-25T01:58:36.013312Z  INFO helper: capture summary publishes=74 rects=162 moves_as_damage=0
+2026-12-25T01:58:40.994371Z  INFO utsushi::net::server: last 10 s frames=47 dirty_rects=47 move_rects=0 clients=1
