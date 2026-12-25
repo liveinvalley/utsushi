@@ -117,12 +117,21 @@ impl Binding {
             r@.clients == 0,
     )]
     pub fn new(select: Vec<Selector>, rebind: Rebind, registry: &Registry) -> Self {
-        unimplemented!()
+        let bound = match rebind {
+            Rebind::Follow => choose_session(registry, &select),
+            Rebind::OnConnect => None,
+        };
+        Self {
+            select,
+            rebind,
+            clients: 0,
+            bound,
+        }
     }
 
     #[verus_spec(r => ensures r == self@.bound)]
     pub fn bound(&self) -> Option<Selected> {
-        unimplemented!()
+        self.bound
     }
 
     /// The registry has changed. `true`: the clients move.
@@ -136,7 +145,19 @@ impl Binding {
             r <==> key_of(final(self)@.bound) != key_of(old(self)@.bound),
     )]
     pub fn registry_changed(&mut self, registry: &Registry) -> bool {
-        unimplemented!()
+        let before = self.bound;
+        self.bound = match self.rebind {
+            Rebind::Follow => choose_session(registry, &self.select),
+            Rebind::OnConnect => match before {
+                Some(s) if registry.holds_key(s.key) => before,
+                _ => None,
+            },
+        };
+        match (before, self.bound) {
+            (Some(a), Some(b)) => a.key != b.key,
+            (None, None) => false,
+            _ => true,
+        }
     }
 
     /// A client has connected. `registry` has not changed since the last call.
@@ -150,7 +171,10 @@ impl Binding {
             binding_ok(final(self)@, registry@),
     )]
     pub fn client_opened(&mut self, registry: &Registry) {
-        unimplemented!()
+        if matches!(self.rebind, Rebind::OnConnect) && self.clients == 0 {
+            self.bound = choose_session(registry, &self.select);
+        }
+        self.clients += 1;
     }
 
     /// A client has left.
@@ -163,6 +187,9 @@ impl Binding {
                 binding_ok(old(self)@, r) ==> binding_ok(final(self)@, r),
     )]
     pub fn client_closed(&mut self) {
-        unimplemented!()
+        self.clients -= 1;
+        if matches!(self.rebind, Rebind::OnConnect) && self.clients == 0 {
+            self.bound = None;
+        }
     }
 }

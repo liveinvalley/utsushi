@@ -1,0 +1,544 @@
+//! The configuration file of the service (P3 instruction §3.8, P3
+//! specifications §3). Platform-independent, so that it is tested on Linux.
+//!
+//! A message names the listener and the key, and nothing else of the file:
+//! no value, and nothing of a password file. The messages of the `toml` crate
+//! quote the file, so they are never passed on.
+
+#![forbid(unsafe_code)]
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+
+use toml::{Table, Value};
+use utsushi_session::binding::Rebind;
+use utsushi_session::select::Selector;
+
+use crate::cli;
+use crate::net::DEFAULT_MAX_CLIENTS;
+
+/// Which outputs of a session a listener shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Monitor {
+    All,
+    Primary,
+    Index(usize),
+}
+
+/// One `[[listener]]`. No `Debug`, since it holds the password.
+#[derive(Clone)]
+pub struct Listener {
+    /// Also the desktop name that clients see.
+    pub name: String,
+    pub bind: SocketAddr,
+    /// The content of `password_file`. Never logged.
+    pub password: Vec<u8>,
+    pub select: Vec<Selector>,
+    pub rebind: Rebind,
+    pub monitor: Monitor,
+    pub max_clients: usize,
+    pub trusted_sources: Vec<IpAddr>,
+}
+
+/// Reads the configuration file and the password files it names. `Err` carries
+/// the message to print; the service then does not start.
+pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
+    let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
+    parse(text, |path| std::fs::read(path))
+}
+
+/// [`load`] from the text of the file. `read` reads a password file.
+fn parse(text: &str, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> Result<Vec<Listener>, String> {
+    let file: Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| syntax_error(text, e.span().map_or(0, |s| s.start)))?;
+    if let Some(key) = file.keys().find(|key| *key != "listener") {
+        return Err(format!("{key:?}: unknown key outside a listener"));
+    }
+    let tables = match file.get("listener") {
+        Some(Value::Array(tables)) if !tables.is_empty() => tables,
+        Some(Value::Array(_)) | None => return Err("there is no [[listener]]".into()),
+        Some(_) => return Err("listener: must be written [[listener]]".into()),
+    };
+    let mut listeners: Vec<Listener> = Vec::new();
+    for (i, table) in tables.iter().enumerate() {
+        let Value::Table(table) = table else {
+            return Err("listener: must be written [[listener]]".into());
+        };
+        let listener = parse_listener(table, &read)
+            .and_then(|new| match listeners.iter().find_map(|l| clash(l, &new)) {
+                Some(key) => Err(format!("{key}: the same as another listener's")),
+                None => Ok(new),
+            })
+            .map_err(|message| match table.get("name") {
+                Some(Value::String(name)) if !name.is_empty() => {
+                    format!("listener {name:?}: {message}")
+                }
+                _ => format!("listener {}: {message}", i + 1),
+            })?;
+        listeners.push(listener);
+    }
+    Ok(listeners)
+}
+
+/// Says where the text stops being TOML, by the last `[[listener]]` line
+/// before the place.
+fn syntax_error(text: &str, at: usize) -> String {
+    let before = text
+        .char_indices()
+        .take_while(|(i, _)| *i <= at)
+        .map(|(_, c)| c)
+        .collect::<String>();
+    let listeners = before
+        .lines()
+        .filter(|line| line.trim_start().starts_with("[[listener]]"))
+        .count();
+    match listeners {
+        0 => "not valid TOML, before the first listener".into(),
+        n => format!("listener {n}: not valid TOML"),
+    }
+}
+
+/// The key that two listeners must not share, if they do.
+fn clash(a: &Listener, b: &Listener) -> Option<&'static str> {
+    if a.name == b.name {
+        Some("name")
+    } else if a.bind == b.bind {
+        Some("bind")
+    } else {
+        None
+    }
+}
+
+const KEYS: [&str; 8] = [
+    "name",
+    "bind",
+    "password_file",
+    "select",
+    "rebind",
+    "monitor",
+    "max_clients",
+    "trusted_sources",
+];
+
+/// `Err`: the key, and what is wrong with it.
+fn parse_listener(
+    table: &Table,
+    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Listener, String> {
+    if let Some(key) = table.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return Err(format!("{key:?}: unknown key"));
+    }
+    let name = required_string(table, "name")?;
+    if name.is_empty() {
+        return Err("name: must not be empty".into());
+    }
+    let bind = required_string(table, "bind")?
+        .parse()
+        .map_err(|_| "bind: must be an address and a port")?;
+    let contents = read(Path::new(required_string(table, "password_file")?))
+        .map_err(|e| format!("password_file: cannot be read: {}", e.kind()))?;
+    let password =
+        cli::password(&contents).map_err(|message| format!("password_file: {message}"))?;
+    let select = match table.get("select") {
+        None => vec![Selector::Console],
+        Some(value) => strings(value)
+            .and_then(|list| list.into_iter().map(parse_selector).collect())
+            .filter(|list: &Vec<Selector>| !list.is_empty())
+            .ok_or("select: must be a list of one or more selectors")?,
+    };
+    let rebind = match table.get("rebind").map(Value::as_str) {
+        None | Some(Some("follow")) => Rebind::Follow,
+        Some(Some("on_connect")) => Rebind::OnConnect,
+        Some(_) => return Err("rebind: must be \"follow\" or \"on_connect\"".into()),
+    };
+    let monitor = match table.get("monitor") {
+        None => Some(Monitor::All),
+        Some(Value::String(s)) if s == "all" => Some(Monitor::All),
+        Some(Value::String(s)) if s == "primary" => Some(Monitor::Primary),
+        Some(Value::Integer(n)) => usize::try_from(*n).ok().map(Monitor::Index),
+        Some(_) => None,
+    }
+    .ok_or("monitor: must be \"all\", \"primary\" or an integer of at least 0")?;
+    let max_clients = match table.get("max_clients") {
+        None => Some(DEFAULT_MAX_CLIENTS),
+        Some(value) => value
+            .as_integer()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n >= 1),
+    }
+    .ok_or("max_clients: must be an integer of at least 1")?;
+    let trusted_sources = match table.get("trusted_sources") {
+        None => Vec::new(),
+        Some(value) => strings(value)
+            .and_then(|list| list.into_iter().map(|s| s.parse().ok()).collect())
+            .ok_or("trusted_sources: must be a list of IP addresses")?,
+    };
+    Ok(Listener {
+        name: name.into(),
+        bind,
+        password,
+        select,
+        rebind,
+        monitor,
+        max_clients,
+        trusted_sources,
+    })
+}
+
+fn required_string<'a>(table: &'a Table, key: &str) -> Result<&'a str, String> {
+    match table.get(key) {
+        Some(Value::String(s)) => Ok(s),
+        Some(_) => Err(format!("{key}: must be a string")),
+        None => Err(format!("{key}: is required")),
+    }
+}
+
+/// `None` if the value is not an array of strings.
+fn strings(value: &Value) -> Option<Vec<&str>> {
+    value.as_array()?.iter().map(Value::as_str).collect()
+}
+
+/// The grammar of P3 specifications §3.1.
+fn parse_selector(text: &str) -> Option<Selector> {
+    match text {
+        "console" => return Some(Selector::Console),
+        "rdp:active" => return Some(Selector::RdpActive),
+        "rdp:signin" => return Some(Selector::RdpSignin),
+        _ => {}
+    }
+    if let Some(user) = text.strip_prefix("rdp:user=") {
+        let (domain, name) = match user.split_once('\\') {
+            Some((domain, name)) => (Some(domain), name),
+            None => (None, user),
+        };
+        // Spaces inside a name are part of it; around it they are a mistake.
+        let valid = |part: &str| !part.is_empty() && part.trim() == part;
+        return (domain.is_none_or(valid) && valid(name)).then(|| Selector::RdpUser {
+            domain: domain.map(fold_name),
+            name: fold_name(name),
+        });
+    }
+    let id = text.strip_prefix("session=")?;
+    // `parse` alone would take a sign.
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let id = id.parse().ok()?;
+    (id != 0 && id != u32::MAX).then_some(Selector::Session(id))
+}
+
+/// The form in which names of users and domains are compared: two names that
+/// differ only in case become equal. The reading of the session list must use
+/// this function too (P3 specifications §3.1).
+pub fn fold_name(name: &str) -> Vec<char> {
+    name.to_lowercase().chars().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REQUIRED: &str =
+        "name = \"operate\"\nbind = \"127.0.0.1:5900\"\npassword_file = 'good.pw'\n";
+
+    /// Fake password files.
+    fn read(path: &Path) -> io::Result<Vec<u8>> {
+        match path.to_str() {
+            Some("good.pw") => Ok(b"secret\r\n".to_vec()),
+            Some("empty.pw") => Ok(b"\r\nhidden".to_vec()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn listeners(text: &str) -> Vec<Listener> {
+        parse(text, read).unwrap_or_else(|message| panic!("{message}"))
+    }
+
+    /// One listener with the required keys and `extra`.
+    fn listener(extra: &str) -> Listener {
+        listeners(&format!("[[listener]]\n{REQUIRED}{extra}")).remove(0)
+    }
+
+    fn error(text: &str) -> String {
+        match parse(text, read) {
+            Ok(_) => panic!("accepted: {text}"),
+            Err(message) => message,
+        }
+    }
+
+    fn user(domain: Option<&str>, name: &str) -> Selector {
+        Selector::RdpUser {
+            domain: domain.map(|d| d.chars().collect()),
+            name: name.chars().collect(),
+        }
+    }
+
+    #[test]
+    fn required_keys_and_defaults() {
+        let l = listener("");
+        assert_eq!(l.name, "operate");
+        assert_eq!(l.bind, "127.0.0.1:5900".parse().unwrap());
+        assert_eq!(l.password, b"secret");
+        assert_eq!(l.select, [Selector::Console]);
+        assert_eq!(l.rebind, Rebind::Follow);
+        assert_eq!(l.monitor, Monitor::All);
+        assert_eq!(l.max_clients, 8);
+        assert!(l.trusted_sources.is_empty());
+    }
+
+    #[test]
+    fn each_optional_key() {
+        let l = listener(r#"select = ["rdp:active", "console"]"#);
+        assert_eq!(l.select, [Selector::RdpActive, Selector::Console]);
+        assert_eq!(listener("rebind = 'follow'").rebind, Rebind::Follow);
+        assert_eq!(listener("rebind = 'on_connect'").rebind, Rebind::OnConnect);
+        assert_eq!(listener("monitor = 'all'").monitor, Monitor::All);
+        assert_eq!(listener("monitor = 'primary'").monitor, Monitor::Primary);
+        assert_eq!(listener("monitor = 0").monitor, Monitor::Index(0));
+        assert_eq!(listener("monitor = 2").monitor, Monitor::Index(2));
+        assert_eq!(listener("max_clients = 1").max_clients, 1);
+        let l = listener("trusted_sources = ['192.0.2.10', '::1']");
+        let expected: [IpAddr; 2] = ["192.0.2.10".parse().unwrap(), "::1".parse().unwrap()];
+        assert_eq!(l.trusted_sources, expected);
+        assert!(listener("trusted_sources = []").trusted_sources.is_empty());
+    }
+
+    #[test]
+    fn selectors() {
+        for (text, selector) in [
+            ("console", Selector::Console),
+            ("rdp:active", Selector::RdpActive),
+            ("rdp:signin", Selector::RdpSignin),
+            ("rdp:user=Bob", user(None, "bob")),
+            (r"rdp:user=NORTH\Bob", user(Some("north"), "bob")),
+            // Split at the first backslash.
+            (r"rdp:user=a\b\c", user(Some("a"), r"b\c")),
+            ("rdp:user=Ann Lee", user(None, "ann lee")),
+            ("rdp:user=ÉMILE", user(None, "émile")),
+            ("session=1", Selector::Session(1)),
+            ("session=4294967294", Selector::Session(4_294_967_294)),
+        ] {
+            assert_eq!(parse_selector(text), Some(selector), "{text}");
+        }
+        for text in [
+            "",
+            "Console",
+            " console",
+            "console ",
+            "rdp",
+            "rdp:",
+            "rdp:Active",
+            "rdp:user",
+            "rdp:user=",
+            "rdp:user= bob",
+            "rdp:user=bob ",
+            r"rdp:user=\bob",
+            r"rdp:user=north\",
+            r"rdp:user=north \bob",
+            "session=",
+            "session=0",
+            "session=4294967295",
+            "session=4294967296",
+            "session=-1",
+            "session=+1",
+            "session= 1",
+            "session=x",
+        ] {
+            assert_eq!(parse_selector(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn several_listeners() {
+        let l = listeners(&format!(
+            "# Two.\n[[listener]]\n{REQUIRED}\n[[listener]]\nname = 'view'\n\
+             bind = '127.0.0.1:5901'\npassword_file = 'good.pw'\n"
+        ));
+        let names: Vec<&str> = l.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["operate", "view"]);
+    }
+
+    /// Every refusal of a key, with the whole message: so none has a value.
+    #[test]
+    fn each_refused_value() {
+        const SELECT: &str = "select: must be a list of one or more selectors";
+        const REBIND: &str = r#"rebind: must be "follow" or "on_connect""#;
+        const MONITOR: &str = r#"monitor: must be "all", "primary" or an integer of at least 0"#;
+        const MAX_CLIENTS: &str = "max_clients: must be an integer of at least 1";
+        const TRUSTED: &str = "trusted_sources: must be a list of IP addresses";
+        const BIND: &str = "bind: must be an address and a port";
+        for (line, message) in [
+            ("bind = 'localhost:5900'", BIND),
+            ("bind = '127.0.0.1'", BIND),
+            ("bind = ''", BIND),
+            ("bind = 5900", "bind: must be a string"),
+            (
+                "password_file = 'none.pw'",
+                "password_file: cannot be read: entity not found",
+            ),
+            (
+                "password_file = 'empty.pw'",
+                "password_file: the password file holds no password",
+            ),
+            ("password_file = 1", "password_file: must be a string"),
+            ("select = []", SELECT),
+            ("select = 'console'", SELECT),
+            ("select = ['console', 'other']", SELECT),
+            ("select = ['console', 1]", SELECT),
+            ("rebind = 'never'", REBIND),
+            ("rebind = true", REBIND),
+            ("monitor = 'second'", MONITOR),
+            ("monitor = -1", MONITOR),
+            ("monitor = 1.0", MONITOR),
+            ("max_clients = 0", MAX_CLIENTS),
+            ("max_clients = -1", MAX_CLIENTS),
+            ("max_clients = '8'", MAX_CLIENTS),
+            ("trusted_sources = ['host']", TRUSTED),
+            ("trusted_sources = ['192.0.2.0/24']", TRUSTED),
+            ("trusted_sources = '192.0.2.10'", TRUSTED),
+            // Of a later phase, and mistyped.
+            ("password = 'hidden'", r#""password": unknown key"#),
+            ("view_only = true", r#""view_only": unknown key"#),
+            ("max_client = 3", r#""max_client": unknown key"#),
+        ] {
+            let key = line.split(' ').next().unwrap();
+            let others: String = REQUIRED
+                .lines()
+                .filter(|l| l.split(' ').next() != Some(key))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(
+                error(&format!("[[listener]]\n{others}{line}\n")),
+                format!("listener \"operate\": {message}"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_required_key_is_missed() {
+        for (missing, message) in [
+            ("name", "listener 1: name: is required"),
+            ("bind", "listener \"operate\": bind: is required"),
+            (
+                "password_file",
+                "listener \"operate\": password_file: is required",
+            ),
+        ] {
+            let others: Vec<&str> = REQUIRED
+                .lines()
+                .filter(|l| !l.starts_with(missing))
+                .collect();
+            assert_eq!(
+                error(&format!("[[listener]]\n{}", others.join("\n"))),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn a_listener_without_a_usable_name_is_named_by_its_place() {
+        let second = |name: &str| {
+            error(&format!(
+                "[[listener]]\n{REQUIRED}[[listener]]\nname = {name}\nbind = '127.0.0.1:5901'\n"
+            ))
+        };
+        assert_eq!(second("''"), "listener 2: name: must not be empty");
+        assert_eq!(second("7"), "listener 2: name: must be a string");
+        // A line break in a name does not make a second log line.
+        assert_eq!(
+            second(r#""a\nb""#),
+            r#"listener "a\nb": password_file: is required"#
+        );
+    }
+
+    #[test]
+    fn listeners_that_clash() {
+        let second = |name: &str, bind: &str| {
+            error(&format!(
+                "[[listener]]\n{REQUIRED}[[listener]]\nname = '{name}'\nbind = '{bind}'\n\
+                 password_file = 'good.pw'\n"
+            ))
+        };
+        assert_eq!(
+            second("operate", "127.0.0.1:5901"),
+            "listener \"operate\": name: the same as another listener's"
+        );
+        assert_eq!(
+            second("view", "127.0.0.1:5900"),
+            "listener \"view\": bind: the same as another listener's"
+        );
+    }
+
+    #[test]
+    fn the_top_level() {
+        assert_eq!(error(""), "there is no [[listener]]");
+        assert_eq!(error("listener = []"), "there is no [[listener]]");
+        for text in ["listener = 1", "listener = ['hidden']", "[listener]"] {
+            assert_eq!(error(text), "listener: must be written [[listener]]");
+        }
+        assert_eq!(
+            error(&format!("log = 'hidden'\n[[listener]]\n{REQUIRED}")),
+            "\"log\": unknown key outside a listener"
+        );
+    }
+
+    /// The messages of the `toml` crate quote the file; ours do not.
+    #[test]
+    fn text_that_is_not_toml() {
+        let first = format!("[[listener]]\n{REQUIRED}");
+        assert_eq!(
+            error("hidden\n[[listener]]\n"),
+            "not valid TOML, before the first listener"
+        );
+        assert_eq!(
+            error(&format!("{first}select = hidden\n[[listener]]\n")),
+            "listener 1: not valid TOML"
+        );
+        assert_eq!(
+            error(&format!("{first}[[listener]]\nname = 'é\nbind = ''")),
+            "listener 2: not valid TOML"
+        );
+        // A key that comes twice, and an integer that TOML cannot hold.
+        for line in ["name = 'hidden'", "max_clients = 99999999999999999999"] {
+            assert_eq!(
+                error(&format!("{first}{line}")),
+                "listener 1: not valid TOML"
+            );
+        }
+    }
+
+    #[test]
+    fn load_reads_the_files() {
+        let dir = std::env::temp_dir().join(format!("utsushi-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("utsushi.toml");
+        let password = dir.join("operate.pw");
+        std::fs::write(&password, "secret\n").unwrap();
+        // With the byte-order mark that Windows editors write.
+        let text = format!(
+            "\u{feff}[[listener]]\nname = 'operate'\nbind = '127.0.0.1:5900'\npassword_file = '{}'\n",
+            password.display()
+        );
+        std::fs::write(&config, text).unwrap();
+        let loaded = load(&config);
+        std::fs::write(&config, b"name = '\xFF'").unwrap();
+        let not_utf8 = load(&config);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let missing = load(&config);
+
+        assert_eq!(loaded.ok().unwrap()[0].password, b"secret");
+        assert_eq!(
+            not_utf8.err().unwrap(),
+            "the configuration file is not UTF-8"
+        );
+        assert_eq!(
+            missing.err().unwrap(),
+            "the configuration file cannot be read: entity not found"
+        );
+    }
+}
