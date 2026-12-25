@@ -115,7 +115,141 @@ pub open spec fn same_user(a: Option<User>, b: Option<User>) -> bool {
     }
 }
 
+/// The first entry of session `id`.
+pub(crate) fn find_session(sessions: &[SessionInfo], id: u32) -> (r: Option<usize>)
+    ensures
+        match r {
+            Some(k) => first_of_id(listed(sessions@), k as int) && sessions@[k as int].id == id,
+            None => forall|k: int|
+                0 <= k < sessions@.len() ==> (#[trigger] listed(sessions@)[k]).id != id,
+        },
+{
+    let n = sessions.len();
+    let mut i = 0;
+    while i < n
+        invariant
+            n == sessions@.len(),
+            i <= n,
+            forall|k: int| 0 <= k < i ==> (#[trigger] listed(sessions@)[k]).id != id,
+        decreases n - i,
+    {
+        if sessions[i].id == id {
+            assert(listed(sessions@)[i as int].id == id);
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn collect_interactive(sessions: &[SessionInfo]) -> (r: Vec<u32>)
+    ensures
+        r@.no_duplicates(),
+        forall|s: u32| #[trigger] r@.contains(s) <==> interactive(listed(sessions@), s),
+{
+    let ghost list = listed(sessions@);
+    let n = sessions.len();
+    let mut found: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < n
+        invariant
+            n == sessions@.len(),
+            i <= n,
+            list == listed(sessions@),
+            found@.no_duplicates(),
+            // `found` holds what the first `i` entries of the list give.
+            forall|j: int| 0 <= j < found@.len() ==> interactive(list, #[trigger] found@[j]),
+            forall|j: int|
+                0 <= j < found@.len() ==> exists|k: int|
+                    0 <= k < i && (#[trigger] list[k]).id == #[trigger] found@[j],
+            forall|k: int| #[trigger]
+                first_of_id(list, k) && k < i && interactive(list, list[k].id)
+                    ==> found@.contains(list[k].id),
+        decreases n - i,
+    {
+        let id = sessions[i].id;
+        let first = match find_session(sessions, id) {
+            Some(k) => k == i,
+            None => false,
+        };
+        let ghost before = found@;
+        assert(list[i as int].id == id);
+        if first && id != 0 && id != u32::MAX && is_interactive_state(sessions[i].state) {
+            proof {
+                assert(first_of_id(list, i as int));
+                assert(interactive(list, id));
+                assert forall|j: int| 0 <= j < before.len() implies before[j] != id by {
+                    let k = choose|k: int| 0 <= k < i && (#[trigger] list[k]).id == before[j];
+                }
+            }
+            found.push(id);
+            proof {
+                assert forall|x: u32| #[trigger] before.contains(x) || x == id implies found@.contains(x) by {
+                    if x == id {
+                        assert(found@[before.len() as int] == id);
+                    } else {
+                        let j = choose|j: int| 0 <= j < before.len() && before[j] == x;
+                        assert(found@[j] == x);
+                    }
+                }
+                assert forall|j: int| 0 <= j < found@.len() implies exists|k: int|
+                    0 <= k < i + 1 && (#[trigger] list[k]).id == #[trigger] found@[j] by {
+                    if j < before.len() {
+                        assert(found@[j] == before[j]);
+                        let k = choose|k: int| 0 <= k < i && (#[trigger] list[k]).id == before[j];
+                        assert(list[k].id == found@[j]);
+                    } else {
+                        assert(list[i as int].id == found@[j]);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    proof {
+        assert forall|s: u32| interactive(list, s) implies #[trigger] found@.contains(s) by {
+            let k = choose|k: int| #[trigger]
+                first_of_id(list, k) && list[k].id == s && interactive_state(list[k].state);
+        }
+    }
+    found
+}
+
 } // verus!
+
+#[verus_spec(r => ensures r == interactive_state(state))]
+pub(crate) fn is_interactive_state(state: ConnectState) -> bool {
+    match state {
+        ConnectState::Active | ConnectState::Connected | ConnectState::Disconnected => true,
+        ConnectState::Other => false,
+    }
+}
+
+#[verus_spec(r => ensures r == connected(state))]
+pub(crate) fn is_connected(state: ConnectState) -> bool {
+    match state {
+        ConnectState::Active | ConnectState::Connected => true,
+        ConnectState::Disconnected | ConnectState::Other => false,
+    }
+}
+
+#[verus_spec(r => ensures same_user(r, *user))]
+pub(crate) fn copy_user(user: &Option<User>) -> Option<User> {
+    match user {
+        Some(u) => {
+            let copy = User {
+                domain: u.domain.clone(),
+                name: u.name.clone(),
+            };
+            proof! {
+                assert(copy.domain@ =~= u.domain@);
+                assert(copy.name@ =~= u.name@);
+            }
+            Some(copy)
+        }
+        None => None,
+    }
+}
 
 /// The interactive sessions of a reading, each once, in the order of the list.
 #[verus_spec(r =>
@@ -124,5 +258,5 @@ pub open spec fn same_user(a: Option<User>, b: Option<User>) -> bool {
         forall|s: u32| #[trigger] r@.contains(s) <==> interactive(listed(reading.sessions@), s),
 )]
 pub fn interactive_sessions(reading: &Reading) -> Vec<u32> {
-    unimplemented!()
+    collect_interactive(reading.sessions.as_slice())
 }

@@ -10,13 +10,12 @@ publish.workspace = true
 # Must match the Verus release in .devcontainer/install-verification-tools.sh.
 vstd = "=0.0.0-2026-12-06-0432"
 
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 # Marks the crate for scripts/verify.sh.
 [package.metadata.verus]
 verify = true
-
-# P3 stage 1: specifications without proofs. Stage 2 removes this.
-[package.metadata.utsushi]
-proofs-pending = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

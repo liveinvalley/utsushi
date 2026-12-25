@@ -9,11 +9,14 @@ publish.workspace = true
 [dependencies]
 getrandom = "0.4"
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# The configuration file. `serde` is what gives `toml::Table`.
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"
 utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
 utsushi-os = { path = "../utsushi-os" }
 utsushi-rfb = { path = "../utsushi-rfb" }
+utsushi-session = { path = "../utsushi-session" }
 
 # The service (P2 instruction stage 4): Windows only.
 [target.'cfg(windows)'.dependencies]
