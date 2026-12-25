@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use utsushi::helper::{
-    Fault, HelperLink, Helpers, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, PipeSink,
-    SectionHandle, SectionSource, Sender, Terminate, Wake,
+    Fault, Heartbeat, HelperLink, Helpers, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox,
+    PipeSink, SectionHandle, SectionSource, Sender, Terminate, Wake,
 };
 use utsushi::net::{FrameHub, FrameSource, SourceEvent};
 use utsushi_fb::frame::FrameRef;
@@ -239,7 +239,10 @@ impl Harness {
             process_id: 1000,
         }));
         assert!(inbox.push(HelperMessage::Resized { width, height }));
-        self.sink.attach(sender.clone(), session);
+        // The Windows side's reader thread records the `Hello`.
+        let heartbeat = Arc::new(Heartbeat::default());
+        heartbeat.hello();
+        self.sink.attach(sender.clone(), session, heartbeat);
         self.links
             .send(FakeLink {
                 inbox: Arc::clone(&inbox),

@@ -304,7 +304,11 @@ fn a_peer_that_stops_reading_is_terminated_not_waited_for() {
         }
     }
     let sink = PipeSink::new();
-    sink.attach(Sender::new(Arc::clone(&outbox), faults.clone()), 1);
+    sink.attach(
+        Sender::new(Arc::clone(&outbox), faults.clone()),
+        1,
+        Arc::default(),
+    );
     let conn = ConnectionId(7);
     sink.connection_opened(conn);
 
