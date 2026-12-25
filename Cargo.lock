@@ -574,6 +574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utsushi-os"
+version = "0.0.0"
+dependencies = [
+ "utsushi-fb",
+ "utsushi-ipc",
+ "vstd",
+]
+
+[[package]]
 name = "utsushi-probe"
 version = "0.0.0"
 dependencies = [

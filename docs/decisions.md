@@ -324,3 +324,37 @@ Status: Accepted (2026-12-10, the Owner's review of pull request #17).
 - `tools/verif-probe/src/annotated.rs` stays in `verus!`: it is P0's evidence that Kani works on `verus!` code.
 
 **Consequences.** `rustfmt` formats exec code, but not the contents of `#[verus_spec(...)]` or `proof!`. Most files hold both forms. The coverage check stays in CI for good.
+
+---
+
+## ADR-019: Windows constraints as preconditions of a trusted interface
+
+Status: Accepted (2026-12-25, the Owner's approval of pull request #50).
+
+**Context.** P2 stage 5 found a bug that a sentence of the Windows documentation describes (one job for all helpers). The review that followed (`docs/p2/os-constraints.md`) found 16 more places where the code broke a documented rule, or relied on something no page promises. Tests did not show them, because they depend on order and timing. The decisions about these calls were in Windows-only code, which no proof reaches.
+
+**Decision.**
+
+1. **The interface.** The crate `utsushi-os` holds traits for the Windows calls whose order or state matters: processes, jobs and handles; the service status; the section's handle and mutex; `SendInput`; desktops; desktop duplication. Each trait has ghost state, which says what the calls so far have done.
+   - A `requires` is a rule of the documentation, quoted with its page, or one of the approved properties L-1 to L-10 and H-1 to H-3.
+   - An `ensures` says only what the page promises. What Windows chooses stays arbitrary: whether a call fails, the order of events, every value read.
+2. **The verified code.** The decisions of `os/spawn.rs`, `os/supervisor.rs`, `os/service.rs`, `helper/follow.rs`, `helper/sink.rs` and of the helper's `input.rs`, `keyboard.rs`, `buttons.rs`, `desktop.rs` and `capture/dxgi.rs` move into this crate, as code over the traits. It is the code that runs, not a model beside it.
+3. **The trusted part.** The Windows side implements the traits, one API call (or one fixed group of calls that the method names) for each method, without decisions of its own. That it does what the trait says is not proved. It lies in the crates `utsushi` and `utsushi-helper`, which Verus does not check, so it needs no proof escape. Review and the Windows tests in CI cover it.
+4. **Tool: Verus** (design §14.3: sequences of operations on state).
+
+**What it does not show.**
+
+- That the documentation is right, or that Windows keeps to it. The assumptions A1 to A9 stay with the tests.
+- Real time. Times are values of a clock; how long a call takes is outside.
+- The loop that calls `Supervisor::step`, the queues between threads, and what the other threads do with their handles.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Tests and review only, as before | They missed the job bug and F1 to F16. They stay, for what a proof cannot reach. |
+| A model of the service beside the code (TLA+, or Verus without exec code) | It can say more about interleavings, but nothing ties it to the code that runs. |
+| Rust types alone (states as types) | Good for one object, and used for one rule (`Accepting`). It cannot say "no other helper exists" or "every release follows a press". |
+| Kani over short sequences | Bounded; the properties are about sequences of any length. |
+
+**Consequences.** A new Windows call with a rule about order or state gets a trait method with its `requires` and the quotation. The Windows-only code gets thinner. A wrong `ensures` in a trait would make proofs worthless, so each change to a trait needs the Owner's approval, like other formal text (ADR-015).

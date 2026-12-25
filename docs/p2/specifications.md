@@ -4,6 +4,8 @@ Version 1.0 (2026-12-24), P2 stage 1. For approval by the Owner (design §14.1, 
 
 Version 1.1 (2026-12-24), P2 stage 5, codec version 2: `ReleaseAll` carries what the last helper held (finding F16 of [os-constraints.md](os-constraints.md)). Changed: §2.2, C-2 and C-3 in §3.2, readings 19 to 21.
 
+Version 1.2 (2026-12-25), P2 stage 5: §7, the Windows calls (ADR-019). Approved by the Owner on 2026-12-25. Nothing else changed.
+
 This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -245,3 +247,51 @@ Back-off. `delay` starts at 1 s.
 | Exit after the service terminated it for a console change | no | at once | unchanged |
 
 Stage 3's property tests check: never two helpers; after any sequence of inputs that ends with a console session and then 60 s of quiet, exactly one helper runs, in that session (the longest delay and the longest time of ending, 30 s each and at the same time, are shorter); no helper is started in a session that is ending; a sign-out does not raise `delay`, whichever of the exit and the logoff comes first; and one unit test per row of the back-off table.
+
+## 7. Windows calls (`utsushi-os`)
+
+Added in stage 5 (ADR-019). **Formal text, not proved yet.** The words are those of [os-constraints.md](os-constraints.md) §4.2.
+
+### 7.1 Where each property is
+
+A rule in a `requires` of a trait must hold at every call: the proof of the function that makes the call shows it. "Rules" below are such `spec fn`s.
+
+| Id | Where | How the formal text expresses the words |
+|---|---|---|
+| L-1 | `service/os.rs`: `l1_first_assignment` at `assign`; `agrees` in `service/supervisor.rs` | The job is open and has had no process, and the process has no job. |
+| L-2 | `l2_may_resume` at `resume`; the `ensures` of `spawn` | Resumed at most once, in an open job of its own, not after it was terminated. A start that fails leaves no job, and at most a process that was terminated and never resumed. |
+| L-3 | `l3_handle_list` at `create_suspended`; `l3_nothing_inheritable` after `spawn` on every path | The four handles are open, distinct and inheritable. *Added*: no other handle is inheritable at that moment. |
+| L-4 | `l4_l8_session_just_read` at `create_suspended`; `ensures` of `spawn` | The token's session is the one the console reading gave, and not `0xFFFFFFFF`. |
+| L-5 | `l5_no_helper` at `create_suspended`; `all_ended` after the last `step` | Every earlier helper is `gone`: its exit was reported, or it was terminated before it ever ran (reading 22). After stop every job is closed. |
+| L-6 | `l6_may_close` at `close_job` | The job's helper is `gone`, or the service is stopping. |
+| L-7 | `service/status.rs`: `l7_may_report` at `report`; `Accepting`; `Status::stopped` | Nothing after `STOPPED`; controls accepted exactly in `RUNNING`; the exit code is not 0 exactly after a failure. The console reading takes an `Accepting`, which only a successful `RUNNING` report gives. |
+| L-8 | `service/follower.rs`: `follower_ok`, `follower_step`, `l8_a_sign_out_does_not_raise_the_delay`. `service/supervisor.rs`: `following`, `told`, `start`, `due`, `wait`. `l8_may_wait` at `receive` | Three parts, see below. |
+| L-9 | `service/section.rs`: the `requires` of `close_remote`, `pass_section` | The value was made in this helper, and the writer thread never had it. *Added*: none stays open unknown to the helper. |
+| L-10 | `collect_locked` | If the mutex was abandoned or the wait failed: no access to the section, and the frame is as before. Otherwise every access lies between the wait and the release. |
+| H-1 | `helper/input.rs`: `input_ok` at `send`; `releases_ok` in `Injector::ok`; `h1_the_next_helper_releases_what_the_last_one_left`. `helper/keymap.rs`. `service/held.rs`: `Record::release_all` | See below. |
+| H-2 | `helper/capture.rs`: the `requires` of `DuplicationOs`; `nothing_lost`; `changes`; `Capture::next` | The states "a frame is held", "lost", "whole", "mapped" are ghost state, and each call requires the ones it needs. If a frame with a new image was acquired, the call returns a picture that covers every pixel reported as changed. *Added*: a rectangle is read only if it was copied from the frame that is held. |
+| H-3 | `helper/desktop.rs`: `close_desktop`, `Attached::ok` | Never the handle the thread is on. *Added*: on every path exactly one handle stays open, the one the thread is on. |
+
+**L-8 in three parts.**
+
+1. *The reading.* Receiving an event, or a time-out, discards the console reading; a start needs one. So each start uses a reading made after the last event. A wait may begin only while the last reading is less than 1 s old, and must end before it is older. (The length of a turn itself comes on top: no clock can bound it.)
+2. *The follower.* `follower_step` says for each input what changes. A start is asked for only in the console's session, without a helper, and not while the session is marked. With a session and no helper, a start is pending: within 30 s, or at the end of the mark if that is later. The mark lasts 30 s and is set once.
+3. *The back-off.* A sign-out gives back the delay from before the exits of the last 3 s. The theorem says it for whole runs: in whatever order the exits and the notification come, the delay does not grow.
+
+**H-1 in three parts.**
+
+1. *Fields.* `input_ok` allows only the kinds of input utsushi sends, each with the rules of its structure.
+2. *Releases.* `happened` is the sequence of inputs Windows took, with the items the service said the last helper had left. `releases_ok`: at its place in that sequence, each release is of an item that is down.
+3. *Across helpers.* Both sides define "held" by the same `held_after`. The service ensures that `ReleaseAll` names exactly that (within 256 keys). The theorem: if the dead helper carried out every message, Windows took every input, and the layout did not change, then what it left down is what `ReleaseAll` names. The premises are the cases F16's fix does not cover.
+
+### 7.2 Readings
+
+22. **"Another helper process exists"** (L-5, L-6): a process that was terminated before it ever ran does not count. `TerminateProcess` is asynchronous, so for a moment it still exists, but it never runs. Waiting for its exit would block the supervisor.
+23. **"Pressed and has not released"** (H-1) is about the item in Windows, not about each connection. If two connections, or two keys of one, hold the same item, it is released when the last one lets go. This is the union of design §14 for the input arbiter of P4, for releases only.
+24. **A frame without a new image** (`LastPresentTime` 0) reports no change of the picture (H-2).
+25. **"Nothing used after `ACCESS_LOST`"** (H-2) includes `ReleaseFrame`.
+26. **Numbers that run out**: the helper ids are `u64`; when they are used up, the service stops. The text needs this, because a turn in which start after start fails would otherwise have no end.
+
+### 7.3 What was tried before the approval
+
+The formal text was tried with real bodies and proofs, which are not part of the pull request. These passed: `spawn`, `Status`, `Follower::handle`, `Supervisor::start` and `wait`, `told`, `pass_section`, `collect_locked`, `Attached`, `absolute`, `Capture::picture` and `next`, and both theorems. So their contracts can be met. The trial found six errors in the first version of the text, now corrected. Only read, not tried: `Supervisor::new`, `due` and `step`, `Injector`, `Record`, `changes`.
