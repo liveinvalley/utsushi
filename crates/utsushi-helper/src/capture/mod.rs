@@ -67,6 +67,9 @@ pub enum Msg {
     Picture {
         size: FrameSize,
         pixels: Vec<u8>,
+        /// It is the first one after a creation of the duplication, and black
+        /// in every pixel (P3 instruction §3.6).
+        black_first: bool,
     },
     /// The picture changed: `moves` were applied in order, then `dirty`
     /// changed. `patches` holds the new pixels of every move destination,

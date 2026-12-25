@@ -6,16 +6,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Windows only: on other platforms the binary is a stub and the library is
-# empty, so that the workspace still builds and tests on Linux.
+# Windows only: on other platforms the binary is a stub and the library has only
+# what is tested there, so that the workspace still builds and tests on Linux.
 [dependencies]
-utsushi = { path = "../utsushi" }
+tracing = "0.1"
+utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
 
 [target.'cfg(windows)'.dependencies]
-tracing = "0.1"
+utsushi = { path = "../utsushi" }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
-utsushi-fb = { path = "../utsushi-fb" }
 utsushi-os = { path = "../utsushi-os" }
 windows = { version = "=0.101.0", features = [
     "Wdk_Foundation",
@@ -34,5 +34,6 @@ windows = { version = "=0.101.0", features = [
 ] }
 
 [dev-dependencies]
+utsushi = { path = "../utsushi" }
 utsushi-os = { path = "../utsushi-os" }
 proptest = { version = "1", default-features = false, features = ["std"] }

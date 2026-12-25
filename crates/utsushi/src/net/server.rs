@@ -187,7 +187,9 @@ pub async fn serve(
         active: AtomicUsize::new(0),
     });
     let name = shared.config.name.clone();
-    info!(address = %listener.local_addr()?, listener = ?name, "listening");
+    // Neither the address nor `max_clients`: both are values of the
+    // configuration file.
+    info!(listener = ?name, "listening");
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -204,7 +206,7 @@ pub async fn serve(
         };
         if shared.active.fetch_add(1, Ordering::AcqRel) >= shared.config.max_clients {
             shared.active.fetch_sub(1, Ordering::AcqRel);
-            warn!(%peer, max = shared.config.max_clients, "connection refused: too many clients");
+            warn!(%peer, listener = ?name, "connection refused: too many clients");
             drop(stream);
             continue;
         }

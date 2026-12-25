@@ -13,5 +13,6 @@ mod handle;
 mod link;
 mod section;
 pub mod service;
+pub mod sessions;
 mod spawn;
 mod supervisor;

@@ -1,19 +1,35 @@
-//! The CI check of P2 instruction stage 4, on the Windows runners: the
-//! service as installed with `sc.exe`, its helper in the console session.
+//! The CI check of P2 instruction stage 4 and P3 instruction stage 5, on the
+//! Windows runners: the service as installed with `sc.exe`, its helper in the
+//! console session.
 //!
-//! 1. Create the service, start it, connect over loopback.
+//! `the_service_survives_its_helper`, with a configuration file of two
+//! listeners, `console` and `rdp:active`:
+//!
+//! 1. Create the service, start it, connect to `console` over loopback.
 //! 2. A frame arrives; pointer events move the cursor.
 //!    10 000 of them leak no handle in the helper (P2 stage 5, finding F10).
+//!    The client of `rdp:active` gets the placeholder: a runner has no RDP
+//!    session.
 //! 3. Kill the helper while the client holds Shift: the connection stays, a
 //!    frame arrives again, and the next helper releases Shift and nothing else
 //!    (finding F16).
 //! 4. Suspend the helper's threads (from this test, not a hook in the
 //!    product): the watchdog replaces it within 10 s, the connection stays,
 //!    and the log has no line about a thread that did not end.
-//! 5. Stop the service: no helper is left.
+//! 5. The client of `rdp:active` is still connected. Stop the service: no
+//!    helper is left in any session. The log says how long a reading of the
+//!    session list took.
+//!
+//! `the_console_is_shown_without_remote_desktop_services`: `TermService` is
+//! stopped, then the service started. `console` gives a frame. `TermService`
+//! and what depends on it are started again however the test ends.
+//!
+//! The list may have other sessions than the console's, and then each has a
+//! helper. So the tests look at the helper of the console's session, and at all
+//! of them only when none may be left.
 //!
 //! Needs administrator rights and a signed-in console session, so it is
-//! ignored unless asked for: CI runs it with `--ignored`. The log is written
+//! ignored unless asked for: CI runs it with `--ignored`. The logs are written
 //! to `utsushi-service-ci/` in Cargo's temporary directory for tests, which
 //! CI uploads.
 
@@ -29,6 +45,10 @@ use std::time::{Duration, Instant};
 
 use support::PASSWORD;
 use support::client::Client;
+use tokio::sync::Mutex;
+use utsushi::os::sessions;
+use utsushi_fb::placeholder::placeholder;
+use utsushi_fb::rect::FrameSize;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, POINT};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
@@ -58,6 +78,10 @@ fn sc(args: &[&str]) -> String {
     text
 }
 
+/// Held by each test: they install the same service, so one waits for the
+/// other.
+static ALONE: Mutex<()> = Mutex::const_new(());
+
 /// Stops and deletes the service when the test ends, whatever the outcome.
 struct Installed;
 
@@ -80,11 +104,9 @@ fn wait_stopped(limit: Duration) -> bool {
     false
 }
 
-fn free_port() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+/// Holds a free port until it is dropped.
+fn free_port() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").unwrap()
 }
 
 fn dir() -> PathBuf {
@@ -121,11 +143,28 @@ fn helpers() -> Vec<u32> {
     }
 }
 
-/// The one helper, waiting for it to appear (and for `not` to be gone).
+fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0;
+    // SAFETY: the out pointer is valid for the call.
+    unsafe { ProcessIdToSessionId(pid, &mut session) }.ok()?;
+    Some(session)
+}
+
+fn console() -> u32 {
+    // SAFETY: no preconditions.
+    unsafe { WTSGetActiveConsoleSessionId() }
+}
+
+/// The one helper of the console's session, waiting for it to appear (and for
+/// `not` to be gone).
 fn helper(not: Option<u32>, limit: Duration) -> u32 {
     let deadline = Instant::now() + limit;
     loop {
-        let found: Vec<u32> = helpers().into_iter().filter(|&p| Some(p) != not).collect();
+        let console = Some(console());
+        let found: Vec<u32> = helpers()
+            .into_iter()
+            .filter(|&p| Some(p) != not && session_of(p) == console)
+            .collect();
         if let [pid] = found[..] {
             return pid;
         }
@@ -287,41 +326,49 @@ async fn picture(client: &mut Client, limit: Duration, what: &str) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "installs a Windows service: needs administrator rights and a console session (CI)"]
-async fn the_service_survives_its_helper() {
-    let dir = dir();
-    let log_path = dir.join("utsushi.log");
-    let _ = std::fs::remove_file(&log_path);
+/// Writes a configuration file with the listeners `console` and `rdp`, and
+/// creates and starts the service with it. Returns their addresses.
+fn install(dir: &Path, log_path: &Path) -> (Installed, SocketAddr, SocketAddr) {
+    let _ = std::fs::remove_file(log_path);
     let password_file = dir.join("password.txt");
     std::fs::write(&password_file, [PASSWORD, b"\r\n"].concat()).unwrap();
+    // Both ports are taken before either is free again, so they differ.
+    let (first, second) = (free_port(), free_port());
+    let addresses = (first.local_addr().unwrap(), second.local_addr().unwrap());
+    drop((first, second));
+    let listener = |name: &str, bind: SocketAddr, select: &str| {
+        format!(
+            "[[listener]]\nname = '{name}'\nbind = '{bind}'\npassword_file = '{}'\nselect = ['{select}']\n",
+            password_file.display()
+        )
+    };
+    let config = dir.join("utsushi.toml");
+    let text = [
+        listener("console", addresses.0, "console"),
+        listener("rdp", addresses.1, "rdp:active"),
+    ];
+    std::fs::write(&config, text.concat()).unwrap();
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_utsushi"));
     assert!(
         exe.with_file_name(HELPER).is_file(),
         "{HELPER} next to utsushi.exe: build the workspace first"
     );
-    // SAFETY: no preconditions; out pointer valid.
-    let (console, own) = unsafe {
-        let mut own = 0;
-        let _ = ProcessIdToSessionId(GetCurrentProcessId(), &mut own);
-        (WTSGetActiveConsoleSessionId(), own)
-    };
-    eprintln!("console session {console}, this test in session {own}");
+    // SAFETY: no preconditions.
+    let own = session_of(unsafe { GetCurrentProcessId() });
+    eprintln!("console session {}, this test in {own:?}", console());
     enable_debug_privilege();
     assert!(helpers().is_empty(), "a helper is running before the test");
 
-    // 1. Create and start the service.
-    let addr = free_port();
     let bin_path = format!(
-        "\"{}\" service --bind {addr} --password-file \"{}\" --log \"{}\"",
+        "\"{}\" service --config \"{}\" --log \"{}\"",
         exe.display(),
-        password_file.display(),
+        config.display(),
         log_path.display()
     );
     sc(&["delete", SERVICE]);
     let created = sc(&["create", SERVICE, "binPath=", &bin_path, "start=", "demand"]);
     assert!(created.contains("SUCCESS"), "sc create: {created}");
-    let _installed = Installed;
+    let installed = Installed;
     let key = format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{SERVICE}");
     let reg = Command::new("reg.exe")
         .args(["add", &key, "/v", "Environment", "/t", "REG_MULTI_SZ"])
@@ -334,22 +381,87 @@ async fn the_service_survives_its_helper() {
         started.contains("START_PENDING") || started.contains("RUNNING"),
         "sc start: {started}"
     );
+    (installed, addresses.0, addresses.1)
+}
+
+/// Connects once the service listens. The client knows DesktopSize: the first
+/// helper's screen may arrive after the handshake.
+async fn connect(addr: SocketAddr, log_path: &Path) -> Client {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    // `Client::connect` panics while nobody listens.
+    while tokio::net::TcpStream::connect(addr).await.is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "nobody listens\n{}",
+            log(log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut client = match Client::connect(addr, PASSWORD).await {
+        Ok(c) => c,
+        Err(e) => panic!("handshake: {e:?}\n{}", log(log_path)),
+    };
+    client.set_encodings(&[1, 0, -223]).await;
+    client
+}
+
+/// Asks for everything, and expects the placeholder in the size it has before
+/// any session was shown.
+async fn shows_the_placeholder(client: &mut Client) {
+    client.request(false).await;
+    client.read_update().await.expect("the placeholder");
+    let still = placeholder(FrameSize::new(1024, 768)).unwrap();
+    assert_eq!((client.width, client.height), (1024, 768));
+    // The fourth byte of a pixel is nothing that a client shows.
+    let colours = |pixels: &[u8]| -> Vec<[u8; 3]> {
+        let pixels = pixels.as_chunks::<4>().0;
+        pixels.iter().map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    assert!(
+        colours(&client.frame) == colours(still.as_frame_ref().pixels()),
+        "not the placeholder"
+    );
+}
+
+/// Stops the service, and checks that no helper is left in any session. Returns
+/// the log.
+fn stop(log_path: &Path) -> String {
+    sc(&["stop", SERVICE]);
+    assert!(wait_stopped(Duration::from_secs(15)), "the service stopped");
+    let left = helpers();
+    assert!(left.is_empty(), "helpers left after the stop: {left:?}");
+    let text = log(log_path);
+    assert!(text.contains("stopped"));
+    eprintln!("log: {} lines", text.lines().count());
+    // How long the readings took (P3 instruction, stage 5).
+    let mut measured = false;
+    for line in text.lines() {
+        if line.contains("session list") {
+            eprintln!("{line}");
+            measured |= line.contains("longest_us=");
+        }
+    }
+    assert!(measured, "the time of the readings is in the log");
+    text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "installs a Windows service: needs administrator rights and a console session (CI)"]
+async fn the_service_survives_its_helper() {
+    let _alone = ALONE.lock().await;
+    let dir = dir();
+    let log_path = dir.join("utsushi.log");
+
+    // 1. Create and start the service.
+    let (_installed, addr, rdp_addr) = install(&dir, &log_path);
     let first = helper(None, Duration::from_secs(15));
+    // The service asks for the protocol of a connected session other than the
+    // console's, and a runner has none. So the call is made here.
+    assert_eq!(sessions::protocol(console()).unwrap(), 0, "the console");
     eprintln!("helper {first}");
 
     // 2. A frame, and the pointer.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut client = loop {
-        match Client::connect(addr, PASSWORD).await {
-            Ok(c) => break c,
-            Err(_) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(200)).await
-            }
-            Err(e) => panic!("handshake: {e:?}\n{}", log(&log_path)),
-        }
-    };
-    // DesktopSize: the first helper's screen may arrive after the handshake.
-    client.set_encodings(&[1, 0, -223]).await;
+    let mut client = connect(addr, &log_path).await;
     client.request(false).await;
     let _ = tokio::time::timeout(Duration::from_secs(12), client.read_update()).await;
     picture(&mut client, Duration::from_secs(30), "first picture").await;
@@ -367,6 +479,10 @@ async fn the_service_survives_its_helper() {
     eprintln!("helper handles: {before} before 10 000 pointer events, {after} after");
     // A leak would be one for each event; the other threads open a few.
     assert!(after < before + 100, "handles: {before}, then {after}");
+
+    // No RDP session: the binding to none.
+    let mut waiting = connect(rdp_addr, &log_path).await;
+    shows_the_placeholder(&mut waiting).await;
 
     // 3. Kill the helper.
     client.key(0xffe1, true).await;
@@ -406,13 +522,110 @@ async fn the_service_survives_its_helper() {
         "a thread did not end"
     );
 
-    // 5. Stop the service.
+    // 5. The other client is still there. Stop the service.
+    shows_the_placeholder(&mut waiting).await;
+    assert!(!text.contains("closing"), "a connection was closed");
+    drop((client, waiting));
+    let text = stop(&log_path);
+    assert!(text.contains("session appeared"));
+}
+
+/// Runs a PowerShell script; its output, or `Err` with what it printed.
+fn powershell(script: &str) -> Result<String, String> {
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("$ErrorActionPreference = 'Stop'; {script}"))
+        .output()
+        .expect("powershell.exe");
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        let error = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{script}: {text} {}", error.trim()))
+    }
+}
+
+/// `Running`, `Stopped` and so on.
+fn status(service: &str) -> String {
+    powershell(&format!("(Get-Service {service}).Status")).unwrap()
+}
+
+/// `TermService`, stopped. Dropping it starts again what ran before, whatever
+/// the outcome of the test, also if only a part could be stopped.
+struct WithoutTermService {
+    /// `TermService` first, then what depends on it.
+    ran: Vec<String>,
+}
+
+impl WithoutTermService {
+    fn stop() -> Self {
+        let ran = powershell(
+            "$s = Get-Service TermService; \
+             @($s) + @($s.DependentServices) | Where-Object Status -eq Running | ForEach-Object Name",
+        )
+        .unwrap();
+        let ran: Vec<String> = ran.lines().map(|l| l.trim().to_owned()).collect();
+        eprintln!("running before: {ran:?}");
+        let this = Self { ran };
+        let stopped = powershell(
+            "Stop-Service TermService -Force; \
+             (Get-Service TermService).WaitForStatus('Stopped', '00:00:30')",
+        );
+        if let Err(e) = stopped {
+            panic!("the runner does not let TermService be stopped: {e}");
+        }
+        assert_eq!(status("TermService"), "Stopped");
+        this
+    }
+}
+
+impl Drop for WithoutTermService {
+    fn drop(&mut self) {
+        for service in &self.ran {
+            let started = powershell(&format!(
+                "Start-Service {service}; \
+                 (Get-Service {service}).WaitForStatus('Running', '00:00:30')"
+            ));
+            match started {
+                Ok(_) => eprintln!("{service} runs again"),
+                Err(e) => eprintln!("{service} was not started again: {e}"),
+            }
+        }
+    }
+}
+
+/// "If Remote Desktop Services is not running, calls to
+/// WTSQuerySessionInformation fail"; what the enumeration does then is on no
+/// page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "stops TermService and installs a Windows service (CI)"]
+async fn the_console_is_shown_without_remote_desktop_services() {
+    let _alone = ALONE.lock().await;
+    let dir = dir();
+    let log_path = dir.join("utsushi-without-termservice.log");
+
+    let without = WithoutTermService::stop();
+    let ran = without.ran.clone();
+    // Shown, not checked: the page says that it fails.
+    let protocol = sessions::protocol(console());
+    eprintln!("the protocol of the console's session without TermService: {protocol:?}");
+    let (installed, addr, _) = install(&dir, &log_path);
+    let mut client = connect(addr, &log_path).await;
+    client.request(false).await;
+    let _ = tokio::time::timeout(Duration::from_secs(12), client.read_update()).await;
+    picture(&mut client, Duration::from_secs(30), "without TermService").await;
+    // Nothing started it meanwhile, or this would show nothing.
+    assert_eq!(status("TermService"), "Stopped");
     drop(client);
-    sc(&["stop", SERVICE]);
-    assert!(wait_stopped(Duration::from_secs(15)), "the service stopped");
-    let left = helpers();
-    assert!(left.is_empty(), "helpers left after the stop: {left:?}");
-    let text = log(&log_path);
-    assert!(text.contains("stopped"));
-    eprintln!("log: {} lines", text.lines().count());
+    let text = stop(&log_path);
+    assert!(
+        !text.contains("reading the session list failed"),
+        "the enumeration needs TermService"
+    );
+    drop(installed);
+    drop(without);
+    for service in ran {
+        assert_eq!(status(&service), "Running", "{service} runs again");
+    }
 }

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use utsushi::helper::{Outbox, Sent};
 use utsushi_fb::damage::Move;
-use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{Backend, Desktop, HelperMessage, MAX_CURSOR_BUFFER};
 use utsushi_ipc::layout::{
@@ -29,6 +28,7 @@ use super::section::Mapped;
 use super::{EXIT_QUEUE_FULL, exit};
 use crate::capture::{self, Halt, Msg, Output, TICK_INTERVAL};
 use crate::input::InputCounts;
+use crate::pending::{Pending, Publish};
 
 /// How often the summary line is logged.
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
@@ -75,13 +75,10 @@ pub struct Publisher {
     heartbeat: Arc<AtomicU64>,
     mutex: Mutex,
     event: Event,
-    /// The captured picture, rows packed.
-    frame: Option<(FrameSize, Vec<u8>)>,
+    pending: Pending,
     target: Option<Target>,
     /// The size last reported with `Resized`.
     reported: Option<FrameSize>,
-    dirty: Vec<Rect>,
-    full: bool,
     /// Between `StartCapture` and `StopCapture`.
     capturing: bool,
     /// No picture has been published yet: capture runs until one has, so
@@ -109,11 +106,9 @@ impl Publisher {
             heartbeat,
             mutex,
             event,
-            frame: None,
+            pending: Pending::default(),
             target: None,
             reported: None,
-            dirty: Vec::new(),
-            full: true,
             capturing: false,
             first: true,
             closed: false,
@@ -151,7 +146,7 @@ impl Publisher {
                 debug!("stop capture");
                 self.capturing = false;
             }
-            Command::RequestFull => self.full = true,
+            Command::RequestFull => self.pending.everything(),
             Command::Shutdown => self.closed = true,
         }
     }
@@ -221,7 +216,7 @@ impl Publisher {
             writer: SectionWriter::new(layout),
             layout,
         });
-        self.full = true;
+        self.pending.everything();
         self.publish();
     }
 
@@ -234,59 +229,27 @@ impl Publisher {
         self.push(HelperMessage::Error { code, text });
     }
 
-    /// Publishes what changed, if there is a section of the picture's size.
-    /// Otherwise everything is published once there is.
+    /// Publishes what is pending, if anything is and there is a section of the
+    /// picture's size. A black first picture stays pending for a while.
     fn publish(&mut self) {
-        let (Some((size, pixels)), Some(target)) = (&self.frame, &mut self.target) else {
-            self.full = true;
-            self.dirty.clear();
+        let section = self.target.as_ref().map(|t| t.layout.size());
+        let Some(Publish { frame, dirty }) = self.pending.take(section, Instant::now()) else {
             return;
         };
-        if target.layout.size() != *size {
-            self.full = true;
-            self.dirty.clear();
+        let Some(target) = &mut self.target else {
             return;
-        }
-        if !self.full && self.dirty.is_empty() {
-            return;
-        }
-        let dirty = if self.full {
-            vec![size.full()]
-        } else {
-            std::mem::take(&mut self.dirty)
         };
-        let source = FrameRef::new(pixels, *size, size.width as usize * 4)
-            .expect("the picture holds width * height pixels");
         let mem = target.mapped.memory();
         let writer = &mut target.writer;
-        if let Err(wait) = self.mutex.locked(|| writer.publish(mem, &source, &dirty)) {
+        if let Err(wait) = self.mutex.locked(|| writer.publish(mem, &frame, &dirty)) {
             warn!(wait, "waiting for the section's mutex failed");
             return;
         }
         self.event.set();
-        self.full = false;
-        self.dirty.clear();
         self.first = false;
         self.counts.publishes += 1;
         self.counts.rects += dirty.len() as u64;
-    }
-
-    /// Copies a packed patch into `rect` of the picture. `false` if it does
-    /// not fit, and then nothing is written.
-    fn write(&mut self, rect: Rect, patch: &[u8]) -> bool {
-        let Some((size, pixels)) = &mut self.frame else {
-            return false;
-        };
-        let row = rect.w as usize * 4;
-        if !rect.is_inside(*size) || patch.len() != row * rect.h as usize {
-            return false;
-        }
-        let stride = size.width as usize * 4;
-        for (y, line) in patch.chunks_exact(row.max(1)).enumerate() {
-            let start = (rect.y as usize + y) * stride + rect.x as usize * 4;
-            pixels[start..start + row].copy_from_slice(line);
-        }
-        true
+        self.pending.published();
     }
 
     fn summary(&mut self) {
@@ -323,10 +286,15 @@ impl Publisher {
 impl Output for Publisher {
     fn send(&mut self, msg: Msg) -> Result<(), Halt> {
         match msg {
-            Msg::Picture { size, pixels } => {
-                self.frame = Some((size, pixels));
-                self.full = true;
-                self.dirty.clear();
+            Msg::Picture {
+                size,
+                pixels,
+                black_first,
+            } => {
+                let now = Instant::now();
+                self.pending.picture(size, pixels, black_first, now);
+                // At once, also if the picture is held back: the section is
+                // then there when it is published.
                 if self.reported != Some(size) {
                     info!(width = size.width, height = size.height, "screen size");
                     self.reported = Some(size);
@@ -345,15 +313,7 @@ impl Output for Publisher {
                 // Moves become damage (ADR-007, amended 2026-12-21).
                 self.counts.moves += moves.len() as u64;
                 let rects: Vec<Rect> = moves.iter().map(Move::dst).chain(dirty).collect();
-                for (rect, patch) in rects.iter().zip(&patches) {
-                    if !self.write(*rect, patch) {
-                        // The capture thread never sends this; if it did,
-                        // the whole picture keeps the service right.
-                        warn!(?rect, "patch outside the picture; publishing everything");
-                        self.full = true;
-                    }
-                }
-                self.dirty.extend(rects);
+                self.pending.change(rects, &patches, Instant::now());
                 self.publish();
             }
             Msg::Cursor(shape) => {
@@ -380,9 +340,9 @@ impl Output for Publisher {
     fn tick(&mut self) -> Result<(), Halt> {
         self.beat();
         self.commands();
-        if self.full {
-            self.publish();
-        }
+        // What could not be published before, and a black first picture whose
+        // time is over.
+        self.publish();
         self.summary();
         self.halt()
     }
@@ -401,10 +361,9 @@ impl Output for Publisher {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => self.closed = true,
             }
-            // A section can arrive while idle; it gets the last picture.
-            if self.full {
-                self.publish();
-            }
+            // A section can arrive while idle; it gets the last picture. And
+            // the time of a black first picture can end.
+            self.publish();
             // The last client's releases may be refused after it has left.
             self.summary();
         }
