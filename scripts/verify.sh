@@ -7,6 +7,10 @@
 # ADR-015). For such a crate Verus only checks the specifications
 # (`--no-verify`) and Kani only compiles the harnesses (`--only-codegen`).
 # Nothing is proved for it, and the script says so.
+#
+# `proofs-pending-modules = ["a::b", ...]` says the same of some modules of a
+# Verus crate, each with its submodules: Verus checks the specifications of the
+# whole crate and proves every other module.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,22 +30,54 @@ if [ -z "${VERUS_Z3_PATH:-}" ]; then
   export VERUS_Z3_PATH
 fi
 
-# Workspace packages as "<name> <verus> <pending>" lines.
+# Workspace packages as "<name> <verus> <pending> <partly pending>" lines.
 packages="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c '
 import json, sys
 for p in json.load(sys.stdin)["packages"]:
     meta = p.get("metadata") or {}
     verus = (meta.get("verus") or {}).get("verify") is True
     pending = (meta.get("utsushi") or {}).get("proofs-pending") is True
-    print(p["name"], int(verus), int(pending))
+    partly = bool((meta.get("utsushi") or {}).get("proofs-pending-modules"))
+    print(p["name"], int(verus), int(pending), int(partly and not pending))
 ')"
 
+# The Verus arguments that prove every module of package $1 but the pending ones.
+proved_modules() {
+  cargo metadata --no-deps --format-version 1 --locked | python3 -c '
+import json, pathlib, sys
+p = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1])
+pending = p["metadata"]["utsushi"]["proofs-pending-modules"]
+src = pathlib.Path(p["manifest_path"]).parent / "src"
+modules = set()
+for f in src.rglob("*.rs"):
+    parts = f.relative_to(src).with_suffix("").parts
+    if parts[-1] == "mod":
+        parts = parts[:-1]
+    # Unit tests are not in the build that Verus sees.
+    if parts[-1] not in ("lib", "tests"):
+        modules.add("::".join(parts))
+for m in pending:
+    if m not in modules:
+        sys.exit(f"proofs-pending-modules: no module {m} in {sys.argv[1]}")
+if "fn " in (src / "lib.rs").read_text():
+    print("--verify-root")
+for m in sorted(modules):
+    # A mod.rs holds only declarations; Verus knows no module without code.
+    f = src.joinpath(*m.split("::"))
+    if not f.with_suffix(".rs").exists() and "fn " not in (f / "mod.rs").read_text():
+        continue
+    if not any(m == q or m.startswith(q + "::") for q in pending):
+        print("--verify-only-module", m, sep="\n")
+' "$1"
+}
+
 exclude=()
+partly=()
 kani_packages=()
 pending=()
 pending_kani=()
 pending_verus=()
-while read -r name is_verus is_pending; do
+while read -r name is_verus is_pending is_partly; do
   if [ "$is_pending" = 1 ]; then
     pending+=("$name")
     exclude+=(--exclude "$name")
@@ -49,15 +85,30 @@ while read -r name is_verus is_pending; do
     if [ "$is_verus" = 1 ]; then pending_verus+=("$name"); fi
   else
     kani_packages+=(-p "$name")
+    if [ "$is_partly" = 1 ]; then partly+=("$name"); fi
   fi
 done <<<"$packages"
 
 # A target directory per tool keeps their artefacts away from normal builds.
 echo "== Verus"
-cargo verus verify --workspace "${exclude[@]}" --locked --check-toolchain --target-dir target/verus
+# `verify` also verifies every dependency, so it fails on one with pending
+# proofs; `focus` verifies the packages named, but not vstd.
+command=verify
+if [ "$(( ${#pending[@]} + ${#partly[@]} ))" -gt 0 ]; then command=focus; fi
+verus_exclude=("${exclude[@]}")
+for name in "${partly[@]}"; do verus_exclude+=(--exclude "$name"); done
+cargo verus "$command" --workspace "${verus_exclude[@]}" --locked --check-toolchain --target-dir target/verus
+for name in "${partly[@]}"; do
+  echo "== Verus, specifications of every module: $name"
+  cargo verus focus -p "$name" --locked --check-toolchain --target-dir target/verus -- --no-verify
+  echo "== Verus, every module without pending proofs: $name"
+  arguments="$(proved_modules "$name")"
+  mapfile -t arguments <<<"$arguments"
+  cargo verus focus -p "$name" --locked --check-toolchain --target-dir target/verus -- "${arguments[@]}"
+done
 for name in "${pending_verus[@]}"; do
   echo "== Verus, specifications only (proofs pending): $name"
-  cargo verus verify -p "$name" --locked --check-toolchain --target-dir target/verus -- --no-verify
+  cargo verus focus -p "$name" --locked --check-toolchain --target-dir target/verus -- --no-verify
 done
 
 echo "== Kani"
@@ -66,4 +117,7 @@ if [ "${#pending[@]}" -gt 0 ]; then
   echo "== Kani, harnesses compiled only (proofs pending): ${pending[*]}"
   cargo kani "${pending_kani[@]}" --only-codegen --target-dir target/kani
   echo "NOTE: proofs pending, nothing proved for: ${pending[*]}"
+fi
+if [ "${#partly[@]}" -gt 0 ]; then
+  echo "NOTE: proofs pending for some modules (proofs-pending-modules) of: ${partly[*]}"
 fi

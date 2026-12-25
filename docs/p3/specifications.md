@@ -1,0 +1,227 @@
+# P3 specifications
+
+Version 1.0 (2026-12-25), P3 stage 1. For approval by the Owner (design §14.1, ADR-015).
+
+This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
+
+## 1. What is fixed by approval
+
+As in the [P1](../p1/specifications.md) §1 and [P2](../p2/specifications.md) §1 specifications: public types and signatures, `requires` and `ensures`, every `open spec fn`, the statements of lemmas, the constants, and every method of a trait. In addition, the contracts of the private functions `start`, `due` and `wait` of the supervisor are fixed, because parts of L-8 are said only there.
+
+Not fixed: bodies, proofs, private fields, `closed spec fn` bodies. `Known` in `helper/refused.rs` is a placeholder for private fields.
+
+Two places hold new text beside approved text that the product still runs:
+
+| New text | Takes the place of | In stage |
+|---|---|---|
+| `utsushi-os/src/service/several/` | `service/os.rs`, `spawn.rs`, `supervisor.rs` | 3 |
+| `utsushi-os/src/helper/refused.rs` | `Injector` and `InputOs` of `helper/input.rs` | 3 |
+
+Until then P2's text stays, and stays proved. `service/several/compare.rs` goes away with P2's text.
+
+## 2. The reading and the registry
+
+### 2.1 One reading
+
+`utsushi-session/src/reading.rs`. Made by `ServiceOs::read_sessions`, in this order:
+
+| Field | From | Notes |
+|---|---|---|
+| `Reading::console` | `WTSGetActiveConsoleSessionId` | `0xFFFFFFFF` is `None` |
+| `SessionInfo::id` | `WTSEnumerateSessionsExW`, `SessionId` | An id that comes twice counts once, the first time |
+| `state` | the same, `State` | `WTSActive`, `WTSConnected`, `WTSDisconnected`; all else is `Other` |
+| `user` | the same, `pUserName`, `pDomainName` | "If no user is logged on to the session, the string contains NULL": `None`. Folded (§3.1) |
+| `protocol` | `WTSQuerySessionInformationW(WTSClientProtocolType)`: 0 console, 2 RDP, else `Unknown` | Asked only for a connected session other than the console's |
+
+- **The `Ex` form** gives state and user name in one call, so the state and the user of a session are from the same moment.
+- **The protocol is not asked where the answer is known or not used.** The session that `WTSGetActiveConsoleSessionId` names is the console's by definition. A disconnected session reports the console protocol whatever it was (P0, B). It also makes the console's helper independent of a query that fails: "If Remote Desktop Services is not running, calls to WTSQuerySessionInformation fail".
+- **A query that fails** leaves its session out of the reading (instruction §3.1).
+- **An enumeration that fails** gives no reading: §5.3.
+
+`interactive`: the state is active, connected or disconnected, and the id is neither 0 nor `0xFFFFFFFF`.
+
+### 2.2 The registry
+
+`registry.rs`. One `Entry` for each interactive session within the limit:
+
+| Field | Meaning |
+|---|---|
+| `key` | Names the entry; never used again. A binding holds the key, so a new session with an old id is not taken for the old one. |
+| `id` | The session id |
+| `kind` | `Console` or `Rdp`: recorded while connected, kept while disconnected. `Unknown` until first seen connected. |
+| `connected` | Active or connected |
+| `user` | As in the reading |
+| `since` | The time of the reading that first showed it connected in this way |
+
+- **Order of connecting**: by `since`, then by id. All sessions of the first reading have the same time, so they are ordered by id.
+- **The limit is decided once**, by the supervisor (`publish(reading, admitted, now)`); the registry takes the sessions it admits. So the sessions with a helper and the sessions a selector can match are the same. A session keeps its place while it is in the list; places that become free go to the others in the order of the list.
+- **End of an entry**: a reading without its id, or `Registry::signed_out` (`News::SignedOut`: a logoff arrived and the helper has exited, in either order).
+
+## 3. Selectors and the configuration file
+
+### 3.1 Selectors
+
+```
+selector  = "console" | "rdp:active" | "rdp:user=" user | "session=" id
+user      = [ domain "\" ] name          split at the first "\"; no part empty
+id        = decimal digits, 1 to 4294967294
+```
+
+No spaces, and lower case for the fixed words. Names are compared after folding with Rust's `str::to_lowercase`, one function for the file and for the reading. The verified code compares folded names for equality. An empty `select` list stops the service.
+
+### 3.2 The file
+
+TOML 1.0, UTF-8. At the top level only `[[listener]]`, at least one.
+
+| Key | Type | Default | Refused |
+|---|---|---|---|
+| `name` | string | required | empty; the same as another listener's |
+| `bind` | string, `address:port` | required | not an address and port; the same as another listener's |
+| `password_file` | string | required | not readable; no password in it |
+| `select` | array of selectors | `["console"]` | empty; a selector that cannot be read |
+| `rebind` | `"follow"` or `"on_connect"` | `"follow"` | anything else |
+| `monitor` | `"all"`, `"primary"` or an integer ≥ 0 | `"all"` | anything else |
+| `max_clients` | integer ≥ 1 | 8 | 0 or negative |
+| `trusted_sources` | array of IP addresses | `[]` | not an address |
+
+Any other key stops the service. Each message names the listener (by its name, or by its place in the file if it has none) and the key. It never has a value of the file or the content of a password file. `name` is also the desktop name that clients see.
+
+## 4. The binding (`binding.rs`)
+
+`selection` is S-1's choice from the registry as it is now: a session or none.
+
+| `rebind` | Clients | Input | Binding afterwards |
+|---|---|---|---|
+| `follow` | any | the registry changed | `selection` |
+| `follow` | any | a client connects or leaves | unchanged |
+| `on_connect` | 0 | the registry changed | none (unchanged) |
+| `on_connect` | 0 | a client connects | `selection` |
+| `on_connect` | ≥ 1 | a client connects | unchanged |
+| `on_connect` | ≥ 1 | the registry changed, the bound entry is still in it | unchanged, also while disconnected |
+| `on_connect` | ≥ 1 | the registry changed, the bound entry is gone | none |
+| `on_connect` | ≥ 2 | a client leaves | unchanged |
+| `on_connect` | 1 | the client leaves | none |
+
+The clients move when the key of the bound entry changes (the result of `registry_changed`), not when only the matching selector does.
+
+## 5. Several helpers (`utsushi-os`, `service/several/`)
+
+### 5.1 What the supervisor tells which `Follower`
+
+`Follower`, `follower_step` and its proofs are P2's, unchanged. There is one *slot* for each session within the limit: session, `Follower`, helper, wake time.
+
+| What happened | Every slot is told | Then the slot concerned |
+|---|---|---|
+| A second passed, a start is due, or a start failed | `Console(here)` | `Time` if its wake time has come; `StartFailed` if its start failed |
+| `WTS_SESSION_LOGON` / `LOGOFF` of session *s* | `Console(here)` | *s*: `Logon` / `Logoff` |
+| Any other notification | `Console(here)` | — |
+| Exit of a helper | `Console(here)` | that helper's: `Exited` |
+| Fault of a helper | — | that helper's: `Fault` |
+| Late report of an earlier helper, or stop | — | — |
+
+`here` is `Some(s)` if the list, read after the event, has session *s*, else `None`. The formal text is `told`, one session at a time.
+
+- **A new session** gets a slot with a new `Follower`, and so its helper at once, if fewer than 16 slots are in use.
+- **A slot is dropped** when its session is not in the list and it has no helper. While the terminated helper of a session that is gone has not exited, its slot still counts toward the limit. So there are never more than 16 helpers.
+
+### 5.2 Stop, and ids used up
+
+At stop every helper gets `Shutdown`, and all share one wait of 2 s. If the ids are used up while helpers run, the service stops itself by the same path (`ServiceOs::stop`). P2 needed no such path, because no helper ran then.
+
+### 5.3 A reading that fails
+
+P2's console reading could not fail; `WTSEnumerateSessionsExW` can. Taking a failure for an empty list would end every helper. So:
+
+- the list stays as it was, and no helper is ended because of the failure;
+- no start is made (`reading` is `None`); a start that a follower asks for is a failed start;
+- the next reading is made within 1 s. A start that is due waits for it (`nothing_overdue`), so the loop does not spin.
+
+This is an exception to the words of L-8, "the one in use is never older than 1 s": it holds from one reading that succeeds to the next. It needs the Owner's approval (stage 1 report, question 1).
+
+### 5.4 Comparison with P2
+
+Applied to a list with one session, the console's. `compare.rs` maps the new state to P2's and **proves** each row with P2's own predicates.
+
+| Assertion | P2 | P3 | Result | Lemma |
+|---|---|---|---|---|
+| L-4, at a start | session = the console reading, not `0xFFFFFFFF` | session interactive in the reading | At least as strong (also excludes 0) | `l4_says_what_p2_said` |
+| L-5, at a start | no helper that could run | none in this session | Equal, if no helper of another session is left (difference 2) | `l5_says_what_p2_said` |
+| L-5, after stop | `all_ended` | the same | Equal | `l5_after_stop_says_what_p2_said` |
+| L-8, at a wait | `l8_may_wait` | the same | Equal | `l8_at_a_wait_says_what_p2_said` |
+| L-5, L-6, L-8, between two steps | `following` | `following`, one slot or none | At least as strong | `l8_says_what_p2_said` |
+| L-8, the back-off | `follower_ok`, `follower_step`, the theorem on sign-outs | the same text, for each session | Equal | — |
+| L-1, L-2, L-3, L-6 | | the same text over the new `World` | Equal; P2's body of `spawn` is proved against it unchanged | — |
+
+*Added* in P3:
+
+- `l8_an_event_elsewhere_changes_nothing` (proved): an event about another session changes neither the back-off nor the mark of a session, and neither starts nor ends a helper that runs there.
+- `slot_ok`: a helper whose session is not in the list *was terminated*, not only "is being stopped".
+- `step` returns `true` after stop only while a helper is left.
+
+**What P2 said and P3 does not:**
+
+1. *Meant (instruction, stage 1):* a helper is no longer ended when the console leaves its session.
+2. While the helper of a session that is gone is ending, another session may already get its helper. P2 waited for the exit, because it allowed one helper in all.
+3. A console session that Windows lists in another state than active, connected or disconnected, or does not list, gets no helper. P2 did not look at the list.
+4. The exception of §5.3.
+5. The restart state ends with the session; P2's went over to the console's next session.
+
+L-7 keeps its text; `read_sessions` takes the `Accepting` that `read_console` took. L-9, L-10 and H-3 are untouched.
+
+## 6. Threads with two helpers
+
+`╎` separates what belongs to one helper. All edges inside a column are those of P2 specifications §5, with the same rules.
+
+```
+             SESSION 1                         ╎                 SESSION 2
+ helper 1 ══ pipes ══ reader 1, writer 1       ╎      helper 2 ══ pipes ══ reader 2, writer 2
+          ── section, mutex ── frame thread 1  ╎               ── section, mutex ── frame thread 2
+                  │ hub 1          ▲ queue 1   ╎                        │ hub 2          ▲ queue 2
+                  ▼                │ send()    ╎                        ▼                │ send()
+ ─────────────────┴────────────────┴───── connection tasks ─────────────┴────────────────┴─────────
+                                   ▲ "bound to" (latest value)
+                                   │
+ supervisor ── publish ──▶ registry and bindings (one lock, held for a computation only)
+ watchdog   ── its 1 s timer; reads counters; send(), terminate()
+```
+
+| Edge between the two sides | Can it wait? | Why it joins no cycle |
+|---|---|---|
+| Watchdog, for both helpers | Only on its timer | `send` and `terminate` do not block; the lock on the list of watched helpers is held to read it. |
+| Supervisor, for both | On its event queue, with a time-out | It waits for no helper. |
+| Supervisor → registry and bindings | On the lock | Held for one computation (S-1 to S-3), with no call to Windows, a pipe or a queue under it. |
+| Connection task → its session | On the hub it is bound to | The wait also ends when the binding changes. A move sends `ConnectionClosed` with `send`, which never blocks. |
+| Connection task → its old and new session | Never both | It leaves the old hub before it waits on the new one. |
+
+So a helper that hangs with its mutex stops its own frame thread and nobody else's, until the watchdog ends it.
+
+**The edge that remains** is the supervisor's own Windows calls. If `CreateProcessAsUserW` for one session or a `WTS…` call does not return, no other helper is started, ended or followed meanwhile. Pictures, input and the watchdog go on. No page bounds these calls. P2 has the same edge for its one session (assumption A8: none hung); new are the calls of the reading, whose time CI measures (instruction, stage 5).
+
+**Several outputs (stage 6)** put several capture threads into one helper. The heartbeat counter must then stand still if *any* of them does.
+
+## 7. Properties
+
+| Id | Where | How the formal text expresses the words |
+|---|---|---|
+| S-1 | `select.rs`: `selection`, ensured by `choose_session` | The entry is in the registry and connected; no earlier selector of the list matches any entry; every other entry the selector matches became connected earlier. *Added*: proved that at most one answer satisfies this (`s1_the_selection_is_unique`). |
+| S-2 | `registry.rs`: `registry_ok`, `applied`, `removed`; `reading.rs`: `interactive` | A session is in the registry exactly if it is interactive in the reading and admitted. `entry_after` says each field from the entry before and the reading. *Added*: keys are never used again; `signed_out` removes that entry only. |
+| S-3 | `binding.rs`: `binding_ok`, `after_change`, `after_open`, `after_close` | The table of §4. `binding_ok` is ensured by every call against the registry of that moment. |
+| L-4, L-5, L-8 | `service/several/` | §5 |
+| H-1 | `helper/refused.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
+| H-2, each output | `helper/capture.rs` | P2's text, unchanged |
+| H-2, the frame | `helper/outputs.rs` | `arranged`: every place lies inside the frame, in mathematical integers, and the frame is no larger than needed. `Composed::draw`: every pixel that the picture renews is in the damage at its turned place. `composed_ok`: a pixel that no output covers is black. *Added*: the pixels drawn are those of the picture, nothing else changes, and nothing else is damage. |
+
+**Tool: Verus for all of them**, also for the arithmetic of rotation, where the instruction left Kani open. A trial body of `turn` was proved without help, for every size and rectangle; Kani would need bounds.
+
+## 8. Readings
+
+Continues the numbers of P2 specifications §7.2.
+
+27. **"Became connected last"** (S-1, S-2): a session that goes from the console to RDP, or back, without being seen disconnected becomes connected anew. The words of S-2 say that a session that stays connected keeps its time. Taken literally, a user who takes over the console session by RDP would count as connected since the console logon, and `rdp:active` could prefer an older RDP connection.
+28. **`rdp:user` with several sessions** of that user: the one connected last, as for `rdp:active`.
+29. **`on_connect` with no match**: the clients see the placeholder until the last one leaves, also if a session appears meanwhile. S-3 allows no change but to none.
+30. **An entry that ended by a logoff** comes back as a new entry if the next reading still has the id, since S-2 asks for exactly the sessions of the reading. For the second or so that Windows still lists a session that signs out, `follow` can show it. The mark in the `Follower` still keeps a helper from being started there.
+31. **"Black"** (H-2): all four bytes 0.
+32. **A rotated output's rectangles** are in the coordinates of the surface, and 90° turns clockwise. No page says either; both are as in Microsoft's sample (assumption A10).
+33. **A surface whose size is not that of its output** (a mode change under way) is not drawn; the outputs are read again.
+34. **Outputs that do not fit** in 16384 × 16384, the limit of the section: `arrange` returns `None`. The helper then captures the primary output only and logs it (stage 6). Five 4K monitors in a row are too wide.

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
+utsushi-session = { path = "../utsushi-session" }
 # Must match the Verus release in .devcontainer/install-verification-tools.sh.
 vstd = "=0.0.0-2026-12-06-0432"
 
@@ -19,6 +20,15 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # Marks the crate for scripts/verify.sh.
 [package.metadata.verus]
 verify = true
+
+# P3 stage 1: specifications without proofs. Stage 3 removes the first two,
+# stage 6 the last.
+[package.metadata.utsushi]
+proofs-pending-modules = [
+    "service::several::supervisor",
+    "helper::refused",
+    "helper::outputs",
+]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

@@ -582,6 +582,7 @@ dependencies = [
  "proptest",
  "utsushi-fb",
  "utsushi-ipc",
+ "utsushi-session",
  "vstd",
 ]
 
@@ -606,6 +607,9 @@ dependencies = [
 [[package]]
 name = "utsushi-session"
 version = "0.0.0"
+dependencies = [
+ "vstd",
+]
 
 [[package]]
 name = "verif-probe"
