@@ -168,7 +168,27 @@ Writing L-1 to L-10 and H-1 to H-3 as formal text (ADR-019, [specifications.md](
 | F24 | A refused `RUNNING` report is ignored. | `os/service.rs` (`set_status`) | L-7 | The console is followed without notifications | Stop as a failure |
 | F25 | `RowPitch` is used without a check that a row fits. | helper `capture/dxgi.rs` (`read_rects`) | H-2 | A read outside the mapping, if a driver gave a smaller pitch | Check it; an error otherwise |
 
-**A fourth case that F16's fix does not cover** (§2.5): a new helper that dies before it carries out `ReleaseAll`. The service forgets what was left down when it queues the message, so nobody releases it. H-1 as worded is about releases without a press, and holds. To cover it, the helper would have to confirm the message, a further change of the protocol. *Left as it is (Owner, 2026-12-25).*
+**A fourth case that F16's fix did not cover** (§2.5): a new helper that dies before it carries out `ReleaseAll`. The service forgot what was left down when it queued the message, so nobody released it. H-1 as worded is about releases without a press, and held. *Left as it was on 2026-12-25, then narrowed the same day by (E) below (Owner).*
+
+The release and its record cannot happen at once, so each way leaves a moment in which a release is lost or made twice. Four ways were compared:
+
+| | Way | Covers | Does not cover | Cost |
+|---|---|---|---|---|
+| A | Leave it | — | Every early death. With starts that fail one after another, the first one loses the record. | None |
+| **E** | **A helper that ends before its `Hello` is taken not to have run: its `ReleaseAll` is kept for the next one, and what was queued after it is forgotten.** | A death before `Hello`: a process that never reaches `main`, the watchdog's "no hello", a console change right after the start. On hardware `Hello` came 58 to 89 ms after the start (4 starts). | A death between `Hello` and the release (some ms, not measured). An input thread that could not be started or does not run: `Hello` is sent before it starts. | Service only; no change of the protocol or of the formal text. Not proved: tests. |
+| B | The helper confirms `ReleaseAll` with a message of its own | What E covers, and the two cases E does not | A death after the release and before the confirmation: released twice | Codec version 3; the formal text and proofs of `utsushi-ipc` |
+| F | The helper counts the input messages it carried out in shared memory that outlives it; the service releases what was held after that many | What B covers, and the first case of §2.5 (input on its way to a helper that hung): no other way does | The message being carried out at the death | A section of its own and a fifth inherited handle (the frame section does not exist yet at the start); the contract of `create_suspended` (L-3), `Record` and the theorem of H-1 change; the service keeps the messages not yet counted |
+
+**Chosen: E.** The early deaths that happen are before `Hello`, and E costs least. B pays a protocol change for some milliseconds. **F stays a candidate**: it is the only one that also covers a hung helper, which is likelier than the fourth case. To be weighed if that is seen on hardware.
+
+What E adds:
+
+- The decision is made when the helper has exited and its reader thread has read everything, not when its queue was found full.
+- A release twice, if a helper carried out `ReleaseAll` and died before its `Hello` was written or read. Both must happen within the same milliseconds.
+- While no helper can be started, the kept `ReleaseAll` gets older. If the person at the machine presses and releases one of its keys meanwhile, the release that follows has no press. This was so before for the time until the next start; now for as long as starts fail.
+- Tests: `helper/sink.rs` (kept over two helpers without `Hello`, sent once to one that said it; a full queue does not decide), `utsushi-helper/tests/release.rs` (with the real injector: nothing stays down and nothing is released without a press, for random input).
+
+**A fifth case, found in this comparison, open.** If Windows refuses a release of `ReleaseAll` (`SendInput` inserts fewer), the helper keeps the item as left down, but tries again only when it ends with the service. Until then it stays down. None of A to F changes this. How often `SendInput` refuses right after a start is not known.
 
 ## 3. Constraint tables
 

@@ -293,10 +293,11 @@ impl ServiceOs for WinOs {
                 *lock(&self.watch) = Some(Watched {
                     id,
                     sender: started.sender.clone(),
-                    heartbeat: started.heartbeat,
+                    heartbeat: Arc::clone(&started.heartbeat),
                     dog: Watchdog::new(),
                 });
-                self.sink.attach(started.sender.clone(), session);
+                self.sink
+                    .attach(started.sender.clone(), session, started.heartbeat);
                 self.running = Some(Running {
                     session,
                     sender: started.sender,

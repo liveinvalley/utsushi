@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use utsushi::helper::{Fault, OUTBOX_CAPACITY, Outbox, PipeSink, Sender, Terminate};
+use utsushi::helper::{Fault, Heartbeat, OUTBOX_CAPACITY, Outbox, PipeSink, Sender, Terminate};
 use utsushi::net::{ConnectionId, InputSink};
 use utsushi_ipc::control::ServiceMessage;
 use utsushi_os::helper::input::{Injector, Input, InputOs, KEYEVENTF_KEYUP, Place};
@@ -21,10 +21,28 @@ impl Terminate for Never {
     }
 }
 
-fn helper(sink: &PipeSink) -> Arc<Outbox<ServiceMessage>> {
+/// A helper that has said `Hello`, or has not: `ran`.
+fn helper(sink: &PipeSink, ran: bool) -> Arc<Outbox<ServiceMessage>> {
     let outbox = Arc::new(Outbox::new(OUTBOX_CAPACITY));
-    sink.attach(Sender::new(Arc::clone(&outbox), Arc::new(Never)), 1);
+    let heartbeat = Arc::new(Heartbeat::default());
+    if ran {
+        heartbeat.hello();
+    }
+    let sender = Sender::new(Arc::clone(&outbox), Arc::new(Never));
+    sink.attach(sender, 1, heartbeat);
     outbox
+}
+
+fn feed(sink: &PipeSink, events: &[(u64, Event)]) {
+    for (conn, e) in events {
+        let conn = ConnectionId(*conn);
+        match *e {
+            Event::Key(k, down) => sink.key(conn, k, down),
+            Event::Extended(k, c, down) => sink.extended_key(conn, k, c, down),
+            Event::Pointer(mask) => sink.pointer(conn, 0, 0, mask),
+            Event::Closed => sink.connection_closed(conn),
+        }
+    }
 }
 
 /// What is down in the system. The buttons go by their press's flag.
@@ -133,22 +151,38 @@ proptest! {
         events in prop::collection::vec(event(), 0..60),
     ) {
         let sink = PipeSink::new();
-        let first = helper(&sink);
-        for (conn, e) in &events {
-            let conn = ConnectionId(*conn);
-            match *e {
-                Event::Key(k, down) => sink.key(conn, k, down),
-                Event::Extended(k, c, down) => sink.extended_key(conn, k, c, down),
-                Event::Pointer(mask) => sink.pointer(conn, 0, 0, mask),
-                Event::Closed => sink.connection_closed(conn),
-            }
-        }
+        let first = helper(&sink, true);
+        feed(&sink, &events);
 
         let mut system = System::default();
         run(&mut system, &first);
         sink.detach();
-        let second = helper(&sink);
+        let second = helper(&sink, true);
         run(&mut system, &second);
+        prop_assert!(system.down.is_empty(), "{:?}", system.down);
+        prop_assert_eq!(system.stray, 0);
+    }
+
+    /// With a helper in between that ended before it ran (os-constraints
+    /// §2.6, the fourth case): the one after it still releases what the first
+    /// had pressed, and nothing of what was sent to the one that never ran.
+    #[test]
+    fn a_helper_that_never_ran_loses_nothing(
+        events in prop::collection::vec(event(), 0..60),
+        unseen in prop::collection::vec(event(), 0..20),
+    ) {
+        let sink = PipeSink::new();
+        let first = helper(&sink, true);
+        feed(&sink, &events);
+
+        let mut system = System::default();
+        run(&mut system, &first);
+        sink.detach();
+        let _never_ran = helper(&sink, false);
+        feed(&sink, &unseen);
+        sink.detach();
+        let third = helper(&sink, true);
+        run(&mut system, &third);
         prop_assert!(system.down.is_empty(), "{:?}", system.down);
         prop_assert_eq!(system.stray, 0);
     }
