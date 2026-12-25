@@ -1,5 +1,5 @@
-//! What a key event puts down in Windows: the mapping of `utsushi-helper`'s
-//! `keyboard.rs`, as a specification. H-1 needs it, because a key must be
+//! What a key event puts down in Windows: P1's temporary keyboard mapping, as a
+//! specification; `input/items.rs` has the code. H-1 needs it, because a key must be
 //! released the way it was pressed, also by the next helper.
 
 #[allow(unused_imports)]

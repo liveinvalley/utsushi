@@ -324,6 +324,7 @@ pub trait DuplicationOs {
 }
 
 } // verus!
+
 /// A picture, as it is sent on.
 #[verus_verify]
 pub enum Picture {
@@ -1002,6 +1003,7 @@ fn split(moves: &[RawMove], dirty: &[RawRect], size: FrameSize) -> (r: (Vec<Move
 }
 
 } // verus!
+
 /// The capture of one output over one duplication.
 #[verus_verify]
 pub struct Capture<O: DuplicationOs> {
@@ -1022,6 +1024,7 @@ impl<O: DuplicationOs> Capture<O> {
 }
 
 } // verus!
+
 #[verus_verify]
 impl<O: DuplicationOs> Capture<O> {
     #[verus_spec(r =>
@@ -1179,5 +1182,83 @@ impl<O: DuplicationOs> Capture<O> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: FrameSize = FrameSize::new(100, 50);
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RawRect {
+        RawRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn moved(source_x: i32, source_y: i32, destination: RawRect) -> RawMove {
+        RawMove {
+            source_x,
+            source_y,
+            destination,
+        }
+    }
+
+    #[test]
+    fn a_move_inside_the_frame_stays_a_move() {
+        let (moves, damage) = changes(&[moved(0, 10, rect(0, 0, 100, 40))], &[], SIZE);
+        assert_eq!(
+            moves,
+            [Move {
+                src: Rect::new(0, 10, 100, 40),
+                dst_x: 0,
+                dst_y: 0
+            }]
+        );
+        assert_eq!(damage, []);
+    }
+
+    #[test]
+    fn any_other_move_becomes_damage_of_its_destination() {
+        let whole = rect(10, 10, 30, 20);
+        let inside = Rect::new(10, 10, 20, 10);
+        for (m, expected) in [
+            // The source is partly outside, on each side.
+            (moved(-1, 0, whole), inside),
+            (moved(0, -1, whole), inside),
+            (moved(81, 0, whole), inside),
+            (moved(0, 41, whole), inside),
+            (moved(i32::MAX, i32::MAX, whole), inside),
+            // The destination is partly outside.
+            (moved(0, 0, rect(-5, -5, 20, 10)), Rect::new(0, 0, 20, 10)),
+            (moved(0, 0, rect(90, 45, 110, 60)), Rect::new(90, 45, 10, 5)),
+            (
+                moved(0, 0, rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX)),
+                Rect::new(0, 0, 100, 50),
+            ),
+        ] {
+            assert_eq!(changes(&[m], &[], SIZE), (vec![], vec![expected]), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_inside_the_frame_gives_nothing() {
+        let outside = [
+            rect(0, 0, 0, 10),
+            rect(10, 10, 5, 20),
+            rect(100, 0, 120, 10),
+            rect(-20, -20, -10, -10),
+        ];
+        let moves = outside.map(|r| moved(0, 0, r));
+        assert_eq!(changes(&moves, &outside, SIZE), (vec![], vec![]));
+        // Dirty rectangles are clipped too.
+        assert_eq!(
+            changes(&[], &[rect(-1, 40, 5, 60)], SIZE),
+            (vec![], vec![Rect::new(0, 40, 5, 10)])
+        );
     }
 }

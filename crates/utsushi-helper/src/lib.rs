@@ -3,13 +3,11 @@
 //! brings.
 //!
 //! [`process`] is the helper's main; [`capture`] and [`input`] are P1's
-//! modules, adapted. Windows only, but for [`buttons`] and [`keyboard`]
-//! (P1's temporary keyboard mapping), which are platform-independent and
-//! tested on Linux.
+//! modules, adapted. Windows only: what they decide is in the verified
+//! `utsushi-os`, which builds and is tested on every platform.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-pub mod buttons;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
@@ -18,7 +16,6 @@ mod desktop;
 mod error;
 #[cfg(windows)]
 pub mod input;
-pub mod keyboard;
 #[cfg(windows)]
 pub mod process;
 

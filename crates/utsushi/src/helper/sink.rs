@@ -14,18 +14,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use tracing::{info, warn};
 use utsushi_ipc::control::ServiceMessage;
-pub use utsushi_os::service::held::HELD_BUTTONS;
 use utsushi_os::service::held::Record;
 
 use super::link::Sender;
 use super::queue::Sent;
 use crate::net::{ConnectionId, InputSink};
-
-/// Keysyms of the modifiers that make printable keys shortcuts (P1
-/// instruction 5.3, item 3): Control, Alt and Super, left and right. The
-/// helper presses another key for a character while one of them is held, so
-/// both sides need to agree on them.
-pub const SHORTCUT_MODIFIERS: [u32; 6] = [0xFFE3, 0xFFE4, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC];
 
 struct State {
     /// The current helper and its session.

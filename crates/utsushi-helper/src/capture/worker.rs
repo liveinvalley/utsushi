@@ -10,11 +10,12 @@ use tracing::info;
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::tile::changed_tiles;
+use utsushi_os::helper::capture::Picture;
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::HRESULT;
 
-use super::dxgi::{self, Duplication, Picture};
+use super::dxgi::{self, Duplication};
 use super::{Backend, Geometry, Halt, Msg, Output, Place, TICK_INTERVAL, gdi};
 use crate::desktop::Attached;
 use crate::error::{ApiError, name};
@@ -179,8 +180,7 @@ impl<O: Output> Worker<'_, O> {
         loop {
             self.out.tick()?;
             let captured = match duplication.next(ACQUIRE_TIMEOUT_MS) {
-                Ok(Some(c)) => c,
-                Ok(None) => continue,
+                Ok(c) => c,
                 Err(e) => return Ok(e),
             };
             if let Some(picture) = captured.picture {
@@ -205,11 +205,11 @@ impl<O: Output> Worker<'_, O> {
                     Picture::Full { size, pixels } => Msg::Picture { size, pixels },
                     Picture::Partial {
                         moves,
-                        dirty,
+                        damage,
                         patches,
                     } => Msg::Frame {
                         moves,
-                        dirty,
+                        dirty: damage,
                         patches,
                     },
                 };

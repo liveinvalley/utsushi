@@ -26,13 +26,7 @@ pub use worker::run;
 pub const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Where the captured output lies on the virtual desktop, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
-}
+pub use utsushi_os::helper::input::Place;
 
 /// The place of the captured output, kept up to date by the capture thread.
 /// The pointer injection maps frame coordinates through it (5.2).

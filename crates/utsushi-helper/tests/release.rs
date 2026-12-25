@@ -1,17 +1,17 @@
 //! F16 across the two processes: what the service passes on in `ReleaseAll`
 //! makes the next helper release exactly what the dead one had pressed (P2
-//! stage 5). The service's record and the helper's keyboard mapping are the
-//! real ones; every injection is taken by the system.
+//! stage 5). `utsushi-os` proves it for its own record and injector (H-1); this
+//! shows that the service's sink feeds them what the proof assumes. The
+//! system takes every input.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use proptest::prelude::*;
 use utsushi::helper::{Fault, OUTBOX_CAPACITY, Outbox, PipeSink, Sender, Terminate};
 use utsushi::net::{ConnectionId, InputSink};
-use utsushi_helper::buttons::ConnectionButtons;
-use utsushi_helper::keyboard::ConnectionKeys;
 use utsushi_ipc::control::ServiceMessage;
+use utsushi_os::helper::input::{Injector, Input, InputOs, KEYEVENTF_KEYUP, Place};
 
 struct Never;
 
@@ -27,9 +27,71 @@ fn helper(sink: &PipeSink) -> Arc<Outbox<ServiceMessage>> {
     outbox
 }
 
-/// A layout with a key for the lower-case letters only.
-fn layout(unit: u16) -> Option<u16> {
-    (0x61..=0x7a).contains(&unit).then(|| unit - 0x20)
+/// What is down in the system. The buttons go by their press's flag.
+#[derive(Default)]
+struct System {
+    down: BTreeSet<(u16, u16, u32)>,
+    /// Releases of something that was not down.
+    stray: usize,
+}
+
+impl InputOs for System {
+    fn send(&mut self, inputs: &[Input]) -> usize {
+        for i in inputs {
+            let (what, down) = match *i {
+                Input::Key(k) => (
+                    (k.vk, k.scan, k.flags & !KEYEVENTF_KEYUP),
+                    k.flags & KEYEVENTF_KEYUP == 0,
+                ),
+                // Left, right and middle: each release is its press times 2.
+                Input::Mouse(m) => match m.flags {
+                    0x2 | 0x8 | 0x20 => ((0, 0, m.flags << 8), true),
+                    0x4 | 0x10 | 0x40 => ((0, 0, m.flags << 7), false),
+                    _ => continue,
+                },
+            };
+            if down {
+                self.down.insert(what);
+            } else if !self.down.remove(&what) {
+                self.stray += 1;
+            }
+        }
+        inputs.len()
+    }
+
+    fn read_layout(&mut self) {}
+
+    /// A layout with a key for the lower-case letters only.
+    fn virtual_key_for(&self, unit: u16) -> Option<u16> {
+        (0x61..=0x7a).contains(&unit).then(|| unit - 0x20)
+    }
+
+    fn unmapped(&mut self) {}
+
+    fn scan_code(&self, _vk: u16) -> u16 {
+        0
+    }
+
+    fn output(&self) -> Option<Place> {
+        None
+    }
+
+    fn virtual_desktop(&self) -> Place {
+        Place {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// A helper that carries out everything in its queue, then dies.
+fn run(system: &mut System, outbox: &Outbox<ServiceMessage>) {
+    let mut injector = Injector::new(system);
+    while let Some(m) = outbox.try_next() {
+        injector.message(system, &m);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,56 +144,12 @@ proptest! {
             }
         }
 
-        // The first helper injects everything, then dies.
-        let mut held: BTreeMap<u64, (ConnectionKeys, ConnectionButtons)> = BTreeMap::new();
-        while let Some(m) = first.try_next() {
-            match m {
-                ServiceMessage::Key { connection, keysym, scancode, down } => {
-                    let (keys, _) = held.entry(connection).or_default();
-                    let steps = match scancode {
-                        Some(code) => keys.extended_key(code, down),
-                        None => keys.key(keysym, down, layout),
-                    };
-                    keys.injected(&steps.unwrap_or_default());
-                }
-                ServiceMessage::Pointer { connection, buttons, .. } => {
-                    let (_, b) = held.entry(connection).or_default();
-                    let steps = b.event(buttons);
-                    b.injected(&steps);
-                }
-                ServiceMessage::ConnectionClosed { connection } => {
-                    held.remove(&connection);
-                }
-                m => prop_assert!(false, "unexpected {m:?}"),
-            }
-        }
+        let mut system = System::default();
+        run(&mut system, &first);
         sink.detach();
-
         let second = helper(&sink);
-        let (mut keys, mut buttons) = (ConnectionKeys::default(), ConnectionButtons::default());
-        while let Some(m) = second.try_next() {
-            match m {
-                ServiceMessage::ReleaseAll { keys: list, buttons: mask } => {
-                    for key in list.into_iter().rev() {
-                        keys.adopt(key, layout);
-                    }
-                    buttons.adopt(mask);
-                }
-                m => prop_assert!(false, "unexpected {m:?}"),
-            }
-        }
-
-        let released: Vec<String> =
-            keys.release_all().iter().map(|s| format!("{:?} {}", s.injection, s.down)).collect();
-        let expected: BTreeSet<String> = held
-            .values()
-            .flat_map(|(k, _)| k.release_all())
-            .map(|s| format!("{:?} {}", s.injection, s.down))
-            .collect();
-        // The same keys, each once.
-        prop_assert_eq!(released.len(), expected.len(), "{:?}", released);
-        prop_assert_eq!(BTreeSet::from_iter(released), expected);
-        let bits = |b: &ConnectionButtons| b.release_all().iter().fold(0, |m, b| m | b.bit);
-        prop_assert_eq!(bits(&buttons), held.values().fold(0, |m, (_, b)| m | bits(b)));
+        run(&mut system, &second);
+        prop_assert!(system.down.is_empty(), "{:?}", system.down);
+        prop_assert_eq!(system.stray, 0);
     }
 }
