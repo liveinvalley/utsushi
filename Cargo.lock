@@ -562,6 +562,7 @@ dependencies = [
  "utsushi",
  "utsushi-fb",
  "utsushi-ipc",
+ "utsushi-os",
  "windows",
 ]
 

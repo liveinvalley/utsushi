@@ -28,13 +28,12 @@ use std::time::Duration;
 
 use tracing::{error, info, warn};
 use utsushi::helper::{OUTBOX_CAPACITY, Outbox, ReaderEnd, run_reader, run_writer};
-use utsushi::net::ConnectionId;
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::capture::{self, Geometry};
-use crate::input::{Command as InputCommand, Injector};
+use crate::input::{Command as InputCommand, InputThread};
 use publish::{Command, Publisher, push};
 
 /// A bad command line, or a handle of the wrong kind.
@@ -124,7 +123,7 @@ pub fn main() -> ExitCode {
     info!(per_monitor_v2, "dpi awareness");
 
     let geometry = Geometry::default();
-    let injector = match Injector::spawn(geometry.clone()) {
+    let injector = match InputThread::spawn(geometry.clone()) {
         Ok(i) => i,
         Err(e) => {
             error!("input thread: {e}");
@@ -196,7 +195,7 @@ fn deliver(
     outbox: &Outbox<HelperMessage>,
     heartbeat: &AtomicU64,
     commands: &SyncSender<Command>,
-    injector: &Injector,
+    injector: &InputThread,
     shutdown: &mut bool,
 ) -> bool {
     match m {
@@ -228,33 +227,9 @@ fn deliver(
             let _ = to_capture(commands, Command::Shutdown);
             false
         }
-        ServiceMessage::Key {
-            connection,
-            keysym,
-            scancode,
-            down,
-        } => injector.queue(InputCommand::Key {
-            conn: ConnectionId(connection),
-            keysym,
-            scancode,
-            down,
-        }),
-        ServiceMessage::Pointer {
-            connection,
-            x,
-            y,
-            buttons,
-        } => injector.queue(InputCommand::Pointer {
-            conn: ConnectionId(connection),
-            x,
-            y,
-            mask: buttons,
-        }),
-        ServiceMessage::ConnectionClosed { connection } => {
-            injector.queue(InputCommand::Closed(ConnectionId(connection)))
-        }
-        ServiceMessage::ReleaseAll { keys, buttons } => {
-            injector.queue(InputCommand::ReleaseAll { keys, buttons })
-        }
+        ServiceMessage::Key { .. }
+        | ServiceMessage::Pointer { .. }
+        | ServiceMessage::ConnectionClosed { .. }
+        | ServiceMessage::ReleaseAll { .. } => injector.queue(InputCommand::Message(m)),
     }
 }

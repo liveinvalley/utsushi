@@ -154,7 +154,7 @@ For A2 the service now logs the limit flags of its own job, and for each helper 
 
 ### 2.6 Found while writing the formal text
 
-Writing L-1 to L-10 and H-1 to H-3 as formal text (ADR-019, [specifications.md](specifications.md) §7) showed places where the code after F1 to F16 does not keep the words. None was seen on hardware. Each fix comes with the move of its code into `utsushi-os`. The service uses that code since 2026-12-25: F17, F18, F19 and F24 are fixed. The helper does not yet: F20 to F23 and F25 are open.
+Writing L-1 to L-10 and H-1 to H-3 as formal text (ADR-019, [specifications.md](specifications.md) §7) showed places where the code after F1 to F16 does not keep the words. None was seen on hardware. Each fix comes with the move of its code into `utsushi-os`. *All fixed on 2026-12-25*, when the service (F17, F18, F19, F24) and the helper (F20 to F23, F25) began to run that code.
 
 | # | Finding | Where | Breaks | Consequence | Fix that the formal text asks for |
 |---|---|---|---|---|---|

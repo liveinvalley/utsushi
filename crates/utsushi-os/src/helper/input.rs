@@ -7,6 +7,8 @@
 mod inject;
 mod items;
 mod send;
+#[cfg(test)]
+mod tests;
 
 use super::keymap::*;
 #[allow(unused_imports)]
