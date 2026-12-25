@@ -211,3 +211,85 @@ Connection id(s): <c> …
 
 Notes (anything unusual: a black picture that stayed, a slow switch, an error line):
 ```
+
+## 5. Recheck on B after the fixes
+
+Only checks 3 and 5, on platform B, with a build of `main` that has the fixes F3 to F25 and runs the verified code of `utsushi-os` (pull requests #48 to #54). The other checks are not repeated: they passed, and this recheck goes through much of what they showed again by itself (starts, the logon screen and the UAC prompt on the secure desktop, new sections).
+
+| Step | What it adds |
+|---|---|
+| Check 3, TigerVNC only | The sign-out procedure decided after the first run (os-constraints §2.4: F3, F15) has run only in tests. The real order of the logoff, the helper's death and the console change cannot be made in CI. Guacamole passed the first time and has not changed, so it is left out. |
+| Check 5, with Shift held | Whether a real Windows opens no menu when the next helper releases what the last one held (F16). |
+| The log of the start | Two values not measured so far (assumption A2): the limit flags of the service's own job, and whether a new helper is in a job before the service assigns it to one. |
+
+Do them in this order: check 5 raises the restart delay on purpose, and check 3 is about that delay not rising.
+
+### 5.1 Install the new build
+
+1. Download `utsushi-arm64` of the newest successful CI run on `main` (section 1, step 3), and note the run's number. Copy both executables to the `Downloads` folder of B.
+2. If utsushi is still installed there, open **Command Prompt as administrator** and paste:
+
+   ```
+   sc.exe stop utsushi
+   timeout /t 5
+   copy /y "%USERPROFILE%\Downloads\utsushi.exe" "C:\Program Files\utsushi\"
+   copy /y "%USERPROFILE%\Downloads\utsushi-helper.exe" "C:\Program Files\utsushi\"
+   sc.exe start utsushi
+   ```
+
+   Each `copy` says that 1 file was copied. If one says the file is in use, wait a few seconds and paste the last three lines again. If utsushi was removed, do section 1 from step 1 instead.
+3. Look at the log (section 1, step 6). After the last `utsushi service starting` there is `service process job in_job=…`, with `limit_flags=…` if it is `true`, and before `helper started` the line `helper created, before it joins its job in_job=…`. Nothing to judge: they are read from the log afterwards.
+4. Connect TigerVNC to `<ip>:5900`. Note the connection id `<c>`. Wait one minute: the restart delay is then at its lowest, 1 s.
+
+### 5.2 Check 3 again: sign out and sign in
+
+1. Note the time. In TigerVNC: Start → your account picture → **Sign out**.
+2. Wait for the logon screen in the viewer, and note roughly how long it took. Sign in from the viewer. The desktop appears.
+3. Do steps 1 and 2 once more. The order in which Windows reports a sign-out can differ from one time to the next; that order is what the fix is about.
+
+Pass, for each of the two sign-outs (`<n>` is the session that ends, `<m>` the new one):
+
+- the viewer shows the logon screen and then the desktop, on the same connection, without a `closing` line;
+- after `session change event="logoff" session=<n>` there is no `helper started` with `session=<n>`;
+- `helper started … session=<m>` comes within 1 s of the line `console session console=Some(<m>)`;
+- the last `next_delay_s` before the new helper starts is the one from before the sign-out (`next_delay_s=1`). It may be higher in between, if the line `the last exits do not count …` follows.
+
+### 5.3 Check 5 again: end the helper with Shift held
+
+1. In the viewer, open Notepad and type a few letters. Then open **Command Prompt as administrator** (Yes at the UAC prompt) and type, without Enter:
+
+   ```
+   timeout /t 8 & taskkill /f /im utsushi-helper.exe
+   ```
+
+2. Press Enter. Within the 8 seconds click into Notepad's text, leave the pointer over it, then press the **left Shift** key (holding the right one for 8 seconds makes Windows offer Filter Keys) and keep it down until the picture has stopped and come back.
+3. Release Shift. Look first, before clicking: **is a menu open?** Then type `abc`: it comes in lower case. Click in the text and select a word with the mouse: no button is stuck.
+
+Pass:
+
+- no menu opened, and `abc` is in lower case;
+- `helper process exited … code=0x1`, then about 1 s later `helper started`, then `release all on the new helper: what the last one held keys=1 buttons=0`;
+- the same connection, without a `closing` line.
+
+If the `release all` line is missing, Shift was not down when the helper ended: wait one minute and do the check again.
+
+### 5.4 Hand over
+
+1. In the administrator Command Prompt:
+
+   ```
+   copy /y C:\ProgramData\utsushi\utsushi.log "%USERPROFILE%\Downloads\utsushi-part6.log"
+   ```
+
+2. Hand over that file and these lines. The log is judged by the Implementer; it holds the machine's and the accounts' names, so say if they are to be removed first.
+
+   ```
+   utsushi from CI run: …        date: …
+   Windows build (winver): …     resolution: …
+   Check 3, first sign-out:  time …  logon screen after … s   desktop back: yes/no
+   Check 3, second sign-out: time …  logon screen after … s   desktop back: yes/no
+   Check 5: time …  menu opened: yes/no   abc in lower case: yes/no   button stuck: yes/no
+   Anything unusual: …
+   ```
+
+3. Remove utsushi as in section 3, unless you want to keep it.
