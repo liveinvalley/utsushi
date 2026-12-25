@@ -7,12 +7,16 @@
 //! - [`Bindings`] is what the connection tasks see: the registry and the binding
 //!   of every listener, under one lock that is held for a computation only.
 //! - [`serve_all`] runs the listeners.
+//! - [`list`] makes a reading of what Windows says, and [`failures`] keeps why
+//!   starts failed; both are for `os/supervisor.rs`.
 //!
 //! The threads and what they wait on: P3 specifications §6.
 
 #![forbid(unsafe_code)]
 
 mod bindings;
+pub mod failures;
+pub mod list;
 mod listeners;
 mod supervised;
 

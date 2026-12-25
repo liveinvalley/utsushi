@@ -2,8 +2,8 @@
 //! specifications §3). Platform-independent, so that it is tested on Linux.
 //!
 //! A message names the listener and the key, or the line where the file is not
-//! TOML, and nothing else of the file: no value, and nothing of a password file. The messages of the `toml` crate
-//! quote the file, so they are never passed on.
+//! TOML, and nothing else of the file: no value, and nothing of a password file.
+//! The messages of the `toml` crate quote the file, so they are never passed on.
 
 #![forbid(unsafe_code)]
 
@@ -47,7 +47,60 @@ pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
     let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
-    parse(text, |path| std::fs::read(path))
+    let listeners = parse(text, |path| std::fs::read(path))?;
+    // The helper shows the primary output only, until P3 stage 6. Any other
+    // value would show another picture than the one asked for.
+    match listeners.iter().find(|l| l.monitor != Monitor::All) {
+        Some(l) => Err(format!(
+            "listener {:?}: monitor: only \"all\" works in this version",
+            l.name
+        )),
+        None => Ok(listeners),
+    }
+}
+
+/// The listeners of a command line.
+pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
+    let one = match from {
+        cli::Listeners::File(path) => return load(path),
+        cli::Listeners::One(one) => one,
+    };
+    let contents = std::fs::read(&one.password_file).map_err(|e| {
+        format!(
+            "cannot read the password file {}: {e}",
+            one.password_file.display()
+        )
+    })?;
+    Ok(vec![Listener {
+        name: one.name.clone(),
+        bind: one.bind,
+        password: cli::password(&contents)?,
+        select: vec![Selector::Console],
+        rebind: Rebind::Follow,
+        monitor: Monitor::All,
+        max_clients: one.max_clients,
+        trusted_sources: one.trusted_sources.clone(),
+    }])
+}
+
+/// What to warn of, for each listener by its name.
+pub fn warnings(listeners: &[Listener]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for l in listeners {
+        if l.password.len() > 8 {
+            warnings.push(format!(
+                "listener {:?}: the password is longer than 8 bytes; VNC authentication uses only the first 8",
+                l.name
+            ));
+        }
+        if !l.bind.ip().is_loopback() {
+            warnings.push(format!(
+                "listener {:?}: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)",
+                l.name
+            ));
+        }
+    }
+    warnings
 }
 
 /// [`load`] from the text of the file. `read` reads a password file.
@@ -510,6 +563,24 @@ mod tests {
     }
 
     #[test]
+    fn warnings_name_the_listener() {
+        let mut quiet = listener("");
+        quiet.password = b"12345678".to_vec();
+        let mut long = listener("");
+        long.name = "long".into();
+        long.password = b"123456789".to_vec();
+        let mut open = listener("");
+        open.name = "open".into();
+        open.bind = "0.0.0.0:5901".parse().unwrap();
+        assert!(warnings(&[quiet.clone()]).is_empty());
+        let w = warnings(&[quiet, long, open]);
+        assert_eq!(w.len(), 2);
+        assert!(w[0].starts_with("listener \"long\": the password is longer"));
+        assert!(w[1].starts_with("listener \"open\": listening on a non-loopback"));
+        assert!(!w[1].contains("0.0.0.0") && !w[0].contains("123456789"));
+    }
+
+    #[test]
     fn load_reads_the_files() {
         let dir = std::env::temp_dir().join(format!("utsushi-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -521,14 +592,38 @@ mod tests {
             "\u{feff}[[listener]]\nname = 'operate'\nbind = '127.0.0.1:5900'\npassword_file = '{}'\n",
             password.display()
         );
-        std::fs::write(&config, text).unwrap();
+        std::fs::write(&config, &text).unwrap();
         let loaded = load(&config);
+        let from_options = super::listeners(&cli::Listeners::File(config.clone()));
+        let mut monitors = Vec::new();
+        for value in ["'all'", "'primary'", "0"] {
+            std::fs::write(&config, format!("{text}monitor = {value}\n")).unwrap();
+            monitors.push(load(&config).err());
+        }
+        let one = cli::One {
+            bind: "127.0.0.1:5900".parse().unwrap(),
+            password_file: password.clone(),
+            name: "desk".into(),
+            max_clients: 3,
+            trusted_sources: vec!["::1".parse().unwrap()],
+        };
+        let one = super::listeners(&cli::Listeners::One(one));
         std::fs::write(&config, b"name = '\xFF'").unwrap();
         let not_utf8 = load(&config);
         std::fs::remove_dir_all(&dir).unwrap();
         let missing = load(&config);
 
         assert_eq!(loaded.ok().unwrap()[0].password, b"secret");
+        assert_eq!(from_options.ok().unwrap()[0].name, "operate");
+        // Until stage 6.
+        let refused = "listener \"operate\": monitor: only \"all\" works in this version";
+        let refused = Some(refused.to_owned());
+        assert_eq!(monitors, [None, refused.clone(), refused]);
+        let one = one.ok().unwrap().remove(0);
+        assert_eq!((one.name.as_str(), one.max_clients), ("desk", 3));
+        assert_eq!(one.password, b"secret");
+        assert_eq!(one.select, [Selector::Console]);
+        assert_eq!(one.trusted_sources.len(), 1);
         assert_eq!(
             not_utf8.err().unwrap(),
             "the configuration file is not UTF-8"

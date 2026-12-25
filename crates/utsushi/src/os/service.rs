@@ -16,8 +16,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use utsushi_os::service::os::Event;
 use utsushi_os::service::status::{Report, ServiceState, Status, StatusOs};
-use utsushi_session::binding::Rebind;
-use utsushi_session::select::Selector;
 use windows::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
     ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
@@ -34,7 +32,7 @@ use windows::core::{PWSTR, w};
 
 use super::supervisor::{WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
-use crate::config::{Listener, Monitor};
+use crate::config;
 use crate::sessions::{self, Sessions};
 
 /// What `service_main` and the control handler share.
@@ -233,22 +231,9 @@ fn serve_until_stopped(
         version = env!("CARGO_PKG_VERSION"),
         "utsushi service starting"
     );
-    let contents = std::fs::read(&options.password_file).map_err(|e| {
-        format!(
-            "cannot read the password file {}: {e}",
-            options.password_file.display()
-        )
-    })?;
-    // Never logged.
-    let password = cli::password(&contents)?;
-    if password.len() > 8 {
-        warn!("the password is longer than 8 bytes; VNC authentication uses only the first 8");
-    }
-    if !options.bind.ip().is_loopback() {
-        warn!(
-            bind = %options.bind,
-            "listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)"
-        );
+    let listeners = config::listeners(&options.listeners)?;
+    for warning in config::warnings(&listeners) {
+        warn!("{warning}");
     }
     // Never from PATH (§3.7).
     let exe = std::env::current_exe()
@@ -258,17 +243,6 @@ fn serve_until_stopped(
         return Err(format!("{} not found", exe.display()));
     }
 
-    // The one listener of the command line, until `--config` (P3 stage 5).
-    let listeners = vec![Listener {
-        name: options.name.clone(),
-        bind: options.bind,
-        password,
-        select: vec![Selector::Console],
-        rebind: Rebind::Follow,
-        monitor: Monitor::All,
-        max_clients: options.max_clients,
-        trusted_sources: options.trusted_sources.clone(),
-    }];
     let sessions = Sessions::new(&listeners);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -279,7 +253,7 @@ fn serve_until_stopped(
         .into_iter()
         .map(|l| match sessions::bind(l.bind) {
             Ok(socket) => Ok((l, socket)),
-            Err(e) => Err(format!("cannot listen on {}: {e}", l.bind)),
+            Err(e) => Err(format!("listener {:?}: bind: cannot listen: {e}", l.name)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let bindings = sessions.bindings();
@@ -313,7 +287,7 @@ fn serve_until_stopped(
         Err(e) => warn!("service process job: {e}"),
     }
     // Running, and so accepting session notifications, before the
-    // supervisor reads the console: a change in between is then queued, not
+    // supervisor reads the session list: a change in between is then queued, not
     // lost (P2 stage 5, finding F1).
     let accepting = with_status(Status::running)
         .flatten()

@@ -459,6 +459,77 @@ async fn a_new_session_with_an_old_id_starts_afresh() {
     assert_eq!(new.rest(), [ServiceMessage::StartCapture]);
 }
 
+/// With the whole session list, a session that the console leaves keeps its
+/// entry: its helper, its picture, and the record of what is down there. Until
+/// P3 stage 5 the list had the console's session only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_console_goes_to_another_session_and_back() {
+    const OTHER: u32 = 3;
+    let mut rig = Rig::new(vec![listener(
+        "console",
+        &[Selector::Console],
+        Rebind::Follow,
+    )]);
+    // Both sessions stay in the list; the console is at one, or at none while
+    // it is "in the process of being attached or detached".
+    let read = |rig: &mut Rig, console: Option<u32>| {
+        let info = |id| SessionInfo {
+            id,
+            state: if console == Some(id) {
+                ConnectState::Active
+            } else {
+                ConnectState::Disconnected
+            },
+            protocol: if console == Some(id) {
+                Protocol::Console
+            } else {
+                Protocol::Unknown
+            },
+            user: None,
+        };
+        let reading = Reading {
+            console,
+            sessions: vec![info(CONSOLE), info(OTHER)],
+        };
+        rig.now += 1000;
+        rig.sessions
+            .publish(&reading, &interactive_sessions(&reading), rig.now)
+            .unwrap();
+    };
+    read(&mut rig, Some(CONSOLE));
+    let (id, mut one) = rig.show(CONSOLE, 64, 48);
+    let (_, mut two) = rig.show(OTHER, 50, 70);
+    let mut c = client(rig.addr[0]).await;
+    follows(&mut c, &mut one).await;
+
+    // From one reading to the next: the other picture at once, and no
+    // placeholder.
+    read(&mut rig, Some(OTHER));
+    c.update_and_check(&two.model).await;
+    read(&mut rig, Some(CONSOLE));
+    c.update_and_check(&one.model).await;
+
+    // A helper dies with a key down, and the console leaves before the next
+    // one has started.
+    press(&mut c, &mut one, 0xffe1).await;
+    one.exit();
+    rig.sessions.exited(id);
+    // A reading that falls between the two still shows the placeholder.
+    read(&mut rig, None);
+    c.update_and_check(&still(64, 48)).await;
+    read(&mut rig, Some(OTHER));
+    follows(&mut c, &mut two).await;
+
+    // The next helper releases it, although the console is elsewhere.
+    let (_, mut next) = rig.show(CONSOLE, 64, 48);
+    match next.next() {
+        ServiceMessage::ReleaseAll { keys, buttons } => {
+            assert_eq!((keys.len(), buttons), (1, 0));
+        }
+        other => panic!("{other:?} instead of the release"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_connect_keeps_the_session_until_it_ends() {
     let select = [Selector::RdpActive, Selector::Console];

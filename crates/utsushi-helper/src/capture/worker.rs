@@ -19,6 +19,7 @@ use super::dxgi::{self, Duplication};
 use super::{Backend, Geometry, Halt, Msg, Output, Place, TICK_INTERVAL, gdi};
 use crate::desktop::Attached;
 use crate::error::{ApiError, name};
+use crate::pending::all_black;
 
 /// How long one `AcquireNextFrame` waits: under [`TICK_INTERVAL`], so that
 /// an idle screen still ticks.
@@ -185,24 +186,30 @@ impl<O: Output> Worker<'_, O> {
             };
             if let Some(picture) = captured.picture {
                 self.gdi_picture = None;
+                let mut black_first = false;
                 if *pictures == 0 {
                     self.switch(Backend::Dxgi);
                     if self.last_error.take().is_some() {
                         info!(desktop = %self.desktop.name, "capture recovered");
                     }
                     if let Picture::Full { pixels, .. } = &picture {
-                        // Design §17 item 8: is the first picture of a new
-                        // duplication black?
+                        // Design §17 item 8. If it is black, the output holds
+                        // it back, and logs for how long.
+                        black_first = all_black(pixels);
                         info!(
                             desktop = %self.desktop.name,
-                            black = all_black(pixels),
+                            black = black_first,
                             "first picture after creating the duplication"
                         );
                     }
                 }
                 *pictures += 1;
                 let msg = match picture {
-                    Picture::Full { size, pixels } => Msg::Picture { size, pixels },
+                    Picture::Full { size, pixels } => Msg::Picture {
+                        size,
+                        pixels,
+                        black_first,
+                    },
                     Picture::Partial {
                         moves,
                         damage,
@@ -272,6 +279,7 @@ impl<O: Output> Worker<'_, O> {
                         _ => Some(Msg::Picture {
                             size,
                             pixels: pixels.clone(),
+                            black_first: false,
                         }),
                     };
                     if let Some(msg) = msg {
@@ -289,15 +297,6 @@ impl<O: Output> Worker<'_, O> {
             sleep(GDI_INTERVAL.saturating_sub(start.elapsed()));
         }
     }
-}
-
-/// Every pixel has zero blue, green and red.
-fn all_black(pixels: &[u8]) -> bool {
-    pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .all(|p| p[..3] == [0, 0, 0])
 }
 
 /// The tiles in which `new` differs from `old`, as a frame message; `None` if

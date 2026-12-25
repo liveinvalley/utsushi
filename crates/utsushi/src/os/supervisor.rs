@@ -23,21 +23,16 @@ use utsushi_os::service::follower::ExitCounted;
 use utsushi_os::service::os::{Event, MAX_TIME, Millis, News, OsError, ServiceOs};
 use utsushi_os::service::status::Accepting;
 use utsushi_os::service::supervisor::Supervisor;
-use utsushi_session::reading::{ConnectState, MAX_HELPERS, Protocol, Reading, SessionInfo};
-use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+use utsushi_session::reading::{MAX_HELPERS, Reading};
 
 use super::handle::{Handle, os_error, set_inheritable};
 use super::link::{self, Spawned, Started, WinLink};
+use super::sessions::{console, list, protocol};
 use super::spawn::{self, Job, Process};
 use crate::helper::Watched;
 use crate::sessions::Sessions;
-
-/// The console session now; `None` for `0xFFFFFFFF`.
-pub fn console() -> Option<u32> {
-    // SAFETY: no preconditions.
-    let id = unsafe { WTSGetActiveConsoleSessionId() };
-    (id != u32::MAX).then_some(id)
-}
+use crate::sessions::failures::Failures;
+use crate::sessions::list::{Change, Seen, changes, reading, seen};
 
 fn session_event(kind: u32) -> &'static str {
     match kind {
@@ -56,6 +51,15 @@ fn session_event(kind: u32) -> &'static str {
     }
 }
 
+/// How long the readings of the session list took (P3 instruction, stage 5).
+#[derive(Default)]
+struct Times {
+    readings: u32,
+    failed: u32,
+    total: Duration,
+    longest: Duration,
+}
+
 /// The supervisor thread's Windows calls. The decisions, and the rules the
 /// calls must keep, are in `utsushi-os`.
 pub struct WinOs {
@@ -67,16 +71,21 @@ pub struct WinOs {
     /// Why the service stops by itself, if it does.
     stopped_by: Arc<OnceLock<String>>,
     epoch: Instant,
-    /// The console as last read; `None` before the first read.
+    /// The console as last read; `None` before the first reading.
     last_console: Option<Option<u32>>,
-    /// A session notification to log with the next console reading.
+    /// The sessions of the last reading that did not fail.
+    last_seen: Vec<Seen>,
+    /// The sessions whose protocol could not be read then.
+    not_read: Vec<u32>,
+    times: Times,
+    /// A session notification to log with the next reading.
     notified: Option<(u32, u32)>,
     /// The helper connected last, until it runs: its process id and threads.
     connected: Option<(u32, Started)>,
     /// The exit code of the helper that exited last.
     exited: Option<u32>,
-    /// Why the last start failed.
-    failure: String,
+    /// Why starts failed.
+    failures: Failures,
 }
 
 impl WinOs {
@@ -95,10 +104,13 @@ impl WinOs {
             stopped_by,
             epoch: Instant::now(),
             last_console: None,
+            last_seen: Vec::new(),
+            not_read: Vec::new(),
+            times: Times::default(),
             notified: None,
             connected: None,
             exited: None,
-            failure: String::new(),
+            failures: Failures::default(),
         }
     }
 
@@ -106,12 +118,55 @@ impl WinOs {
         u64::try_from(self.epoch.elapsed().as_millis()).map_or(MAX_TIME, |t| t.min(MAX_TIME))
     }
 
-    /// Keeps the error for the log, and gives its code.
+    /// The result of a call of a start: keeps the error for the log, and gives
+    /// its code.
     fn noted<T>(&mut self, result: io::Result<T>) -> Result<T, OsError> {
         result.map_err(|e| {
-            self.failure = e.to_string();
+            self.failures.failed(e.to_string());
             os_error(&e)
         })
+    }
+
+    /// Logs what differs from the reading before: nothing, for most.
+    fn log_differences(&mut self, reading: &Reading, took: Duration) {
+        let now = seen(reading);
+        let differences = changes(&self.last_seen, &now);
+        if !differences.is_empty() {
+            info!(
+                sessions = now.len(),
+                took_us = took.as_micros(),
+                "session list changed"
+            );
+        }
+        for change in differences {
+            match change {
+                Change::Appeared(s) => info!(
+                    session = s.id,
+                    state = ?s.state,
+                    signed_in = s.signed_in,
+                    protocol = ?s.protocol,
+                    "session appeared"
+                ),
+                Change::Changed { from, to } => info!(
+                    session = to.id,
+                    state = ?to.state,
+                    signed_in = to.signed_in,
+                    protocol = ?to.protocol,
+                    previous_state = ?from.state,
+                    previous_signed_in = from.signed_in,
+                    previous_protocol = ?from.protocol,
+                    "session changed"
+                ),
+                Change::Gone(s) => info!(
+                    session = s.id,
+                    state = ?s.state,
+                    signed_in = s.signed_in,
+                    protocol = ?s.protocol,
+                    "session gone"
+                ),
+            }
+        }
+        self.last_seen = now;
     }
 }
 
@@ -156,17 +211,32 @@ impl ServiceOs for WinOs {
         Some(event)
     }
 
-    /// Until P3 stage 5 reads the session list: a list of the console's
-    /// session only, as if somebody were signed in there. It is left out while
-    /// the helper of another session still runs. So a helper that the console
-    /// left is ended, and the next one starts after its exit, as in P2.
     fn read_sessions(&mut self, _accepting: &Accepting) -> Result<Reading, OsError> {
-        let c = console();
+        let start = Instant::now();
+        let console = console();
+        let list = list();
+        let mut not_read = Vec::new();
+        let result = list.map(|list| {
+            reading(console, list, |session| match protocol(session) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    // Not again every second.
+                    if !self.not_read.contains(&session) {
+                        warn!(session, "the protocol of the session is not known: {e}");
+                    }
+                    not_read.push(session);
+                    None
+                }
+            })
+        });
+        let took = start.elapsed();
+        self.times.readings += 1;
+        self.times.total += took;
+        self.times.longest = self.times.longest.max(took);
+
+        let c = (console != u32::MAX).then_some(console);
         if self.last_console != Some(c) {
             info!(console = ?c, previous = ?self.last_console.flatten(), "console session");
-        }
-        if self.last_console.is_none() {
-            info!(console = ?c, "following the console session");
         }
         self.last_console = Some(c);
         if let Some((kind, session)) = self.notified.take() {
@@ -177,19 +247,25 @@ impl ServiceOs for WinOs {
                 "session change"
             );
         }
-        let sessions = match c {
-            Some(id) if self.sessions.with_helper().all(|s| s == id) => vec![SessionInfo {
-                id,
-                state: ConnectState::Active,
-                protocol: Protocol::Console,
-                user: None,
-            }],
-            _ => Vec::new(),
-        };
-        Ok(Reading {
-            console: c,
-            sessions,
-        })
+        match result {
+            Ok(reading) => {
+                self.not_read = not_read;
+                if self.failures.read(None) {
+                    info!("the session list can be read again");
+                }
+                self.log_differences(&reading, took);
+                Ok(reading)
+            }
+            Err(e) => {
+                self.times.failed += 1;
+                let error = os_error(&e);
+                // Not again every second.
+                if self.failures.read(Some(error.code)) {
+                    warn!("reading the session list failed; the last list stays in use: {e}");
+                }
+                Err(error)
+            }
+        }
     }
 
     fn publish(&mut self, reading: Reading, admitted: &Vec<u32>, now: Millis) {
@@ -205,6 +281,8 @@ impl ServiceOs for WinOs {
     }
 
     fn create_mutex(&mut self) -> Result<Handle, OsError> {
+        // The first call of a start.
+        self.failures.start();
         self.noted(spawn::create_mutex())
     }
 
@@ -225,6 +303,7 @@ impl ServiceOs for WinOs {
     }
 
     fn session_token(&mut self, session: u32) -> Result<Handle, OsError> {
+        self.failures.starts_in(session);
         self.noted(spawn::session_token(session))
     }
 
@@ -298,7 +377,8 @@ impl ServiceOs for WinOs {
                 next_delay,
             } => {
                 self.connected = None;
-                error!(session, "starting the helper failed: {}", self.failure);
+                let reason = self.failures.reason(session);
+                error!(session, "starting the helper failed: {reason}");
                 info!(cause = ?counted, next_delay_s = seconds(next_delay), "failed start");
             }
             News::Exited { id, code, .. } => {
@@ -348,12 +428,18 @@ impl ServiceOs for WinOs {
                 limit = MAX_HELPERS,
                 "too many sessions: no helper is started in this one"
             ),
-            News::ReadingFailed { code } => warn!(
-                code = format_args!("{code:#x}"),
-                "reading the session list failed; the last list stays in use"
-            ),
+            // Logged by `read_sessions`, if it is news.
+            News::ReadingFailed { .. } => {}
             News::Stopping => {
                 info!("stopping");
+                let t = &self.times;
+                info!(
+                    readings = t.readings,
+                    failed = t.failed,
+                    mean_us = t.total.as_micros() / u128::from(t.readings.max(1)),
+                    longest_us = t.longest.as_micros(),
+                    "readings of the session list"
+                );
                 self.sessions.stopping();
             }
             News::ExitedAtStop { id, code } => info!(

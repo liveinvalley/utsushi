@@ -158,11 +158,6 @@ impl<L: HelperLink> Sessions<L> {
             helper.sender.send(ServiceMessage::Shutdown);
         }
     }
-
-    /// The sessions with a helper that has not exited.
-    pub fn with_helper(&self) -> impl Iterator<Item = u32> {
-        self.helpers.values().map(|h| h.session)
-    }
 }
 
 /// What the threads of a session log is in this span.
