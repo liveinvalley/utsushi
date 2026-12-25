@@ -12,7 +12,7 @@ use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{HeldKey, HelperMessage, ServiceMessage};
 
 use support::client::{Client, FORMATS};
-use support::helper::{FakeHelper, Harness};
+use support::helper::{FakeHelper, Harness, arranged};
 use support::source::{Model, color_cursor};
 use support::{PASSWORD, config, start_with};
 
@@ -276,10 +276,7 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
 async fn a_bad_size_or_codec_version_ends_the_helper() {
     let (h, _) = harness().await;
     let (helper, _) = first_publish(&h, 8, 8, 1);
-    helper.say(HelperMessage::Resized {
-        width: 0,
-        height: 5,
-    });
+    helper.say(arranged(0, 5));
     let (mut next, _) = first_publish(&h, 8, 8, 2);
     assert_eq!(helper.faults(), [Fault::Invalid]);
     next.drain();
@@ -308,10 +305,7 @@ async fn a_helper_without_a_section_is_ended() {
     let (helper, _) = first_publish(&h, 8, 8, 1);
     let mut c = client(addr).await;
     helper.no_memory.store(true, Ordering::Release);
-    helper.say(HelperMessage::Resized {
-        width: 9,
-        height: 9,
-    });
+    helper.say(arranged(9, 9));
     // The next helper's first picture reaches the same connection.
     let (second, _) = first_publish(&h, 9, 9, 2);
     assert_eq!(helper.faults(), [Fault::NoSection]);

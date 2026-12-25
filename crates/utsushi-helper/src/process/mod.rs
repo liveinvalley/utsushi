@@ -211,6 +211,9 @@ fn deliver(
             generation,
             width,
             height,
+            // The helper goes by it from P3 stage 6 on; the size is enough
+            // while there is one output.
+            arrangement: _,
         } => to_capture(
             commands,
             Command::Section {

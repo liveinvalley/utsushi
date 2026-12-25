@@ -253,7 +253,7 @@ Two anonymous pipes, one in each direction, handles inherited. Pipes from `Creat
 
 | Direction | Messages |
 |---|---|
-| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Resized`, `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
+| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
 | service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
 
 Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-model/](p1/ipc-model/README.md) shows the deadlock each one removes):

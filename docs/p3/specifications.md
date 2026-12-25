@@ -2,6 +2,8 @@
 
 Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 changed four places of the supervisor's text, with the Owner's approval (§5.5), and moved the new text of `utsushi-os` to its final place.
 
+Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs. For approval by the Owner. The rest is unchanged.
+
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -235,3 +237,72 @@ Continues the numbers of P2 specifications §7.2.
 33. **A surface whose size is not that of its output** (a mode change under way) is not drawn; the outputs are read again.
 34. **Outputs that do not fit** in 16384 × 16384, the limit of the section: `arrange` returns `None`. The helper then captures the primary output only and logs it (stage 6). Five 4K monitors in a row are too wide.
 35. **A state that is neither active nor connected** never counts as waiting for a sign-in. That the session of a reconnect is listed as connected, without a user, is a guess; check 12 of stage 7 shows it.
+
+## 9. The places of the outputs (stage 6)
+
+The control message that P3 instruction §3.7 asks for. The formal text is in `utsushi-ipc/src/control/mod.rs`; P2 specifications §2.2 has the byte tables.
+
+### 9.1 The messages
+
+| Message | Change |
+|---|---|
+| `Arranged` (helper → service, type 3) | Takes the place of `Resized`. The size of the frame, the place of each output in it, and which one is the primary. `arrangement` is the helper's own count of these messages. |
+| `Section` (service → helper, type 1) | *Added* `arrangement`: the `Arranged` that the section was made for |
+| `CODEC_VERSION` | 3. A helper with another version is ended, as before. Service and helper are installed together. |
+
+**One generation, one arrangement:**
+
+1. The helper sends `Arranged` before its first picture and whenever the size or any place changes, also if the size of the box stays the same. From then on it publishes nothing until it has the section for it.
+2. The service makes a new section with a new generation for every `Arranged`. It keeps the places together with that section, and cuts the frame of a section only by them.
+3. The helper publishes into a section only if its `arrangement` is that of the last `Arranged` it sent. It closes any other.
+
+**Why `Section` has to say it.** Two monitors change places twice in quick succession, and the box keeps its size:
+
+| | Helper | Service |
+|---|---|---|
+| 1 | sends `Arranged` 1 | |
+| 2 | the monitors change places: sends `Arranged` 2 | makes generation 1 from `Arranged` 1, sends `Section` 1 |
+| 3 | receives `Section` 1; its size fits. Publishes the picture of arrangement 2 into it | cuts it by the places of arrangement 1: until section 2 is there, each listener shows the wrong monitor |
+
+The size told such sections apart until now; here it does not. Counting the sections does not either, because a newer `Section` replaces one that is still in the slot.
+
+**The section's layout stays** (`LAYOUT_VERSION` 1): the places are not in it, so the service still reads no geometry from shared memory (design §8.1 rule 2).
+
+**What the codec refuses** (`arranged_valid`). A message that breaks one of these is `Invalid`, and the service ends the helper:
+
+- a width or height outside 1..=16384;
+- no output, or more than `MAX_OUTPUTS` = 16;
+- an output that is empty or not inside the frame;
+- a primary that is not in the list;
+- numbers that do not rise from one output to the next.
+
+So the service can cut by any place it has received without a further check. Not refused: outputs that overlap, and a frame larger than its outputs need. Neither can harm the service. `arranged` (H-2) says that the helper's frame is no larger than needed.
+
+**C-1 to C-3** keep their words and their `ensures`. They are proved for the new messages. Rules 1 to 3 are not formal text: they join two processes and code outside Verus. Stage 6 tests them.
+
+### 9.2 Readings
+
+Continues §8.
+
+36. **What a number means**: the outputs are numbered from 0, from left to right by their left edge, and from top to bottom where the left edges are equal. The number does not depend on which output is the primary.
+37. **A number is part of the message**, and not the index in the list. When only the primary output is sent (readings 34 and 38), it keeps its number. Otherwise `monitor = 0` would then show another monitor than before.
+38. **At most 16 outputs.** With more, the helper does as in reading 34: the primary output only, and a line in the log. One capture thread runs for each output, so there has to be some limit.
+39. **The primary output** is the one whose top left corner is the origin of the virtual desktop; if none is, the first in the list. This is P1's rule. There is always one, so `monitor = "primary"` always shows something.
+40. **A listener whose number no output has** shows the placeholder, and input to it is dropped, as for a listener bound to no session (instruction §3.3). The binding stays. The output is shown when an arrangement has the number again. The log names the listener, once for each time.
+41. **No output at all** (an RDP session without a client) is not an arrangement: the helper sends nothing and the last picture stays (instruction §3.4).
+42. **Rotation is not in the message.** The places are upright, and only the helper turns pictures.
+43. **A pointer event during a change** can be computed from the old places and carried out by the new ones, for as long as the new section takes. A change of resolution has the same gap today.
+
+### 9.3 The alternatives
+
+| Question | Proposed | Instead | Why not |
+|---|---|---|---|
+| What a number means | position | the order in which DXGI lists the outputs | "EnumOutputs first returns the output on which the desktop primary is displayed […] then returns other outputs" ([EnumOutputs](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiadapter-enumoutputs)). So 0 would always be the primary, which has a name already, and no page gives the order of the others. The price of position: a monitor added on the left moves the numbers. |
+| A number that no output has | placeholder | the primary output | The listener would show a screen that its configuration does not name. |
+| | | refuse at the start | The outputs are not known then, and they change. |
+| Number of outputs | 16 | 64 | Nothing in the format prevents it: `Arranged` would have at most 1296 bytes. For RDP it cannot be needed: "the maximum allowed is 16" ([TS_UD_CS_MONITOR](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/a8029f8e-01e1-4f19-af67-bcad5bdef624)). For a console session, no page read gives a limit. |
+| The message | `Arranged` in the place of `Resized` | `Resized` stays, and a second message has the places | Between the two, the service would have a size without places. |
+
+### 9.4 Added to `helper/outputs.rs`
+
+The approved text gives no way to read the size and the places out of an `Arrangement`, so the helper could not fill the message. Added: `Arrangement::size`, `Arrangement::at` and `Composed::arrangement`. Each returns the field of the view of the same name. The approved text there does not change.

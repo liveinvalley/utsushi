@@ -8,6 +8,7 @@ use crate::control::decode::*;
 use crate::control::*;
 use proptest::prelude::*;
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
+use utsushi_fb::rect::Rect;
 
 fn shape_type() -> impl Strategy<Value = PointerShapeType> {
     prop_oneof![
@@ -25,6 +26,39 @@ fn held_key() -> impl Strategy<Value = HeldKey> {
             shortcut,
         }
     })
+}
+
+/// Every `Arranged` within the limits: up to `MAX_OUTPUTS` outputs anywhere in
+/// the frame, also over one another, with numbers that rise.
+fn arranged() -> impl Strategy<Value = HelperMessage> {
+    let side = 1..=crate::layout::MAX_SECTION_SIDE;
+    (any::<u32>(), side.clone(), side, 1..=MAX_OUTPUTS)
+        .prop_flat_map(|(arrangement, width, height, n)| {
+            let span =
+                |side: u32| (0..side).prop_flat_map(move |from| (Just(from), 1..=side - from));
+            (
+                Just((arrangement, width, height)),
+                0..n as u32,
+                prop::collection::btree_set(any::<u32>(), n),
+                prop::collection::vec((span(width), span(height)), n),
+            )
+        })
+        .prop_map(|((arrangement, width, height), primary, numbers, places)| {
+            HelperMessage::Arranged {
+                arrangement,
+                width,
+                height,
+                primary,
+                outputs: numbers
+                    .into_iter()
+                    .zip(places)
+                    .map(|(number, ((x, w), (y, h)))| OutputPlace {
+                        number,
+                        at: Rect::new(x, y, w, h),
+                    })
+                    .collect(),
+            }
+        })
 }
 
 fn text() -> impl Strategy<Value = Vec<u8>> {
@@ -45,8 +79,7 @@ fn helper_message() -> impl Strategy<Value = HelperMessage> {
             }
         ),
         any::<u64>().prop_map(|counter| HelperMessage::Pong { counter }),
-        (any::<u32>(), any::<u32>())
-            .prop_map(|(width, height)| HelperMessage::Resized { width, height }),
+        arranged(),
         prop_oneof![Just(Backend::Dxgi), Just(Backend::Gdi)]
             .prop_map(HelperMessage::BackendChanged),
         prop_oneof![
@@ -95,12 +128,13 @@ fn helper_message() -> impl Strategy<Value = HelperMessage> {
 /// Every service message.
 fn service_message() -> impl Strategy<Value = ServiceMessage> {
     prop_oneof![
-        (any::<u64>(), any::<u32>(), any::<u32>(), any::<u32>()).prop_map(
-            |(handle, generation, width, height)| ServiceMessage::Section {
+        (any::<u64>(), any::<[u32; 4]>()).prop_map(
+            |(handle, [generation, width, height, arrangement])| ServiceMessage::Section {
                 handle,
                 generation,
                 width,
                 height,
+                arrangement,
             }
         ),
         Just(ServiceMessage::Ping),
@@ -183,4 +217,62 @@ fn cursor_shape_longest() {
         decode_helper_message(&buf),
         Decoded::Message(m, MAX_CONTROL_MESSAGE)
     );
+}
+
+/// An `Arranged` with one field out of its range is refused, not returned.
+#[test]
+fn arranged_out_of_range() {
+    let place = |number, x, y, w, h| OutputPlace {
+        number,
+        at: Rect::new(x, y, w, h),
+    };
+    let decoded = |width, height, primary, outputs: &[OutputPlace]| {
+        let mut buf = Vec::new();
+        HelperMessage::Arranged {
+            arrangement: 7,
+            width,
+            height,
+            primary,
+            outputs: outputs.to_vec(),
+        }
+        .encode(&mut buf);
+        decode_helper_message(&buf)
+    };
+    // Two outputs side by side: the message that each case below spoils.
+    let good = [place(0, 0, 0, 60, 50), place(1, 60, 0, 40, 30)];
+    assert!(matches!(decoded(100, 50, 1, &good), Decoded::Message(..)));
+
+    let value = Decoded::Invalid(InvalidReason::Value { message_type: 3 });
+    let too_wide = crate::layout::MAX_SECTION_SIDE + 1;
+    assert_eq!(decoded(too_wide, 50, 1, &good), value);
+    assert_eq!(decoded(100, too_wide, 1, &good), value);
+    assert_eq!(decoded(100, 0, 0, &good), value);
+    assert_eq!(decoded(100, 50, 2, &good), value, "no such primary");
+    assert_eq!(decoded(99, 50, 1, &good), value, "over the right edge");
+    assert_eq!(decoded(100, 49, 1, &good), value, "over the bottom edge");
+    for second in [
+        place(1, 60, 0, 0, 30),
+        place(1, 60, 0, 40, 0),
+        place(1, u32::MAX, 0, 40, 30),
+        place(1, 60, 0, u32::MAX, 30),
+        place(0, 60, 0, 40, 30),
+    ] {
+        assert_eq!(decoded(100, 50, 1, &[good[0], second]), value, "{second:?}");
+    }
+
+    let length = |n: usize| {
+        Decoded::Invalid(InvalidReason::Length {
+            message_type: 3,
+            length: (ARRANGED_FIXED + OUTPUT_PLACE_LEN * n) as u32,
+        })
+    };
+    assert_eq!(decoded(100, 50, 0, &[]), length(0), "no output");
+    let many: Vec<_> = (0..=MAX_OUTPUTS as u32)
+        .map(|n| place(n, n, 0, 1, 1))
+        .collect();
+    assert_eq!(decoded(100, 50, 0, &many), length(MAX_OUTPUTS + 1));
+    assert!(matches!(
+        decoded(100, 50, 0, &many[..MAX_OUTPUTS]),
+        Decoded::Message(..)
+    ));
 }

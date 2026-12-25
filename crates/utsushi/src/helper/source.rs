@@ -142,7 +142,7 @@ impl<H: Helpers> SectionSource<H> {
         }
     }
 
-    fn on_resized(&mut self, width: u32, height: u32) {
+    fn on_arranged(&mut self, arrangement: u32, width: u32, height: u32) {
         let Some(layout) = Layout::new(width, height) else {
             warn!(width, height, "helper reported a size out of range");
             if let Some(link) = &self.link {
@@ -154,7 +154,7 @@ impl<H: Helpers> SectionSource<H> {
             return;
         };
         let generation = self.generation.wrapping_add(1);
-        let mut section = match link.create_section(layout, generation) {
+        let mut section = match link.create_section(layout, generation, arrangement) {
             Ok(created) => created,
             Err(e) => {
                 // The next helper reports its size again, and so gets another
@@ -208,8 +208,14 @@ impl<H: Helpers> SectionSource<H> {
                 None
             }
             HelperMessage::Pong { .. } => None,
-            HelperMessage::Resized { width, height } => {
-                self.on_resized(width, height);
+            // The places are used from P3 stage 6 on.
+            HelperMessage::Arranged {
+                arrangement,
+                width,
+                height,
+                ..
+            } => {
+                self.on_arranged(arrangement, width, height);
                 None
             }
             HelperMessage::BackendChanged(backend) => {

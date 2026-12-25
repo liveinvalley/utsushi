@@ -44,16 +44,24 @@ impl Sender {
         sent
     }
 
-    /// Puts `Section` with this handle into the slot (rule 2). Returns the
+    /// Puts `Section` with this handle, made for the helper's `Arranged` of
+    /// this number, into the slot (rule 2). Returns the
     /// handle the helper will never receive: that of the `Section` it
     /// replaced, or this one if the helper has ended.
-    pub fn replace_section(&self, handle: u64, generation: u32, layout: Layout) -> Option<u64> {
+    pub fn replace_section(
+        &self,
+        handle: u64,
+        generation: u32,
+        layout: Layout,
+        arrangement: u32,
+    ) -> Option<u64> {
         let size = layout.size();
         let message = ServiceMessage::Section {
             handle,
             generation,
             width: size.width,
             height: size.height,
+            arrangement,
         };
         let unsent = match self.outbox.replace(message) {
             Ok(replaced) => replaced,
@@ -147,8 +155,14 @@ pub trait HelperLink: RemoteHandles + Send + 'static {
     /// `send` of §3.4, for any thread.
     fn sender(&self) -> &Sender;
 
-    /// Creates a section of `layout.section_size()` bytes.
-    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<Self::Section>;
+    /// Creates a section of `layout.section_size()` bytes for the helper's
+    /// `Arranged` number `arrangement`.
+    fn create_section(
+        &mut self,
+        layout: Layout,
+        generation: u32,
+        arrangement: u32,
+    ) -> io::Result<Self::Section>;
 }
 
 /// The helpers of one session, one after another, as the supervisor starts them.

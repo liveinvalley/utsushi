@@ -13,7 +13,10 @@ use utsushi::helper::{
 };
 use utsushi::net::{ConnectionId, InputSink};
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
-use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, ServiceMessage};
+use utsushi_fb::rect::Rect;
+use utsushi_ipc::control::{
+    CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, OutputPlace, ServiceMessage,
+};
 use utsushi_ipc::layout::Layout;
 
 /// How long a thread may take to end once its peer has gone.
@@ -92,17 +95,22 @@ fn the_model_trace_ends_without_a_stuck_thread() {
         let outbox = Arc::clone(&outbox);
         spawn("service writer", move || run_writer(&outbox, service_w))
     };
-    // The frame thread: on `Resized`, a `Section` into the slot (rule 2).
+    // The frame thread: on `Arranged`, a `Section` into the slot (rule 2).
     let frame = {
         let (inbox, sender) = (Arc::clone(&inbox), sender.clone());
         spawn("service frame", move || {
             let (mut shapes, mut generation) = (0, 0u32);
             loop {
                 match inbox.wait(Duration::from_secs(1)) {
-                    Wake::Message(HelperMessage::Resized { width, height }) => {
+                    Wake::Message(HelperMessage::Arranged {
+                        arrangement,
+                        width,
+                        height,
+                        ..
+                    }) => {
                         generation += 1;
                         let layout = Layout::new(width, height).unwrap();
-                        sender.replace_section(0x40, generation, layout);
+                        sender.replace_section(0x40, generation, layout, arrangement);
                     }
                     Wake::Message(HelperMessage::CursorShape { .. }) => shapes += 1,
                     Wake::Message(_) | Wake::Frame | Wake::TimedOut => {}
@@ -221,9 +229,15 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                 // not change size again (P2 instruction §3.1).
                 if resized == sections && resized < RESIZES {
                     resized += 1;
-                    send(HelperMessage::Resized {
+                    send(HelperMessage::Arranged {
+                        arrangement: resized,
                         width: 100 + resized,
                         height: 50,
+                        primary: 0,
+                        outputs: vec![OutputPlace {
+                            number: 0,
+                            at: Rect::new(0, 0, 100 + resized, 50),
+                        }],
                     });
                 }
                 if shapes < SHAPES {
@@ -231,7 +245,12 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                     shapes += 1;
                 }
                 match commands.wait(Duration::from_millis(5)) {
-                    Wake::Message(ServiceMessage::Section { generation, .. }) => {
+                    Wake::Message(ServiceMessage::Section {
+                        generation,
+                        arrangement,
+                        ..
+                    }) => {
+                        assert_eq!(arrangement, resized);
                         assert!(generation > last_generation);
                         last_generation = generation;
                         sections += 1;

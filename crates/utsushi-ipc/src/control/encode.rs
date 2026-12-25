@@ -85,17 +85,32 @@ fn encode_pong(m: &HelperMessage, out: &mut Vec<u8>) {
 
 #[verus_spec(
     requires
-        m is Resized,
+        m is Arranged,
         helper_valid(*m),
     ensures
         final(out)@ == old(out)@ + helper_encoding(*m),
 )]
-fn encode_resized(m: &HelperMessage, out: &mut Vec<u8>) {
+fn encode_arranged(m: &HelperMessage, out: &mut Vec<u8>) {
     proof_decl! { let ghost before = out@; }
-    if let HelperMessage::Resized { width, height } = m {
-        push_header(out, 3, 8);
+    if let HelperMessage::Arranged {
+        arrangement,
+        width,
+        height,
+        primary,
+        outputs,
+    } = m
+    {
+        proof! { super::decode::lemma_output_places_len(outputs@); }
+        push_header(
+            out,
+            3,
+            (ARRANGED_FIXED + OUTPUT_PLACE_LEN * outputs.len()) as u32,
+        );
+        push_u32(out, *arrangement);
         push_u32(out, *width);
         push_u32(out, *height);
+        push_u32(out, *primary);
+        push_output_places(out, outputs.as_slice());
         proof! { assert(out@ =~= before + helper_encoding(*m)); }
     }
 }
@@ -264,13 +279,15 @@ fn encode_service_section(m: &ServiceMessage, out: &mut Vec<u8>) {
         generation,
         width,
         height,
+        arrangement,
     } = m
     {
-        push_header(out, 1, 20);
+        push_header(out, 1, 24);
         push_u64(out, *handle);
         push_u32(out, *generation);
         push_u32(out, *width);
         push_u32(out, *height);
+        push_u32(out, *arrangement);
         proof! { assert(out@ =~= before + service_encoding(*m)); }
     }
 }
@@ -344,6 +361,43 @@ fn encode_service_connection_closed(m: &ServiceMessage, out: &mut Vec<u8>) {
 
 verus! {
 
+/// Appends the outputs of an `Arranged`.
+fn push_output_places(out: &mut Vec<u8>, outputs: &[OutputPlace])
+    ensures
+        final(out)@ == old(out)@ + output_places_bytes(outputs@),
+{
+    let ghost before = out@;
+    let mut i: usize = 0;
+    proof {
+        assert(out@ =~= before + output_places_bytes(outputs@.take(0)));
+    }
+    while i < outputs.len()
+        invariant
+            i <= outputs.len(),
+            out@ == before + output_places_bytes(outputs@.take(i as int)),
+        decreases outputs.len() - i,
+    {
+        let o = outputs[i];
+        let ghost start = out@;
+        push_u32(out, o.number);
+        push_u32(out, o.at.x);
+        push_u32(out, o.at.y);
+        push_u32(out, o.at.w);
+        push_u32(out, o.at.h);
+        proof {
+            let done = outputs@.take(i as int + 1);
+            assert(done.drop_last() =~= outputs@.take(i as int));
+            assert(done.last() == o);
+            assert(out@ =~= start + output_place_bytes(o));
+            assert(out@ =~= before + output_places_bytes(done));
+        }
+        i += 1;
+    }
+    proof {
+        assert(outputs@.take(i as int) =~= outputs@);
+    }
+}
+
 /// Appends the keys of a `ReleaseAll`.
 fn push_held_keys(out: &mut Vec<u8>, keys: &[HeldKey])
     ensures
@@ -416,7 +470,7 @@ impl HelperMessage {
         match self {
             HelperMessage::Hello { .. } => encode_hello(self, out),
             HelperMessage::Pong { .. } => encode_pong(self, out),
-            HelperMessage::Resized { .. } => encode_resized(self, out),
+            HelperMessage::Arranged { .. } => encode_arranged(self, out),
             HelperMessage::BackendChanged(_) => encode_backend_changed(self, out),
             HelperMessage::DesktopSwitched(_) => encode_desktop_switched(self, out),
             HelperMessage::CursorShape { .. } => encode_cursor_shape(self, out),

@@ -269,6 +269,19 @@ impl Arrangement {
     pub fn on_desktop(&self, x: u16, y: u16) -> (i64, i64) {
         unimplemented!()
     }
+
+    /// The size of the frame, for `Arranged`.
+    #[verus_spec(r => ensures r == self@.size)]
+    pub fn size(&self) -> FrameSize {
+        unimplemented!()
+    }
+
+    /// The place of each output in the frame, in the order given to
+    /// [`arrange`], for `Arranged`.
+    #[verus_spec(r => ensures r@ == self@.at)]
+    pub fn at(&self) -> &[Rect] {
+        unimplemented!()
+    }
 }
 
 #[verus_verify]
@@ -349,6 +362,11 @@ impl Composed {
         rotation: Rotation,
         picture: &Picture,
     ) -> Option<Vec<Rect>> {
+        unimplemented!()
+    }
+
+    #[verus_spec(r => ensures r@ == self@.arrangement)]
+    pub fn arrangement(&self) -> &Arrangement {
         unimplemented!()
     }
 

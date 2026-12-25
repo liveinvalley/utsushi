@@ -15,7 +15,7 @@ use tracing::{debug, info, warn};
 use utsushi::helper::{Outbox, Sent};
 use utsushi_fb::damage::Move;
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{Backend, Desktop, HelperMessage, MAX_CURSOR_BUFFER};
+use utsushi_ipc::control::{Backend, Desktop, HelperMessage, MAX_CURSOR_BUFFER, OutputPlace};
 use utsushi_ipc::layout::{
     GENERATION_OFFSET, HEIGHT_OFFSET, LAYOUT_VERSION, Layout, MAGIC, MAGIC_OFFSET, VERSION_OFFSET,
     WIDTH_OFFSET,
@@ -77,8 +77,10 @@ pub struct Publisher {
     event: Event,
     pending: Pending,
     target: Option<Target>,
-    /// The size last reported with `Resized`.
+    /// The size last reported with `Arranged`.
     reported: Option<FrameSize>,
+    /// How many `Arranged` were sent.
+    arrangement: u32,
     /// Between `StartCapture` and `StopCapture`.
     capturing: bool,
     /// No picture has been published yet: capture runs until one has, so
@@ -109,6 +111,7 @@ impl Publisher {
             pending: Pending::default(),
             target: None,
             reported: None,
+            arrangement: 0,
             capturing: false,
             first: true,
             closed: false,
@@ -298,9 +301,16 @@ impl Output for Publisher {
                 if self.reported != Some(size) {
                     info!(width = size.width, height = size.height, "screen size");
                     self.reported = Some(size);
-                    self.push(HelperMessage::Resized {
+                    self.arrangement = self.arrangement.wrapping_add(1);
+                    self.push(HelperMessage::Arranged {
+                        arrangement: self.arrangement,
                         width: size.width,
                         height: size.height,
+                        primary: 0,
+                        outputs: vec![OutputPlace {
+                            number: 0,
+                            at: size.full(),
+                        }],
                     });
                 }
                 self.publish();
