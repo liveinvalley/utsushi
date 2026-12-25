@@ -6,12 +6,24 @@
 //! API call for each method. A trait's `requires` is a rule of the Windows
 //! documentation or a property; its `ensures` says only what the
 //! documentation promises, and leaves what Windows chooses arbitrary.
-//!
-//! **State of the crate:** formal text only. Every body is `unimplemented!()`,
-//! nothing is proved, and no other crate uses this one yet.
 #![forbid(unsafe_code)]
-// Without bodies the private fields and functions are not used.
-#![allow(dead_code)]
+// Parameters and bindings that only the proofs use are unused in a normal
+// build, which erases the proofs.
+#![allow(unused_variables)]
+// `verus!` writes every shorthand field pattern in full.
+#![allow(non_shorthand_field_patterns)]
+// Written the long way for Verus: the contracts are about a `Vec`'s view, and
+// the proofs need the branches and comparisons that these lints would hide.
+#![allow(
+    clippy::ptr_arg,
+    clippy::too_many_arguments,
+    clippy::question_mark,
+    clippy::manual_map,
+    clippy::manual_range_contains,
+    clippy::implicit_saturating_sub,
+    clippy::collapsible_if,
+    clippy::redundant_field_names
+)]
 
 pub mod helper;
 pub mod service;

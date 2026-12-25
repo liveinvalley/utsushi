@@ -96,8 +96,14 @@ impl<O: StatusOs> Status<O> {
             ],
     )]
     pub fn new(os: O) -> Self {
-        let _ = os;
-        unimplemented!()
+        let mut os = os;
+        os.report(Report {
+            state: ServiceState::StartPending,
+            accepts_controls: false,
+            exit: 0,
+        });
+        proof! { assert(os.reports() =~= seq![Report { state: ServiceState::StartPending, accepts_controls: false, exit: 0 }]); }
+        Self { os, stopped: false }
     }
 
     /// Reports `RUNNING`. `None`: Windows refused the report, so that nothing
@@ -113,7 +119,18 @@ impl<O: StatusOs> Status<O> {
             ),
     )]
     pub fn running(&mut self) -> Option<Accepting> {
-        unimplemented!()
+        let ok = self.os.report(Report {
+            state: ServiceState::Running,
+            accepts_controls: true,
+            exit: 0,
+        });
+        if ok {
+            Some(Accepting {
+                _made_by_running: (),
+            })
+        } else {
+            None
+        }
     }
 
     /// Reports `STOP_PENDING`, unless the service has stopped meanwhile.
@@ -131,7 +148,13 @@ impl<O: StatusOs> Status<O> {
             },
     )]
     pub fn stop_pending(&mut self) {
-        unimplemented!()
+        if !self.stopped {
+            self.os.report(Report {
+                state: ServiceState::StopPending,
+                accepts_controls: false,
+                exit: 0,
+            });
+        }
     }
 
     /// Reports `STOPPED`, once. `failed`: the service did not start, or ended
@@ -153,7 +176,14 @@ impl<O: StatusOs> Status<O> {
             },
     )]
     pub fn stopped(&mut self, failed: bool) {
-        let _ = failed;
-        unimplemented!()
+        if !self.stopped {
+            self.os.report(Report {
+                state: ServiceState::Stopped,
+                accepts_controls: false,
+                exit: if failed { 1 } else { 0 },
+            });
+            self.stopped = true;
+            proof! { let r = self.os.reports(); assert(r[r.len() - 1].state is Stopped); assert(r.drop_last() =~= old(self).os.reports()); }
+        }
     }
 }

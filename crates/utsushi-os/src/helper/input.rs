@@ -4,6 +4,10 @@
 //! not of the keys down in the end: a release with nothing down leaves the
 //! same keys down, but it is an input event of its own (finding F16).
 
+mod inject;
+mod items;
+mod send;
+
 use super::keymap::*;
 #[allow(unused_imports)]
 use crate::service::held::*;
@@ -250,6 +254,15 @@ pub trait InputOs {
             r == (self.layouts().last())(unit),
     ;
 
+    /// A key event has no items: it is dropped. For the log, which does not say
+    /// which key.
+    fn unmapped(&mut self)
+        ensures
+            final(self).taken() == old(self).taken(),
+            final(self).all_taken() == old(self).all_taken(),
+            final(self).layouts() == old(self).layouts(),
+    ;
+
     /// `MapVirtualKeyExW` with that layout: any scan code.
     fn scan_code(&self, vk: u16) -> u16
         requires
@@ -273,13 +286,20 @@ pub struct Injector {
     left: Vec<Item>,
     happened: Ghost<Seq<Happened>>,
     given: Ghost<Seq<ServiceMessage>>,
+    layouts: Ghost<Seq<Layout>>,
+    all_taken: Ghost<bool>,
 }
 
 #[verus_verify]
 struct Holder {
     connection: u64,
+    /// Each key the client holds, in the order of the presses, with what
+    /// Windows took for it. A key that is not mapped has no items.
     keys: Vec<(utsushi_ipc::control::HeldKey, Vec<Item>)>,
+    /// The buttons that Windows took and that are not released.
     buttons: u8,
+    /// The mask the client last sent.
+    mask: u8,
 }
 
 verus! {
@@ -291,6 +311,11 @@ pub open spec fn usable(layout: Layout) -> Layout {
             Some(vk) if 1 <= vk <= 254 => Some(vk),
             _ => None,
         }
+}
+
+/// The item of a button that is down in `mask`.
+pub(crate) open spec fn in_mask(mask: u8, item: Item) -> bool {
+    item matches Item::Button(b) && (b == 1 || b == 2 || b == 4) && mask & b != 0
 }
 
 /// The items that a connection which holds `h` keeps down.
@@ -334,7 +359,7 @@ impl Injector {
         ).union(
             ISet::new(
                 |item: Item|
-                    item matches Item::Button(b) && exists|i: int|
+                    item matches Item::Button(b) && (b == 1 || b == 2 || b == 4) && exists|i: int|
                         0 <= i < self.connections@.len() && (
                         #[trigger] self.connections@[i]).connection == connection
                             && self.connections@[i].buttons & b != 0,
@@ -342,9 +367,27 @@ impl Injector {
         )
     }
 
+    /// The layouts read since this helper started.
+    pub closed spec fn layouts(&self) -> Seq<Layout> {
+        self.layouts@
+    }
+
+    /// Windows took every input since this helper started.
+    pub closed spec fn all_taken(&self) -> bool {
+        self.all_taken@
+    }
+
     /// Facts for the proofs only.
     pub closed spec fn wf(&self) -> bool {
-        true
+        &&& self.left@.no_duplicates()
+        &&& items::all_sendable(self.left@)
+        &&& self.layouts@.len() == 0 ==> self.left@.len() == 0
+        &&& inject::holders_ok(
+            self.connections@,
+            held_after(self.given@),
+            self.all_taken@,
+            self.layouts@,
+        )
     }
 
     /// H-1. An item is down exactly while something holds it: it is released
@@ -353,6 +396,8 @@ impl Injector {
         &&& self.wf()
         &&& releases_ok(self.happened())
         &&& taken_in(self.happened()) == os.taken()
+        &&& self.layouts() == os.layouts()
+        &&& self.all_taken() == os.all_taken()
         &&& forall|item: Item| #[trigger]
             down_after(self.happened()).contains(item) <==> self.left().contains(item) || exists|
                 c: u64,
@@ -407,13 +452,28 @@ pub open spec fn left_only_by(
         },
 )]
 pub fn absolute(v: i64, origin: i32, size: u32) -> i32 {
-    let _ = (v, origin, size);
-    unimplemented!()
+    if size == 0 {
+        return 0;
+    }
+    let w = v as i128 - origin as i128;
+    let d: i64 = if w > 0 {
+        if w >= size as i128 {
+            size as i64 - 1
+        } else {
+            w as i64
+        }
+    } else {
+        0
+    };
+    let r = (d * 65536 + size as i64 - 1) / size as i64;
+    proof! { assert(0 <= r) by (nonlinear_arith) requires r == (d * 65536 + size as i64 - 1) / size as int, d >= 0, size > 0; }
+    if r > 65535 { 65535 } else { r as i32 }
 }
 
-#[verus_verify]
+verus! {
+
 impl Injector {
-    #[verus_spec(r =>
+    pub fn new<O: InputOs>(os: &O) -> (r: Self)
         requires
             os.taken().len() == 0,
             os.layouts().len() == 0,
@@ -423,15 +483,32 @@ impl Injector {
             r.given().len() == 0,
             r.left() == ISet::<Item>::empty(),
             forall|c: u64| #[trigger] r.holds(c) == ISet::<Item>::empty(),
-    )]
-    pub fn new<O: InputOs>(os: &O) -> Self {
-        let _ = os;
-        unimplemented!()
+    {
+        let r = Injector {
+            connections: Vec::new(),
+            left: Vec::new(),
+            happened: Ghost(Seq::empty()),
+            given: Ghost(Seq::empty()),
+            layouts: Ghost(os.layouts()),
+            all_taken: Ghost(os.all_taken()),
+        };
+        let none = inject::nobody(0);
+        proof {
+            assert(held_after(r.given@) =~= Map::empty());
+            assert(os.taken() =~= Seq::empty());
+            inject::lemma_nothing(none);
+            r.lemma_ok(os, none);
+            assert forall|c: u64| #[trigger] r.holds(c) == ISet::<Item>::empty() by {
+                assert(r.holds(c) =~= ISet::empty());
+            }
+            assert(r.left() =~= ISet::empty());
+        }
+        r
     }
 
     /// Carries out one input message of the service: `Key`, `Pointer`,
     /// `ConnectionClosed` or `ReleaseAll`. Others do nothing.
-    #[verus_spec(
+    pub fn message<O: InputOs>(&mut self, os: &mut O, message: &ServiceMessage)
         requires
             old(self).ok(old(os)),
         ensures
@@ -455,15 +532,49 @@ impl Injector {
                 ServiceMessage::ReleaseAll { .. } => final(self).left() == ISet::<Item>::empty(),
                 _ => true,
             },
-    )]
-    pub fn message<O: InputOs>(&mut self, os: &mut O, message: &ServiceMessage) {
-        let _ = (os, message);
-        unimplemented!()
+    {
+        let ghost before = *self;
+        match message {
+            ServiceMessage::Key { connection, .. } => {
+                self.read(os);
+                proof {
+                    before.lemma_same_holds(self);
+                }
+                self.event(os, message, *connection);
+            },
+            ServiceMessage::Pointer { connection, .. }
+            | ServiceMessage::ConnectionClosed { connection } => {
+                self.event(os, message, *connection);
+            },
+            ServiceMessage::ReleaseAll { keys, buttons } => {
+                self.read(os);
+                self.release_all(os, message, keys, *buttons);
+                proof {
+                    before.lemma_same_holds(self);
+                    if os.all_taken() {
+                        assert(self.left() =~= ISet::empty());
+                    }
+                }
+            },
+            _ => {
+                let none = inject::nobody(0);
+                proof {
+                    self.lemma_ok(os, none);
+                    inject::lemma_held(self.given@, *message);
+                    assert(self.happened@.take(self.happened@.len() as int) =~= self.happened@);
+                }
+                self.given = Ghost(self.given@.push(*message));
+                proof {
+                    self.lemma_ok(os, none);
+                    before.lemma_same_holds(self);
+                }
+            },
+        }
     }
 
     /// The helper ends with the service: releases what every connection holds.
     /// Nothing is carried out after this.
-    #[verus_spec(
+    pub fn end<O: InputOs>(&mut self, os: &mut O)
         requires
             old(self).ok(old(os)),
         ensures
@@ -477,12 +588,12 @@ impl Injector {
                 usable(final(os).layouts().last()),
                 ServiceMessage::Shutdown,
             ),
-    )]
-    pub fn end<O: InputOs>(&mut self, os: &mut O) {
-        let _ = os;
-        unimplemented!()
+    {
+        self.release_everything(os);
     }
 }
+
+} // verus!
 
 verus! {
 
@@ -532,6 +643,36 @@ pub proof fn h1_the_next_helper_releases_what_the_last_one_left<O: InputOs>(
                 Held { keys, buttons },
             ).contains(item),
 {
+    let l = usable(os.layouts().last());
+    let held = held_after(sent);
+    let all = items_held(l, Held { keys, buttons });
+    assert forall|b: u8| #[trigger] (0u8 & b) == 0 by { assert(0u8 & b == 0) by (bit_vector); }
+    assert forall|item: Item| #[trigger] down_after(dead.happened()).contains(item) implies all.contains(item) by {
+        let c = choose|c: u64| #[trigger] dead.holds(c).contains(item);
+        assert(dead.holds(c) == items_held(l, held_by(held, c)));
+        let h = held_by(held, c);
+        if exists|i: int| 0 <= i < h.keys.len() && key_items(l, #[trigger] h.keys[i]).contains(item) {
+            let i = choose|i: int| 0 <= i < h.keys.len() && key_items(l, #[trigger] h.keys[i]).contains(item);
+            assert(holds_key(held, h.keys[i])) by { assert(held[c].keys[i] == h.keys[i]); }
+            let j = choose|j: int| 0 <= j < keys.len() && is_key(#[trigger] keys[j], h.keys[i].keysym, h.keys[i].scancode) && keys[j].shortcut == h.keys[i].shortcut;
+            assert(key_items(l, keys[j]).contains(item));
+        } else { assert(held.dom().contains(c)); assert(holds_button(held, (match item { Item::Button(b) => b, _ => 0u8 }))); }
+    }
+    assert forall|item: Item| #[trigger] all.contains(item) implies down_after(dead.happened()).contains(item) by {
+        if exists|i: int| 0 <= i < keys.len() && key_items(l, #[trigger] keys[i]).contains(item) {
+            let j = choose|j: int| 0 <= j < keys.len() && key_items(l, #[trigger] keys[j]).contains(item);
+            assert(holds_key(held, keys[j]));
+            let (c, i) = choose|c: u64, i: int| #![trigger held[c].keys[i]] held.dom().contains(c) && 0 <= i < held[c].keys.len() && { let k = held[c].keys[i]; is_key(k, keys[j].keysym, keys[j].scancode) && k.shortcut == keys[j].shortcut };
+            assert(key_items(l, held_by(held, c).keys[i]).contains(item));
+            assert(dead.holds(c).contains(item));
+        } else {
+            let b = (match item { Item::Button(b) => b, _ => 0u8 });
+            assert(holds_button(held, b));
+            let c = choose|c: u64| #[trigger] held.dom().contains(c) && held[c].buttons & b != 0;
+            assert(dead.holds(c) == items_held(l, held_by(held, c)));
+            assert(dead.holds(c).contains(item));
+        }
+    }
 }
 
 } // verus!

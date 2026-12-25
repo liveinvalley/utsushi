@@ -90,8 +90,20 @@ pub trait RemoteHandles {
         },
 )]
 pub fn pass_section<R: RemoteHandles>(remote: &mut R) -> Result<bool, OsError> {
-    let _ = remote;
-    unimplemented!()
+    let v = match remote.duplicate() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let back = remote.offer(v);
+    let mut handed = true;
+    if let Some(w) = back {
+        if w == v {
+            handed = false;
+        }
+        remote.close_remote(w);
+    }
+    proof! { assert(remote.unsent() =~= Set::<u64>::empty()); }
+    Ok(handed)
 }
 
 /// How a wait for the section's mutex ended.
@@ -194,6 +206,16 @@ pub fn collect_locked<L: SectionMutex, M: SectionMemory>(
     section: &mut M,
     reader: &mut SectionReader,
 ) -> Option<Collection> {
-    let _ = (mutex, section, reader);
-    unimplemented!()
+    match mutex.wait(section) {
+        Wait::Owned => {
+            let c = reader.collect(section);
+            mutex.release(section);
+            Some(c)
+        }
+        Wait::Abandoned => {
+            mutex.release(section);
+            None
+        }
+        Wait::Failed => None,
+    }
 }

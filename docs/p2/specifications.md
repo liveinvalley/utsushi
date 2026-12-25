@@ -250,7 +250,7 @@ Stage 3's property tests check: never two helpers; after any sequence of inputs 
 
 ## 7. Windows calls (`utsushi-os`)
 
-Added in stage 5 (ADR-019). **Formal text, not proved yet.** The words are those of [os-constraints.md](os-constraints.md) §4.2.
+Added in stage 5 (ADR-019). Proved: `scripts/verify.sh` verifies every function of the crate. The words are those of [os-constraints.md](os-constraints.md) §4.2.
 
 ### 7.1 Where each property is
 
@@ -292,6 +292,26 @@ A rule in a `requires` of a trait must hold at every call: the proof of the func
 25. **"Nothing used after `ACCESS_LOST`"** (H-2) includes `ReleaseFrame`.
 26. **Numbers that run out**: the helper ids are `u64`; when they are used up, the service stops. The text needs this, because a turn in which start after start fails would otherwise have no end.
 
-### 7.3 What was tried before the approval
+### 7.3 The proofs
 
-The formal text was tried with real bodies and proofs, which are not part of the pull request. These passed: `spawn`, `Status`, `Follower::handle`, `Supervisor::start` and `wait`, `told`, `pass_section`, `collect_locked`, `Attached`, `absolute`, `Capture::picture` and `next`, and both theorems. So their contracts can be met. The trial found six errors in the first version of the text, now corrected. Only read, not tried: `Supervisor::new`, `due` and `step`, `Injector`, `Record`, `changes`.
+Every contract of §7.1 is met by the code of `utsushi-os`, without a proof escape. One part of the approved text could not be kept, see §7.4. The proof of the whole crate passes at 40 % of the default resource limit.
+
+- **Outside the proofs**: the loop that calls `Supervisor::step`, and the implementations of the traits (ADR-019, point 3).
+- **`ServiceOs::tell` and `InputOs::unmapped`** only pass something on for the log or to the other threads of the service. Their contracts say that the ghost state stays the same.
+- **Functions inside `verus!`** instead of the attribute form (ADR-018), because they have loops with invariants or build a `Ghost(...)` value: `Record::new` and `queued`, `Injector::new`, `message` and `end`, the supervisor's `feed`, and the helper functions of `follower.rs`, `held.rs`, `capture.rs` and `helper/input/`.
+
+### 7.4 Corrected in H-1
+
+Two parts of the text of `Injector` in `helper/input.rs`, approved on 2026-12-25, contradict themselves. Both are errors of the text, not of the property.
+
+1. **`Injector::holds`, the buttons.** The text said that a connection holds `Button(b)` for *every* `b` that shares a bit with the mask. With the left button down that includes `Button(3)` and `Button(255)`, which no input presses. So `ok` was false as soon as a button was recorded. Corrected: `b` is 1, 2 or 4, as in `items_held`.
+2. **`Injector::ok`, the layouts.** `ok` compares with the last layout read. Before the first reading that is the last element of an empty sequence, an arbitrary value, so the first reading made `ok` false if a key was held; nothing in the text said that no key is held then. Corrected: the injector keeps, for the proofs only, the layouts read and whether Windows took everything (`Injector::layouts`, `all_taken`), and `ok` says that both are those of the `InputOs`. `wf` can then say that nothing is held before the first reading.
+
+| Assertion | Approved | Corrected | Strength |
+|---|---|---|---|
+| `holds`, keys | the items of the recorded keys | the same | Equal |
+| `holds`, buttons | every `b` with `buttons & b != 0` | those of 1, 2 and 4 | The set now has exactly the items that can be down. "Down exactly while something holds it" is the same sentence, over the right set. |
+| `ok`, all its clauses | five | the same five | Equal |
+| `ok`, layouts and `all_taken` | not mentioned | two equations with the state of `InputOs` | Stronger where `ok` is ensured. As a premise of `message` and `end` it asks for more, which the caller gets from `new` and from the call before. |
+| `new`, `message`, `end`, `left_only_by`, the theorem | | unchanged | Equal, but for the meaning of `holds` and `ok` |
+| `InputOs` | six calls | `unmapped`, which changes nothing in the ghost state | Nothing is assumed about Windows |

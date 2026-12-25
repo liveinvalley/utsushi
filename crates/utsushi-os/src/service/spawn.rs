@@ -84,6 +84,130 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
         }),
 )]
 pub fn spawn<O: ServiceOs>(os: &mut O, id: u64, session: u32) -> Result<Helper<O>, OsError> {
-    let _ = (os, id, session);
-    unimplemented!()
+    let mutex = match os.create_mutex() {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    let event = match os.create_event() {
+        Ok(h) => h,
+        Err(e) => {
+            os.close(mutex);
+            return Err(e);
+        }
+    };
+    let (reads, to_helper) = match os.create_pipe() {
+        Ok(h) => h,
+        Err(e) => {
+            os.close(mutex);
+            os.close(event);
+            return Err(e);
+        }
+    };
+    let (from_helper, writes) = match os.create_pipe() {
+        Ok(h) => h,
+        Err(e) => {
+            os.close(mutex);
+            os.close(event);
+            os.close(reads);
+            os.close(to_helper);
+            return Err(e);
+        }
+    };
+    let mut failed = None;
+    if let Err(e) = os.set_inheritable(&mutex, true) {
+        failed = Some(e);
+    } else if let Err(e) = os.set_inheritable(&event, true) {
+        failed = Some(e);
+    } else if let Err(e) = os.set_inheritable(&reads, true) {
+        failed = Some(e);
+    } else if let Err(e) = os.set_inheritable(&writes, true) {
+        failed = Some(e);
+    }
+    if let Some(e) = failed {
+        os.close(mutex);
+        os.close(event);
+        os.close(reads);
+        os.close(writes);
+        os.close(to_helper);
+        os.close(from_helper);
+        return Err(e);
+    }
+    let token = match os.session_token(session) {
+        Ok(t) => t,
+        Err(e) => {
+            os.close(mutex);
+            os.close(event);
+            os.close(reads);
+            os.close(writes);
+            os.close(to_helper);
+            os.close(from_helper);
+            return Err(e);
+        }
+    };
+    proof! {
+        let l = seq![O::handle_id(&mutex), O::handle_id(&event), O::handle_id(&reads), O::handle_id(&writes)];
+        assert(l[0] == O::handle_id(&mutex) && l[1] == O::handle_id(&event) && l[2] == O::handle_id(&reads) && l[3] == O::handle_id(&writes));
+        assert(l3_handle_list(os.world(), l));
+    }
+    let process = match os.create_suspended(id, &token, &mutex, &event, &reads, &writes) {
+        Ok(p) => p,
+        Err(e) => {
+            os.close(mutex);
+            os.close(event);
+            os.close(reads);
+            os.close(writes);
+            os.close(to_helper);
+            os.close(from_helper);
+            return Err(e);
+        }
+    };
+    os.close(reads);
+    os.close(writes);
+    let mut failed = None;
+    if let Err(e) = os.set_inheritable(&mutex, false) {
+        failed = Some(e);
+    } else if let Err(e) = os.set_inheritable(&event, false) {
+        failed = Some(e);
+    }
+    if let Some(e) = failed {
+        os.terminate(&process);
+        os.close(mutex);
+        os.close(event);
+        os.close(to_helper);
+        os.close(from_helper);
+        proof! { assert(os.world().processes =~= old(os).world().processes.insert(id, os.world().processes[id])); }
+        return Err(e);
+    }
+    let job = match os.create_job() {
+        Ok(j) => j,
+        Err(e) => {
+            os.terminate(&process);
+            proof! { assert(os.world().processes =~= old(os).world().processes.insert(id, os.world().processes[id])); }
+            return Err(e);
+        }
+    };
+    if let Err(e) = os.assign(&job, &process) {
+        os.terminate(&process);
+        os.close_job(job);
+        proof! { assert(os.world().jobs =~= old(os).world().jobs); assert(os.world().processes =~= old(os).world().processes.insert(id, os.world().processes[id])); }
+        return Err(e);
+    }
+    let mut r = os.connect(&process, mutex, event, to_helper, from_helper);
+    if r.is_ok() {
+        r = os.resume(&process);
+    }
+    if let Err(e) = r {
+        os.terminate(&process);
+        os.close_job(job);
+        proof! {
+            assert(os.world().jobs =~= old(os).world().jobs);
+            assert(os.world().processes =~= old(os).world().processes.insert(id, os.world().processes[id]));
+        }
+        return Err(e);
+    }
+    proof! {
+        assert(os.world().processes =~= old(os).world().processes.insert(id, ProcessModel { session, job: Some(O::job_id(&job)), resumed: true, terminated: false, exited: false }));
+        assert(os.world().jobs =~= old(os).world().jobs.insert(O::job_id(&job), JobModel { process: Some(id) }));
+    }
+    Ok(Helper { process, job })
 }
