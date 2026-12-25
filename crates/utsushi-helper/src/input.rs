@@ -6,6 +6,8 @@
 //! is decided by the verified [`Injector`] of `utsushi-os` (ADR-019): the
 //! temporary keyboard mapping of P1, and which keys and buttons each
 //! connection holds, by what `SendInput` inserted (P2 stage 5, finding F12).
+//! A release that Windows refused is tried again before the next input, and
+//! every second while one is left (P3 instruction §3.5).
 //! [`WinInput`] makes the calls.
 //!
 //! The pipe's reader thread hands it the messages through a bounded queue and
@@ -13,8 +15,11 @@
 //! reports a full queue instead.
 
 use std::io;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread;
+use std::time::Duration;
 
 use tracing::{info, warn};
 use utsushi_ipc::control::ServiceMessage;
@@ -30,10 +35,33 @@ use crate::desktop::Attached;
 /// specifications §5).
 pub const INPUT_QUEUE: usize = 1024;
 
+/// How often refused releases are tried again if no input comes.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Counts for the helper's summary line (P3 instruction §3.5).
+#[derive(Default)]
+pub struct InputCounts {
+    /// Inputs that Windows refused, refused retries among them.
+    refused: AtomicU64,
+    /// Refused releases that were tried again, each time.
+    retried: AtomicU64,
+}
+
+impl InputCounts {
+    /// The counts since the last call: refused, then retried.
+    pub fn take(&self) -> (u64, u64) {
+        (
+            self.refused.swap(0, Ordering::Relaxed),
+            self.retried.swap(0, Ordering::Relaxed),
+        )
+    }
+}
+
 /// What the injection thread does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// An input message of the service.
+    /// An input message of the service: `Key`, `Pointer`, `ConnectionClosed` or
+    /// `ReleaseAll`.
     Message(ServiceMessage),
     /// The helper ends: releases what every connection holds.
     End,
@@ -47,11 +75,11 @@ pub struct InputThread {
 impl InputThread {
     /// Starts the injection thread. Frame coordinates are mapped through
     /// `geometry`, the captured output's place on the virtual desktop.
-    pub fn spawn(geometry: Geometry) -> io::Result<Self> {
+    pub fn spawn(geometry: Geometry, counts: Arc<InputCounts>) -> io::Result<Self> {
         let (queue, commands) = sync_channel(INPUT_QUEUE);
         thread::Builder::new()
             .name("input".into())
-            .spawn(move || run(commands, geometry))?;
+            .spawn(move || run(commands, geometry, counts))?;
         Ok(Self { queue })
     }
 
@@ -67,21 +95,40 @@ impl InputThread {
 }
 
 /// The injection thread.
-fn run(commands: Receiver<Command>, geometry: Geometry) {
+fn run(commands: Receiver<Command>, geometry: Geometry, counts: Arc<InputCounts>) {
     let mut desktop = Attached::default();
     let mut os = WinInput {
         geometry,
         delivery: Delivery::default(),
         layout: HKL::default(),
+        counts,
     };
     let mut injector = Injector::new(&os);
-    while let Ok(command) = commands.recv() {
+    loop {
+        // While a release waits to be tried again, for a second at most. That
+        // also notices a desktop switch.
+        let command = if injector.retry_pending() {
+            match commands.recv_timeout(RETRY_INTERVAL) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match commands.recv() {
+                Ok(c) => Some(c),
+                Err(_) => return,
+            }
+        };
         if let Err(e) = desktop.attach(false) {
             os.delivery.failed(&e.to_string());
         }
+        // Each of the three tries them first.
+        let retries = injector.retries() as u64;
+        os.counts.retried.fetch_add(retries, Ordering::Relaxed);
         match command {
-            Command::Message(m) => injector.message(&mut os, &m),
-            Command::End => injector.end(&mut os),
+            Some(Command::Message(m)) => injector.message(&mut os, &m),
+            Some(Command::End) => injector.end(&mut os),
+            None => injector.retry(&mut os),
         }
     }
 }
@@ -93,12 +140,16 @@ struct WinInput {
     /// The layout last read. One for the virtual key and its scan code
     /// (finding F11).
     layout: HKL,
+    counts: Arc<InputCounts>,
 }
 
 impl InputOs for WinInput {
     fn send(&mut self, inputs: &[Input]) -> usize {
         let inputs: Vec<INPUT> = inputs.iter().map(to_windows).collect();
-        self.delivery.send(&inputs)
+        let sent = self.delivery.send(&inputs);
+        let refused = (inputs.len() - sent) as u64;
+        self.counts.refused.fetch_add(refused, Ordering::Relaxed);
+        sent
     }
 
     fn read_layout(&mut self) {

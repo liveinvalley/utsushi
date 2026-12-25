@@ -1,104 +1,218 @@
-//! The supervisor: it feeds the [`Follower`] with what [`ServiceOs`] reports
-//! and carries out its actions. L-5, L-6 and L-8.
+//! The supervisor of several sessions: one [`Follower`] for each, one thread
+//! for all. L-5, L-6 and L-8.
 //!
 //! The Windows side calls [`Supervisor::step`] until it returns `false`. That
 //! loop is outside the proofs, since it need not end.
+
+#[cfg(test)]
+mod tests;
+mod turn;
 
 #[allow(unused_imports)]
 use super::follower::*;
 use super::os::*;
 use super::spawn::Helper;
 use super::status::Accepting;
+#[cfg(verus_only)]
+use turn::*;
+#[allow(unused_imports)]
+use utsushi_session::reading::*;
 use vstd::prelude::*;
 
 verus! {
 
-/// How long the service waits for its helper at stop.
+/// How long the service waits for its helpers at stop, all together.
 pub const SHUTDOWN_WAIT: Millis = 2_000;
 
+/// `WTS_SESSION_LOGON`.
+pub const WTS_SESSION_LOGON: u32 = 5;
+
+/// `WTS_SESSION_LOGOFF`.
+pub const WTS_SESSION_LOGOFF: u32 = 6;
+
+} // verus!
+
 /// The helper that runs, or that was told to end and has not exited.
-pub struct Current<O: ServiceOs> {
-    pub id: u64,
-    pub helper: Helper<O>,
+#[verus_verify]
+struct Current<O: ServiceOs> {
+    id: u64,
+    helper: Helper<O>,
 }
 
-pub struct Supervisor<O: ServiceOs> {
+/// One session, with its restart state.
+#[verus_verify]
+struct Slot<O: ServiceOs> {
+    session: u32,
     follower: Follower,
-    accepting: Accepting,
     current: Option<Current<O>>,
-    next_id: u64,
-    /// When the console is read next, whatever arrives.
-    read_at: Millis,
     /// When the follower asked to be woken.
     wake: Option<Millis>,
-    /// At stop: when the helper is ended if it has not exited.
+}
+
+#[verus_verify]
+pub struct Supervisor<O: ServiceOs> {
+    slots: Vec<Slot<O>>,
+    accepting: Accepting,
+    next_id: u64,
+    /// When the session list is read next, whatever arrives.
+    read_at: Millis,
+    /// At stop: when the helpers that have not exited are ended.
     stop_at: Option<Millis>,
+    /// The clock, as last read.
+    now: Millis,
+    /// The sessions beyond the limit in the last reading that did not fail.
+    beyond: Vec<u32>,
+}
+
+verus! {
+
+pub struct SlotView {
+    pub session: u32,
+    pub follower: FollowerView,
+    /// The helper that exists: its id and its job.
+    pub current: Option<(u64, int)>,
+    pub wake: Option<Millis>,
+}
+
+spec fn slot_view<O: ServiceOs>(s: Slot<O>) -> SlotView {
+    SlotView {
+        session: s.session,
+        follower: s.follower@,
+        current: match s.current {
+            Some(c) => Some((c.id, O::job_id(&c.helper.job))),
+            None => None,
+        },
+        wake: s.wake,
+    }
 }
 
 pub struct SupervisorView {
-    pub follower: FollowerView,
-    /// The helper that exists: its id, its session, its job.
-    pub current: Option<(u64, u32, int)>,
+    /// The sessions within the limit, and those whose helper has not exited.
+    pub slots: Seq<SlotView>,
     pub next_id: u64,
     pub read_at: Millis,
-    pub wake: Option<Millis>,
     pub stop_at: Option<Millis>,
+    /// The sessions beyond the limit in the last reading that did not fail.
+    pub beyond: Seq<u32>,
 }
 
 impl<O: ServiceOs> Supervisor<O> {
     pub closed spec fn view(&self) -> SupervisorView {
         SupervisorView {
-            follower: self.follower@,
-            current: match self.current {
-                Some(c) => Some(
-                    (
-                        c.id,
-                        match helper_of(self.follower@) {
-                            Some(s) => s,
-                            None => u32::MAX,
-                        },
-                        O::job_id(&c.helper.job),
-                    ),
-                ),
-                None => None,
-            },
+            slots: self.slots@.map_values(|s: Slot<O>| slot_view(s)),
             next_id: self.next_id,
+            beyond: self.beyond@,
             read_at: self.read_at,
-            wake: self.wake,
             stop_at: self.stop_at,
         }
     }
 
-    /// The process handle kept is the one of the helper `id`.
+    /// The process handles kept are those of the helpers.
     pub closed spec fn wf(&self) -> bool {
-        self.current matches Some(c) ==> O::process_id(&c.helper.process) == c.id
+        forall|i: int|
+            0 <= i < self.slots@.len() ==> ((#[trigger] self.slots@[i]).current matches Some(c)
+                ==> O::process_id(&c.helper.process) == c.id)
     }
+}
+
+pub open spec fn has_slot(s: SupervisorView, session: u32) -> bool {
+    exists|i: int| 0 <= i < s.slots.len() && (#[trigger] s.slots[i]).session == session
+}
+
+pub open spec fn has_helper(s: SupervisorView) -> bool {
+    exists|i: int| 0 <= i < s.slots.len() && (#[trigger] s.slots[i]).current is Some
+}
+
+/// Helper `id`, in `job`, is the one a slot keeps.
+pub open spec fn kept(s: SupervisorView, id: u64, job: int) -> bool {
+    exists|i: int| 0 <= i < s.slots.len() && (#[trigger] s.slots[i]).current == Some((id, job))
 }
 
 /// The supervisor's record agrees with what it has done.
 pub open spec fn agrees(s: SupervisorView, w: World) -> bool {
     &&& l3_nothing_inheritable(w)
-    &&& forall|id: u64| #[trigger] w.processes.dom().contains(id) ==> id < s.next_id
-    &&& match s.current {
-        Some((id, session, job)) => {
-            // L-1, L-4: one helper, in its own job, in the session it was
-            // started for.
+    &&& forall|id: u64| #[trigger]
+        w.processes.dom().contains(id) ==> id < s.next_id
+    // At most one slot for a session, and no more slots than the limit.
+    &&& s.slots.len() <= MAX_HELPERS
+    &&& forall|i: int, j: int|
+        0 <= i < j < s.slots.len() ==> (#[trigger] s.slots[i]).session != (
+        #[trigger] s.slots[j]).session
+    // L-1, L-4: each helper in its own job, in the session it was started for.
+    &&& forall|i: int|
+        0 <= i < s.slots.len() ==> ((#[trigger] s.slots[i]).current matches Some((id, job)) ==> {
             &&& w.processes.dom().contains(id)
-            &&& w.processes[id].session == session
+            &&& w.processes[id].session == s.slots[i].session
             &&& w.processes[id].job == Some(job)
             &&& w.processes[id].resumed
             &&& !w.processes[id].exited
-            &&& w.jobs == Map::<int, JobModel>::empty().insert(
-                job,
-                JobModel { process: Some(id) },
-            )
-            // L-5: and no other.
-            &&& forall|other: u64| #[trigger]
-                w.processes.dom().contains(other) && other != id ==> gone(w.processes[other])
-        },
-        // L-5 and L-6: the jobs of the helpers before are closed.
-        None => l5_no_helper(w) && w.jobs == Map::<int, JobModel>::empty(),
+            &&& w.jobs.dom().contains(job)
+            &&& w.jobs[job].process == Some(id)
+        })
+    // L-6: the jobs of the helpers before are closed.
+    &&& forall|job: int| #[trigger]
+        w.jobs.dom().contains(job) ==> (w.jobs[job].process matches Some(id) && kept(s, id, job))
+    // L-5: no other helper than these. With one slot for a session, that is one
+    // helper for a session.
+    &&& forall|id: u64| #[trigger]
+        w.processes.dom().contains(id) ==> gone(w.processes[id]) || (w.processes[id].job matches Some(
+            job,
+        ) && kept(s, id, job))
+}
+
+/// What the follower of `session` is told of the session list, in the place of
+/// P2's console reading: its own session, if the list has it.
+pub open spec fn presence(list: Seq<Listed>, session: u32) -> Option<u32> {
+    if interactive(list, session) {
+        Some(session)
+    } else {
+        None
     }
+}
+
+/// One slot between two steps, while the service runs.
+pub open spec fn slot_ok(slot: SlotView, w: World) -> bool {
+    &&& follower_ok(slot.follower, w.now)
+    // L-8: the follower goes by the last reading.
+    &&& slot.follower.console == presence(
+        w.sessions,
+        slot.session,
+    )
+    // Each start the follower asked for was carried out, and nothing else.
+    &&& match slot.current {
+        Some(_) => helper_of(slot.follower) == Some(slot.session),
+        None => helper_of(slot.follower) is None,
+    }
+    // L-8: the start that the follower waits for is pending. `follower_ok`
+    // bounds it.
+    &&& next_start(slot.follower) matches Some(t) ==> slot.wake matches Some(at) && at
+        <= t
+    // L-8: a helper whose session is not in the reading was terminated. A
+    // session that is gone and has no helper has no slot: its restart state
+    // ends with it.
+    &&& !interactive(w.sessions, slot.session) ==> (slot.current matches Some((id, _))
+        && w.processes[id].terminated)
+}
+
+/// The slot's session is signing out and its helper has exited. No helper is
+/// started in it until the mark ends, and no listener is to show it.
+pub open spec fn signed_out(slot: SlotView, now: Millis) -> bool {
+    slot.current is None && marked(slot.follower, now)
+}
+
+/// S-2: the sessions that the registry may hold: those with a slot, but not one
+/// that has signed out. Without the exception such a session, if Windows still
+/// lists it, would come back as the one that became connected last, and draw
+/// the clients of `rdp:active` away from a session that lives.
+pub open spec fn admits(s: SupervisorView, now: Millis, admitted: Seq<u32>) -> bool {
+    &&& admitted.len() <= MAX_HELPERS
+    &&& admitted.no_duplicates()
+    &&& forall|session: u32| #[trigger]
+        admitted.contains(session) <==> exists|i: int|
+            0 <= i < s.slots.len() && (#[trigger] s.slots[i]).session == session && !signed_out(
+                s.slots[i],
+                now,
+            )
 }
 
 /// Between two steps, while the service runs.
@@ -107,39 +221,36 @@ pub open spec fn following(s: SupervisorView, w: World) -> bool {
     &&& !w.stopping
     &&& s.stop_at is None
     &&& w.now <= MAX_TIME
-    &&& follower_ok(
-        s.follower,
-        w.now,
-    )
-    // L-8: the follower goes by the last console reading.
-    &&& s.follower.console
-        == w.console
-    // Each start the follower asked for was carried out, and nothing else.
-    &&& helper_of(s.follower) is Some
-        <==> s.current is Some
-    // L-8: a console reading is pending within 1 s of the last one.
-    &&& w.last_reading matches Some(t) && s.read_at <= t
-        + CONSOLE_POLL
-    // L-8: the start that the follower waits for is pending. `follower_ok`
-    // bounds it.
-    &&& next_start(s.follower) matches Some(t) ==> s.wake matches Some(at) && at <= t
+    &&& forall|i: int|
+        0 <= i < s.slots.len() ==> slot_ok(
+            #[trigger] s.slots[i],
+            w,
+        )
+    // L-8: every interactive session of the last reading has a slot, or was
+    // beyond the limit. The limit is still used up then, or the reading after it
+    // failed: a place that became free is given at the next that does not.
+    &&& forall|session: u32| #[trigger]
+        interactive(w.sessions, session) ==> has_slot(s, session) || (s.beyond.contains(session)
+            && (s.slots.len() == MAX_HELPERS || w.failed))
+    // L-8: a reading is pending within 1 s of the last one.
+    &&& w.last_reading matches Some(t) && s.read_at <= t + SESSION_POLL
 }
 
-/// Between two steps, once the service is to stop and until the helper has
-/// exited.
+/// Between two steps, once the service is to stop and until the last helper
+/// has exited.
 pub open spec fn ending(s: SupervisorView, w: World) -> bool {
     &&& agrees(s, w)
     &&& w.stopping
-    &&& s.current is Some
+    &&& has_helper(s)
     &&& s.stop_at matches Some(t) && t <= w.now + SHUTDOWN_WAIT
 }
 
-/// The ids are used up: after 2^64 - 1 starts the service stops. So a turn in
-/// which start after start fails ends too.
-pub open spec fn used_up(s: SupervisorView, w: World) -> bool {
+/// Nothing runs any more, or the ids were used up before anything ran.
+pub open spec fn over(s: SupervisorView, w: World) -> bool {
     &&& agrees(s, w)
-    &&& s.current is None
-    &&& s.next_id == u64::MAX
+    &&& w.stopping
+    &&& !has_helper(s)
+    &&& s.stop_at is Some
 }
 
 /// L-5, after stop: every job is closed, so every helper has exited or was
@@ -150,158 +261,258 @@ pub open spec fn all_ended(w: World) -> bool {
         w.processes.dom().contains(id) ==> w.processes[id].exited || w.processes[id].terminated
 }
 
-/// The time the next wait ends at: the console reading, or the start.
-pub open spec fn next_due(s: SupervisorView) -> Millis {
-    match s.wake {
-        Some(at) if at < s.read_at => at,
-        _ => s.read_at,
+/// L-8: nothing is overdue. If the last reading failed, a start that is due
+/// waits for the next one, at most 1 s: it may not use an older list.
+pub open spec fn nothing_overdue(s: SupervisorView, w: World) -> bool {
+    &&& w.now < s.read_at
+    &&& w.failed || forall|i: int|
+        0 <= i < s.slots.len() ==> ((#[trigger] s.slots[i]).wake matches Some(at) ==> w.now < at)
+}
+
+/// The time the next wait ends at: the earliest of the reading and the starts
+/// that are still to come.
+pub open spec fn next_due(s: SupervisorView, now: Millis, t: Millis) -> bool {
+    &&& now < t <= s.read_at
+    &&& forall|i: int|
+        0 <= i < s.slots.len() ==> ((#[trigger] s.slots[i]).wake matches Some(at) ==> at <= now || t
+            <= at)
+    &&& t == s.read_at || exists|i: int|
+        0 <= i < s.slots.len() && (#[trigger] s.slots[i]).wake == Some(t)
+}
+
+/// What the follower of `session` is told of an event, in this order. `own` is
+/// the helper there, `known` says that the event is about a helper that exists,
+/// and `here` is the session if the list has it: the list as read after the
+/// event or, if that reading failed, the one before.
+///
+/// - The list goes to every follower after a notification and after an exit of
+///   any helper, and first, so that no input starts a helper by an older
+///   reading (L-8). It goes to every follower too when it is read because a
+///   second has passed, a start is due, or a start has failed.
+/// - A logon or logoff goes to the session it names, an exit or a fault to the
+///   session of that helper.
+pub open spec fn told(
+    event: Event,
+    known: bool,
+    session: u32,
+    own: Option<u64>,
+    here: Option<u32>,
+) -> Seq<Input> {
+    match event {
+        Event::Session { kind, session: named } => if named == session && kind
+            == WTS_SESSION_LOGON {
+            seq![Input::Console(here), Input::Logon(session)]
+        } else if named == session && kind == WTS_SESSION_LOGOFF {
+            seq![Input::Console(here), Input::Logoff(session)]
+        } else {
+            seq![Input::Console(here)]
+        },
+        Event::Exited { id, .. } => if own == Some(id) {
+            seq![Input::Console(here), Input::Exited]
+        } else if known {
+            seq![Input::Console(here)]
+        } else {
+            // A late report of an earlier helper.
+            seq![]
+        },
+        Event::Fault { id, fault } => if own == Some(id) {
+            seq![Input::Fault(fault)]
+        } else {
+            seq![]
+        },
+        Event::Stop => seq![],
     }
 }
 
-/// `WTS_SESSION_LOGON`.
-pub const WTS_SESSION_LOGON: u32 = 5;
-
-/// `WTS_SESSION_LOGOFF`.
-pub const WTS_SESSION_LOGOFF: u32 = 6;
-
-/// What the follower is told of an event, in this order. The console as read
-/// after the event comes first, so that no input starts a helper by an older
-/// reading (L-8).
-pub open spec fn told(event: Event, current: Option<u64>, console: Option<u32>) -> Seq<Input> {
+/// The event is about this session or its helper.
+pub open spec fn about(event: Event, session: u32, own: Option<u64>) -> bool {
     match event {
-        Event::Session { kind, session } => if kind == WTS_SESSION_LOGON {
-            seq![Input::Console(console), Input::Logon(session)]
-        } else if kind == WTS_SESSION_LOGOFF {
-            seq![Input::Console(console), Input::Logoff(session)]
-        } else {
-            seq![Input::Console(console)]
-        },
-        Event::Exited { id, .. } if current == Some(id) => seq![
-            Input::Console(console),
-            Input::Exited,
-        ],
-        Event::Fault { id, fault } if current == Some(id) => seq![Input::Fault(fault)],
-        // A late report of an earlier helper, or stop.
-        _ => seq![],
+        Event::Session { kind, session: named } => named == session && (kind == WTS_SESSION_LOGON
+            || kind == WTS_SESSION_LOGOFF),
+        Event::Exited { id, .. } => own == Some(id),
+        Event::Fault { id, .. } => own == Some(id),
+        Event::Stop => false,
     }
+}
+
+/// L-8, "the back-off of one session is not raised by an exit in another": an
+/// event that is not about a session, which stays in the list, changes neither
+/// its back-off nor its mark, and neither starts nor ends a helper that runs.
+pub proof fn l8_an_event_elsewhere_changes_nothing(
+    event: Event,
+    known: bool,
+    session: u32,
+    own: Option<u64>,
+    before: FollowerView,
+    now: Millis,
+    after: FollowerView,
+    actions: Seq<Action>,
+    k: int,
+)
+    requires
+        follower_ok(before, now),
+        !about(event, session, own),
+        before.console == Some(session),
+        0 <= k < told(event, known, session, own, Some(session)).len(),
+        follower_step(
+            before,
+            now,
+            told(event, known, session, own, Some(session))[k],
+            after,
+            actions,
+        ),
+    ensures
+        after.console == before.console,
+        after.ending == before.ending,
+        after.delay == before.delay,
+        after.provisional == before.provisional,
+        !actions.contains(Action::Terminate),
+        before.state is Running ==> after.state == before.state && forall|s: u32|
+            !actions.contains(Action::Start(s)),
+{
 }
 
 } // verus!
-/// The inputs for the follower.
+
+/// The inputs for the follower of one session.
 #[verus_spec(r =>
     ensures
-        r@ == told(event, current, console),
+        r@ == told(event, known, session, own, here),
 )]
-pub fn inputs(event: Event, current: Option<u64>, console: Option<u32>) -> Vec<Input> {
+pub fn inputs(
+    event: Event,
+    known: bool,
+    session: u32,
+    own: Option<u64>,
+    here: Option<u32>,
+) -> Vec<Input> {
     let mut v: Vec<Input> = Vec::new();
     match event {
-        Event::Session { kind, session } => {
-            v.push(Input::Console(console));
-            if kind == WTS_SESSION_LOGON {
+        Event::Session {
+            kind,
+            session: named,
+        } => {
+            v.push(Input::Console(here));
+            if named == session && kind == WTS_SESSION_LOGON {
                 v.push(Input::Logon(session));
-            } else if kind == WTS_SESSION_LOGOFF {
+            } else if named == session && kind == WTS_SESSION_LOGOFF {
                 v.push(Input::Logoff(session));
             }
         }
         Event::Exited { id, .. } => {
-            if current == Some(id) {
-                v.push(Input::Console(console));
+            if own == Some(id) {
+                v.push(Input::Console(here));
                 v.push(Input::Exited);
+            } else if known {
+                v.push(Input::Console(here));
             }
         }
         Event::Fault { id, fault } => {
-            if current == Some(id) {
+            if own == Some(id) {
                 v.push(Input::Fault(fault));
             }
         }
         Event::Stop => {}
     }
-    proof! { assert(v@ =~= told(event, current, console)); }
+    proof! { assert(v@ =~= told(event, known, session, own, here)); }
     v
 }
 
 #[verus_verify]
 impl<O: ServiceOs> Supervisor<O> {
-    /// Reads the console, and starts a helper if there is a session.
+    /// Reads the session list, and starts a helper in each interactive session.
     #[verus_spec(r =>
         requires
             old(os).world().processes.dom() == Set::<u64>::empty(),
             old(os).world().jobs == Map::<int, JobModel>::empty(),
+            old(os).world().sessions.len() == 0,
             l3_nothing_inheritable(old(os).world()),
             !old(os).world().stopping,
             old(os).world().now <= MAX_TIME,
         ensures
             r.wf(),
-            following(r.view(), final(os).world()) || used_up(r.view(), final(os).world()),
+            following(r.view(), final(os).world()) || ending(r.view(), final(os).world()) || over(
+                r.view(),
+                final(os).world(),
+            ),
     )]
     pub fn new(os: &mut O, accepting: Accepting) -> Self {
         let now = os.now();
-        let follower = Follower::new();
-        proof! { lemma_later(follower@, 0, now); }
-        let console = os.read_console(&accepting);
         let mut r = Self {
-            follower,
+            slots: Vec::new(),
             accepting,
-            current: None,
             next_id: 1,
-            read_at: now + CONSOLE_POLL,
-            wake: None,
+            read_at: now,
             stop_at: None,
+            now,
+            beyond: Vec::new(),
         };
-        let _ = r.feed(os, now, Input::Console(console));
+        proof! { assert(r.view().slots =~= Seq::empty()); }
+        let _ = r.settle(os, None, false);
         r
     }
 
-    /// Reads the console at time `now`, the clock's last reading.
+    /// The sessions for [`ServiceOs::publish`]. Every reading that did not fail
+    /// is published with them, once the slots are those of that reading.
     #[verus_spec(r =>
         requires
-            old(os).world().now == now,
-            now <= MAX_TIME,
+            self.view().slots.len() <= MAX_HELPERS,
+            forall|i: int, j: int|
+                0 <= i < j < self.view().slots.len() ==> (#[trigger] self.view().slots[i]).session
+                    != (#[trigger] self.view().slots[j]).session,
         ensures
-            final(self).view() == (SupervisorView {
-                read_at: (now + CONSOLE_POLL) as Millis,
-                ..old(self).view()
-            }),
-            final(self).wf() == old(self).wf(),
-            r != Some(u32::MAX),
-            final(os).world() == (World {
-                reading: Some(r),
-                last_reading: Some(now),
-                console: r,
-                ..old(os).world()
-            }),
+            admits(self.view(), now, r@),
     )]
-    fn read_console(&mut self, os: &mut O, now: Millis) -> Option<u32> {
-        self.read_at = now + CONSOLE_POLL;
-        os.read_console(&self.accepting)
+    fn admitted(&self, now: Millis) -> Vec<u32> {
+        self.living(now)
     }
 
-    /// Carries out one [`Action::Start`]. Only for a start the follower asked
-    /// for just now: in the console's session, and not while that is marked as
-    /// ending (L-8).
+    /// Carries out one [`Action::Start`] for slot `i`. Only for a start its
+    /// follower asked for just now: in a session of the list just read, and not
+    /// while that is marked as ending (L-8).
     ///
     /// The result says whether the helper runs. If not, the caller reads the
-    /// console again and tells the follower `StartFailed`.
+    /// list again and tells the follower `StartFailed`.
     #[verus_spec(r =>
         requires
             old(self).wf(),
-            old(self).view().current is None,
+            i < old(self).view().slots.len(),
+            old(self).view().slots[i as int].current is None,
             agrees(old(self).view(), old(os).world()),
             !old(os).world().stopping,
             old(self).view().next_id < u64::MAX,
-            l4_l8_session_just_read(old(os).world(), session),
-            old(self).view().follower.console == Some(session),
-            !marked(old(self).view().follower, old(os).world().now),
-            old(self).view().follower.state == (State::Running {
-                session,
-                since: old(os).world().now,
+            l4_l8_session_just_read(old(os).world(), old(self).view().slots[i as int].session),
+            ({
+                let slot = old(self).view().slots[i as int];
+                &&& slot.follower.console == Some(slot.session)
+                &&& !marked(slot.follower, old(os).world().now)
+                &&& slot.follower.state == (State::Running {
+                    session: slot.session,
+                    since: old(os).world().now,
+                })
             }),
         ensures
             final(self).wf(),
             agrees(final(self).view(), final(os).world()),
-            r <==> final(self).view().current is Some,
+            final(self).view().slots.len() == old(self).view().slots.len(),
+            r <==> final(self).view().slots[i as int].current is Some,
+            // The helpers there were stay as they were.
+            forall|id: u64| #[trigger]
+                old(os).world().processes.dom().contains(id) ==> {
+                    &&& final(os).world().processes.dom().contains(id)
+                    &&& final(os).world().processes[id] == old(os).world().processes[id]
+                },
+            final(self).view().next_id == old(self).view().next_id + 1,
+            // Nothing else changes: not the other sessions, and not what the
+            // follower knows.
             final(self).view() == (SupervisorView {
-                current: final(self).view().current,
+                slots: old(self).view().slots.update(
+                    i as int,
+                    SlotView {
+                        current: final(self).view().slots[i as int].current,
+                        ..old(self).view().slots[i as int]
+                    },
+                ),
                 next_id: final(self).view().next_id,
                 ..old(self).view()
             }),
@@ -312,25 +523,33 @@ impl<O: ServiceOs> Supervisor<O> {
                 ..old(os).world()
             }),
     )]
-    fn start(&mut self, os: &mut O, session: u32) -> bool {
+    fn start(&mut self, os: &mut O, i: usize) -> bool {
+        proof_decl! {
+            let ghost before = self.view();
+            let ghost w = os.world();
+        }
         let id = self.next_id;
         self.next_id = id + 1;
-        match super::spawn::spawn(os, id, session) {
+        match super::spawn::spawn(os, id, self.slots[i].session) {
             Ok(helper) => {
-                self.current = Some(Current { id, helper });
-                proof! { assert(os.world().jobs =~= Map::<int, JobModel>::empty().insert(O::job_id(&helper.job), JobModel { process: Some(id) })); }
+                proof_decl! { let ghost job = O::job_id(&helper.job); }
+                self.slots[i].current = Some(Current { id, helper });
+                proof! {
+                    lemma_started(before, w, self.view(), os.world(), i as int, id, job);
+                    assert(self.view().slots =~= before.slots.update(i as int, SlotView { current: Some((id, job)), ..before.slots[i as int] }));
+                }
                 true
             }
             Err(_) => {
-                proof! { assert(os.world().jobs =~= Map::<int, JobModel>::empty()); }
+                proof! { lemma_not_started(before, w, self.view(), os.world(), i as int, id); }
                 false
             }
         }
     }
 
-    /// Does what is due: reads the console if a second has passed or a start
-    /// is due, then wakes the follower. Afterwards nothing is overdue, however
-    /// many events are waiting (L-8). `false`: the ids are used up.
+    /// Does what is due: reads the list if a second has passed or a start is
+    /// due, then wakes the followers whose time has come. Afterwards nothing is
+    /// overdue, however many events are waiting (L-8).
     #[verus_spec(r =>
         requires
             old(self).wf(),
@@ -339,54 +558,40 @@ impl<O: ServiceOs> Supervisor<O> {
             final(self).wf(),
             r ==> {
                 &&& following(final(self).view(), final(os).world())
-                &&& final(os).world().now < next_due(final(self).view())
+                &&& nothing_overdue(final(self).view(), final(os).world())
+                &&& final(self).now == final(os).world().now
             },
-            !r ==> used_up(final(self).view(), final(os).world()),
+            !r ==> ending(final(self).view(), final(os).world()) || over(
+                final(self).view(),
+                final(os).world(),
+            ),
     )]
     fn due(&mut self, os: &mut O) -> bool {
-        let now = os.now();
-        proof! { lemma_later(self.follower@, old(os).world().now, now); }
-        let wake = match self.wake {
-            Some(at) => now >= at,
-            None => false,
-        };
-        if !wake && now < self.read_at {
+        proof_decl! { let ghost (before, w) = (self.view(), os.world()); }
+        self.now = os.now();
+        proof! { lemma_unheard(before, w, self.view(), os.world(), None); }
+        if self.now < self.read_at && !self.wake_due() {
             return true;
         }
         // Before a wake-up too, since that may start a helper.
-        let console = self.read_console(os, now);
-        let Some(now) = self.feed(os, now, Input::Console(console)) else {
-            return false;
-        };
-        if wake {
-            self.wake = None;
-            return self.feed(os, now, Input::Time).is_some();
-        }
-        true
+        self.settle(os, None, true)
     }
 
     /// Waits for the next event, until the next thing is due and no longer.
     #[verus_spec(r =>
         requires
             following(self.view(), old(os).world()),
-            old(os).world().now < next_due(self.view()),
+            nothing_overdue(self.view(), old(os).world()),
+            self.now == old(os).world().now,
         ensures
-            final(os).world() == received(old(os).world(), r, next_due(self.view())),
+            next_due(self.view(), old(os).world().now, final(os).world().waited_until),
+            final(os).world() == received(old(os).world(), r, final(os).world().waited_until),
             r matches Some(Event::Exited { id, .. }) ==> old(os).world().processes.dom().contains(
                 id,
             ) && !old(os).world().processes[id].exited,
     )]
     fn wait(&self, os: &mut O) -> Option<Event> {
-        let until = match self.wake {
-            Some(at) => {
-                if at < self.read_at {
-                    at
-                } else {
-                    self.read_at
-                }
-            }
-            None => self.read_at,
-        };
+        let until = self.next_wake();
         os.receive(until)
     }
 
@@ -398,16 +603,16 @@ impl<O: ServiceOs> Supervisor<O> {
             following(old(self).view(), old(os).world()) || ending(
                 old(self).view(),
                 old(os).world(),
-            ) || used_up(old(self).view(), old(os).world()),
+            ) || over(old(self).view(), old(os).world()),
         ensures
             final(self).wf(),
             r ==> following(final(self).view(), final(os).world()) || ending(
                 final(self).view(),
                 final(os).world(),
-            ) || used_up(final(self).view(), final(os).world()),
+            ),
             !r ==> all_ended(final(os).world()),
             // Once it is to stop, it does not go back, and it waits for the
-            // helper no longer than the 2 s.
+            // helpers no longer than the 2 s, all together.
             old(os).world().stopping ==> {
                 &&& final(os).world().stopping
                 &&& r ==> final(self).view().stop_at == old(self).view().stop_at
@@ -415,393 +620,61 @@ impl<O: ServiceOs> Supervisor<O> {
             },
     )]
     pub fn step(&mut self, os: &mut O) -> bool {
-        if self.current.is_none() && self.next_id == u64::MAX {
-            return false;
-        }
         if let Some(stop_at) = self.stop_at {
             return self.end(os, stop_at);
         }
         if !self.due(os) {
-            return false;
+            proof! { lemma_over(self.view(), os.world()); }
+            return self.has_current();
         }
-        proof_decl! { let ghost before = os.world(); }
+        proof_decl! { let ghost (before, w) = (self.view(), os.world()); }
         let Some(event) = self.wait(os) else {
+            proof! { lemma_unheard(before, w, self.view(), os.world(), None); }
             return true;
         };
-        let now = os.now();
-        proof! { lemma_later(self.follower@, before.now, now); }
-        let current = match &self.current {
-            Some(c) => Some(c.id),
-            None => None,
-        };
-        // Whether the follower goes by the console for this event.
-        let mut read = false;
+        self.now = os.now();
         match event {
             Event::Stop => {
-                os.tell(News::Stopping { helper: current });
-                if current.is_none() {
-                    return false;
-                }
-                self.stop_at = Some(now + SHUTDOWN_WAIT);
-                return true;
+                proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                self.stopping(os);
+                proof! { lemma_over(self.view(), os.world()); }
+                self.has_current()
             }
-            Event::Session { .. } => read = true,
+            Event::Session { .. } => {
+                proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                let on = self.settle(os, Some(event), false);
+                proof! { lemma_over(self.view(), os.world()); }
+                on || self.has_current()
+            }
             Event::Exited { id, code } => {
-                if current == Some(id) {
-                    read = true;
-                    self.close(os);
-                    os.tell(News::Exited { id, code });
+                let Some(i) = self.find_helper(id) else {
+                    // A late report of an earlier helper.
+                    proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                    return true;
+                };
+                proof! { lemma_exit(before, w, self.view(), os.world(), i as int, event); }
+                let session = self.slots[i].session;
+                self.close(os, i);
+                os.tell(News::Exited { id, session, code });
+                let on = self.settle(os, Some(event), false);
+                proof! { lemma_over(self.view(), os.world()); }
+                on || self.has_current()
+            }
+            Event::Fault { id, .. } => {
+                proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                if let Some(i) = self.find_helper(id) {
+                    let session = self.slots[i].session;
+                    let list = inputs(event, true, session, Some(id), None);
+                    proof_decl! { let ghost (was, v) = (self.view(), os.world()); }
+                    proof! {
+                        assert(slot_ok(was.slots[i as int], v));
+                        assert(list@[0] is Fault);
+                    }
+                    let r = self.tell(os, i, list[0]);
+                    proof! { lemma_fault(was, v, self.view(), os.world(), i as int, list@[0], r); }
                 }
-            }
-            Event::Fault { .. } => {}
-        }
-        let console = if read {
-            self.read_console(os, now)
-        } else {
-            None
-        };
-        let list = inputs(event, current, console);
-        if list.is_empty() {
-            return true;
-        }
-        let Some(now) = self.feed(os, now, list[0]) else {
-            return false;
-        };
-        if list.len() == 1 {
-            return true;
-        }
-        if self.feed(os, now, list[1]).is_none() {
-            return false;
-        }
-        if let Event::Exited { id, .. } = event {
-            os.tell(News::ExitCounted {
-                id,
-                counted: self.follower.last_exit(),
-                next_delay: self.follower.delay(),
-            });
-        }
-        true
-    }
-
-    /// The helper has exited: closes its job.
-    #[verus_spec(
-        requires
-            old(self).wf(),
-            old(self).view().current matches Some((id, _, job)) && {
-                &&& old(os).world().jobs == Map::<int, JobModel>::empty().insert(
-                    job,
-                    JobModel { process: Some(id) },
-                )
-                &&& old(os).world().processes.dom().contains(id)
-                &&& old(os).world().stopping || gone(old(os).world().processes[id])
-            },
-        ensures
-            final(self).wf(),
-            final(self).view() == (SupervisorView { current: None, ..old(self).view() }),
-            old(self).view().current matches Some((_, _, job)) && final(os).world() == job_closed(
-                old(os).world(),
-                job,
-            ),
-            final(os).world().jobs == Map::<int, JobModel>::empty(),
-    )]
-    fn close(&mut self, os: &mut O) {
-        if let Some(c) = self.current.take() {
-            os.close_job(c.helper.job);
-        }
-        proof! { assert(os.world().jobs =~= Map::<int, JobModel>::empty()); }
-    }
-
-    /// One turn after [`Event::Stop`]: waits for the helper's exit, until
-    /// `stop_at` at most. Then its job is closed, which ends it if it still
-    /// runs.
-    #[verus_spec(r =>
-        requires
-            old(self).wf(),
-            ending(old(self).view(), old(os).world()),
-            old(self).view().stop_at == Some(stop_at),
-        ensures
-            final(self).wf(),
-            r ==> ending(final(self).view(), final(os).world()) && final(self).view().stop_at
-                == Some(stop_at) && final(os).world().now < stop_at,
-            !r ==> all_ended(final(os).world()),
-            final(os).world().stopping,
-    )]
-    fn end(&mut self, os: &mut O, stop_at: Millis) -> bool {
-        let id = match &self.current {
-            Some(c) => c.id,
-            None => return false,
-        };
-        if os.now() >= stop_at {
-            os.tell(News::StillRunning { id });
-            self.close(os);
-            return false;
-        }
-        match os.receive(stop_at) {
-            Some(Event::Exited { id: exited, code }) if exited == id => {
-                os.tell(News::ExitedAtStop { id, code });
-                self.close(os);
-                false
-            }
-            _ => true,
-        }
-    }
-
-    /// Tells the follower one input at time `now`, and logs what it made of
-    /// it. Returns what it asks for.
-    #[verus_spec(r =>
-        requires
-            follower_ok(old(self).view().follower, now),
-            now <= MAX_TIME,
-        ensures
-            final(os).world() == old(os).world(),
-            final(self).wf() == old(self).wf(),
-            follower_ok(final(self).view().follower, now),
-            follower_step(
-                old(self).view().follower,
-                now,
-                input,
-                final(self).view().follower,
-                asked(r),
-            ),
-            final(self).view().next_id == old(self).view().next_id,
-            final(self).view().read_at == old(self).view().read_at,
-            final(self).view().wake == old(self).view().wake,
-            final(self).view().stop_at == old(self).view().stop_at,
-            match old(self).view().current {
-                Some((id, session, job)) => helper_of(final(self).view().follower) == helper_of(
-                    old(self).view().follower,
-                ) ==> final(self).view().current == Some((id, session, job)),
-                None => final(self).view().current is None,
-            },
-    )]
-    fn advance(&mut self, os: &mut O, now: Millis, input: Input) -> Option<Action> {
-        let delay = self.follower.delay();
-        let ending = self.follower.ending(now).is_some();
-        let actions = self.follower.handle(now, input);
-        if let Input::Console(_) | Input::Logoff(_) = input {
-            let next_delay = self.follower.delay();
-            if next_delay < delay {
-                os.tell(News::Undone { next_delay });
-            }
-            if !ending && self.follower.ending(now).is_some() {
-                os.tell(News::SigningOut);
-            }
-        }
-        if actions.is_empty() {
-            proof! { assert(actions@ =~= asked(None)); }
-            None
-        } else {
-            proof! { assert(actions@ =~= asked(Some(actions@[0]))); }
-            Some(actions[0])
-        }
-    }
-}
-
-verus! {
-
-/// The actions of one input, of which there is at most one.
-pub open spec fn asked(action: Option<Action>) -> Seq<Action> {
-    match action {
-        Some(a) => seq![a],
-        None => seq![],
-    }
-}
-
-proof fn lemma_asked(action: Option<Action>)
-    ensures
-        match action {
-            Some(a) => asked(action).len() == 1 && asked(action)[0] == a && asked(action).contains(
-                a,
-            ) && forall|b: Action| #[trigger] asked(action).contains(b) ==> b == a,
-            None => asked(action).len() == 0 && forall|b: Action|
-                !#[trigger] asked(action).contains(b),
-        },
-{
-    if let Some(a) = action {
-        assert(asked(action)[0] == a);
-    }
-}
-
-/// The helper is gone, or its start failed, and the follower is not told yet.
-spec fn untold(s: SupervisorView) -> bool {
-    s.current is None && helper_of(s.follower) is Some
-}
-
-/// What holds while the inputs of one event are fed.
-spec fn feeding(s: SupervisorView, w: World) -> bool {
-    &&& agrees(s, w)
-    &&& !w.stopping
-    &&& s.stop_at is None
-    &&& w.now <= MAX_TIME
-    &&& follower_ok(s.follower, w.now)
-    &&& s.current is Some ==> helper_of(s.follower) is Some
-    &&& w.last_reading matches Some(t) && s.read_at <= t + CONSOLE_POLL
-}
-
-/// The start that the follower waits for is pending.
-spec fn pending(s: SupervisorView) -> bool {
-    next_start(s.follower) matches Some(t) ==> s.wake matches Some(at) && at <= t
-}
-
-/// The console was read after the last event.
-spec fn just_read(w: World) -> bool {
-    w.reading == Some(w.console) && w.console != Some(u32::MAX)
-}
-
-/// The follower's `action` is still to be carried out.
-spec fn to_do(s: SupervisorView, w: World, action: Option<Action>) -> bool {
-    match action {
-        None => pending(s),
-        Some(Action::WakeAt(at)) => next_start(s.follower) matches Some(t) ==> t == at && w.now
-            < at,
-        Some(Action::Terminate) => s.follower.state is Stopping,
-        Some(Action::Start(session)) => {
-            &&& s.current is None
-            &&& s.follower.state == (State::Running { session, since: w.now })
-            &&& !marked(s.follower, w.now)
-            &&& just_read(w)
-            &&& w.console == Some(session)
-        },
-    }
-}
-
-/// Nothing that was due later is due now.
-spec fn not_sooner(
-    before: SupervisorView,
-    now: Millis,
-    after: SupervisorView,
-    then: Millis,
-) -> bool {
-    ||| then == now && after.read_at == before.read_at && (after.wake == before.wake
-        || after.wake is None || after.wake->0 > then)
-    ||| after.read_at == then + CONSOLE_POLL && (after.wake is None || after.wake->0 > then)
-}
-
-impl<O: ServiceOs> Supervisor<O> {
-    /// Tells the follower one input at time `now`, the clock's last reading,
-    /// and does what it asks for. After a start that failed, the console is
-    /// read again and the follower told; it may then ask for another.
-    ///
-    /// Returns the time, which is later after a failed start; `None` if the
-    /// ids are used up.
-    fn feed(&mut self, os: &mut O, now: Millis, input: Input) -> (r: Option<Millis>)
-        requires
-            old(self).wf(),
-            feeding(old(self).view(), old(os).world()),
-            old(os).world().now == now,
-            input is Time || pending(old(self).view()),
-            input is Time ==> old(self).view().wake is None,
-            match input {
-                Input::Console(c) => c == old(os).world().console,
-                _ => old(self).view().follower.console == old(os).world().console,
-            },
-            just_read(old(os).world()) || input is Fault && helper_of(
-                old(self).view().follower,
-            ) is Some,
-            is_exit(old(self).view().follower, input) ==> old(self).view().current is None,
-        ensures
-            final(self).wf(),
-            match r {
-                Some(then) => {
-                    &&& feeding(final(self).view(), final(os).world())
-                    &&& pending(final(self).view())
-                    &&& final(os).world().now == then
-                    &&& final(self).view().follower.console == final(os).world().console
-                    &&& just_read(old(os).world()) ==> just_read(final(os).world())
-                    &&& untold(final(self).view()) <==> untold(old(self).view()) && !is_exit(
-                        old(self).view().follower,
-                        input,
-                    )
-                    &&& not_sooner(old(self).view(), now, final(self).view(), then)
-                },
-                None => used_up(final(self).view(), final(os).world()),
-            },
-    {
-        let mut time = now;
-        let mut action = self.advance(os, now, input);
-        proof {
-            lemma_asked(action);
-        }
-        loop
-            invariant
-                self.wf(),
-                feeding(self.view(), os.world()),
-                os.world().now == time,
-                old(os).world().now == now,
-                to_do(self.view(), os.world(), action),
-                self.view().follower.console == os.world().console,
-                just_read(old(os).world()) ==> just_read(os.world()),
-                !(action matches Some(Action::Start(_))) ==> (untold(self.view()) <==> untold(
-                    old(self).view(),
-                ) && !is_exit(old(self).view().follower, input)),
-                action matches Some(Action::Start(_)) ==> !(untold(old(self).view()) && !is_exit(
-                    old(self).view().follower,
-                    input,
-                )),
-                action is None ==> not_sooner(old(self).view(), now, self.view(), time),
-                time == now && self.view().read_at == old(self).view().read_at
-                    || self.view().read_at == time + CONSOLE_POLL,
-            decreases u64::MAX - self.view().next_id,
-        {
-            match action {
-                None => return Some(time),
-                Some(Action::WakeAt(at)) => {
-                    // Always later, but `Follower::handle` says so only while
-                    // a start is pending.
-                    self.wake = if at > time {
-                        Some(at)
-                    } else {
-                        None
-                    };
-                    return Some(time);
-                },
-                Some(Action::Terminate) => {
-                    if let Some(c) = &self.current {
-                        os.tell(News::Terminating { id: c.id });
-                        os.terminate(&c.helper.process);
-                    }
-                    self.wake = None;
-                    return Some(time);
-                },
-                Some(Action::Start(session)) => {
-                    self.wake = None;
-                    if self.next_id == u64::MAX {
-                        return None;
-                    }
-                    let id = self.next_id;
-                    if self.start(os, session) {
-                        os.tell(News::Started { id, session });
-                        return Some(time);
-                    }
-                    // `start` has used the id. Its contract does not say so.
-
-                    if self.next_id <= id {
-                        self.next_id = id + 1;
-                    }
-                    let ghost before = time;
-                    time = os.now();
-                    proof {
-                        lemma_later(self.follower@, before, time);
-                    }
-                    let console = self.read_console(os, time);
-                    // There is no helper to terminate if the console left.
-                    let left = self.advance(os, time, Input::Console(console));
-                    action = self.advance(os, time, Input::StartFailed);
-                    proof {
-                        lemma_asked(left);
-                        lemma_asked(action);
-                    }
-                    os.tell(
-                        News::StartFailed {
-                            session,
-                            counted: self.follower.last_exit(),
-                            next_delay: self.follower.delay(),
-                        },
-                    );
-                },
+                true
             }
         }
     }
 }
-
-} // verus!

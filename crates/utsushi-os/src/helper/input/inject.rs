@@ -2,9 +2,9 @@
 //!
 //! While a message is carried out, the connection it is about is taken out of
 //! the list. What is down is then in one of four places ([`place`]): with the
-//! other connections, left by the last helper, with this connection, or in a
-//! list of items that are about to be released.
-
+//! other connections, left by the last helper, with this connection, or in the
+//! list of refused releases. Nothing is both in that list and in another place
+//! ([`fine`]).
 use super::items::*;
 use super::send::*;
 use super::*;
@@ -13,7 +13,6 @@ use utsushi_ipc::control::HeldKey;
 verus! {
 
 // ---- Where an item is held ----------------------------------------------------
-
 pub(super) open spec fn key_has(keys: Seq<(HeldKey, Vec<Item>)>, item: Item) -> bool {
     exists|k: int| #![trigger keys[k]] 0 <= k < keys.len() && keys[k].1@.contains(item)
 }
@@ -226,34 +225,235 @@ pub(super) fn nobody(connection: u64) -> (r: Holder)
     r
 }
 
-// ---- Releasing ----------------------------------------------------------------
+// ---- Refused releases ---------------------------------------------------------
+/// What is always true of the list of refused releases. The layout is read
+/// before the first virtual key is pressed.
+pub(super) open spec fn list_ok(refused: Seq<Item>, layouts: Seq<Layout>) -> bool {
+    &&& refused.no_duplicates()
+    &&& all_sendable(refused)
+    &&& layouts.len() == 0 ==> forall|item: Item| #[trigger]
+        refused.contains(item) ==> !(item is Virtual)
+}
 
-/// Releases those of `items` that nothing else holds, in this order. Returns
-/// those that Windows refused to release.
+/// H-1 while a message is carried out: [`good`], and nothing holds an item
+/// whose release is to be tried again.
+pub(super) open spec fn fine(
+    h: Seq<Happened>,
+    taken: Seq<Input>,
+    cs: Seq<Holder>,
+    left: Seq<Item>,
+    cur: Holder,
+    refused: Seq<Item>,
+    layouts: Seq<Layout>,
+) -> bool {
+    &&& good(h, taken, cs, left, cur, refused)
+    &&& list_ok(refused, layouts)
+    &&& forall|item: Item| #[trigger]
+        refused.contains(item) ==> !place(cs, left, cur, Seq::empty(), item)
+}
+
+/// [`fine`], but that `items`, which are down, are about to be released.
+pub(super) open spec fn letting_go(
+    h: Seq<Happened>,
+    taken: Seq<Input>,
+    cs: Seq<Holder>,
+    left: Seq<Item>,
+    cur: Holder,
+    refused: Seq<Item>,
+    layouts: Seq<Layout>,
+    items: Seq<Item>,
+) -> bool {
+    &&& releases_ok(h)
+    &&& taken_in(h) == taken
+    &&& forall|item: Item| #[trigger]
+        down_after(h).contains(item) <==> place(cs, left, cur, refused, item) || items.contains(
+            item,
+        )
+    &&& list_ok(refused, layouts)
+    &&& forall|item: Item| #[trigger]
+        refused.contains(item) ==> !place(cs, left, cur, Seq::empty(), item) && !items.contains(
+            item,
+        )
+    &&& list_ok(items, layouts)
+}
+
+pub(super) open spec fn within(a: Seq<Item>, b: Seq<Item>) -> bool {
+    forall|item: Item| #[trigger] a.contains(item) ==> b.contains(item)
+}
+
+proof fn lemma_joined(a: Seq<Item>, b: Seq<Item>)
+    ensures
+        forall|item: Item| #[trigger]
+            (a + b).contains(item) <==> a.contains(item) || b.contains(item),
+        a.no_duplicates() && b.no_duplicates() && (forall|item: Item| #[trigger]
+            b.contains(item) ==> !a.contains(item)) ==> (a + b).no_duplicates(),
+        all_sendable(a) && all_sendable(b) ==> all_sendable(a + b),
+{
+    let c = a + b;
+    assert forall|item: Item| #[trigger]
+        c.contains(item) <==> a.contains(item) || b.contains(item) by {
+        if a.contains(item) {
+            let i = choose|i: int| 0 <= i < a.len() && a[i] == item;
+            assert(c[i] == item);
+        }
+        if b.contains(item) {
+            let i = choose|i: int| 0 <= i < b.len() && b[i] == item;
+            assert(c[a.len() + i] == item);
+        }
+        if c.contains(item) {
+            let i = choose|i: int| 0 <= i < c.len() && c[i] == item;
+            if i < a.len() {
+                assert(a[i] == item);
+            } else {
+                assert(b[i - a.len()] == item);
+            }
+        }
+    }
+    if a.no_duplicates() && b.no_duplicates() && (forall|item: Item| #[trigger]
+        b.contains(item) ==> !a.contains(item)) {
+        assert forall|i: int, j: int| 0 <= i < c.len() && 0 <= j < c.len() && i != j implies c[i]
+            != c[j] by {
+            if i < a.len() && j >= a.len() {
+                assert(a.contains(a[i]) && b.contains(b[j - a.len()]));
+            }
+            if j < a.len() && i >= a.len() {
+                assert(a.contains(a[j]) && b.contains(b[i - a.len()]));
+            }
+        }
+    }
+}
+
+/// Adds the items from `n` on.
+fn append(refused: &mut Vec<Item>, items: &Vec<Item>, n: usize)
+    requires
+        n <= items@.len(),
+    ensures
+        final(refused)@ == old(refused)@ + items@.skip(n as int),
+{
+    let ghost before = refused@;
+    let mut i = n;
+    while i < items.len()
+        invariant
+            n <= i <= items@.len(),
+            refused@ =~= before + items@.subrange(n as int, i as int),
+        decreases items.len() - i,
+    {
+        refused.push(items[i]);
+        i += 1;
+    }
+    assert(refused@ =~= before + items@.skip(n as int));
+}
+
+/// These items are held again: there is no release of them to try.
+pub(super) fn forget(refused: &mut Vec<Item>, items: &Vec<Item>)
+    ensures
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) <==> old(refused)@.contains(item) && !items@.contains(
+                item,
+            ),
+        forall|layouts: Seq<Layout>| #[trigger]
+            list_ok(old(refused)@, layouts) ==> list_ok(final(refused)@, layouts),
+{
+    let ghost before = refused@;
+    let mut kept: Vec<Item> = Vec::new();
+    let mut i: usize = 0;
+    while i < refused.len()
+        invariant
+            refused@ == before,
+            i <= before.len(),
+            forall|k: int|
+                0 <= k < kept@.len() ==> before.take(i as int).contains(#[trigger] kept@[k])
+                    && !items@.contains(kept@[k]),
+            forall|k: int|
+                0 <= k < i ==> kept@.contains(#[trigger] before[k]) || items@.contains(before[k]),
+            before.no_duplicates() ==> kept@.no_duplicates(),
+        decreases refused.len() - i,
+    {
+        let item = refused[i];
+        let ghost was = kept@;
+        proof {
+            let (a, b) = (before.take(i as int), before.take(i + 1));
+            assert(b[i as int] == item);
+            assert forall|x: Item| #[trigger] a.contains(x) implies b.contains(x) && (
+            before.no_duplicates() ==> x != item) by {
+                let k = choose|k: int| 0 <= k < a.len() && a[k] == x;
+                assert(b[k] == x);
+                assert(before[k] == x);
+            }
+        }
+        if !contains(items, item) {
+            kept.push(item);
+            proof {
+                assert(kept@[was.len() as int] == item);
+                assert forall|x: Item| #[trigger] was.contains(x) implies kept@.contains(x) by {
+                    let k = choose|k: int| 0 <= k < was.len() && was[k] == x;
+                    assert(kept@[k] == x);
+                }
+            }
+        }
+        i += 1;
+    }
+    proof {
+        assert(before.take(i as int) =~= before);
+        assert forall|item: Item| #[trigger]
+            kept@.contains(item) <==> before.contains(item) && !items@.contains(item) by {
+            if before.contains(item) {
+                let k = choose|k: int| 0 <= k < before.len() && before[k] == item;
+                assert(kept@.contains(before[k]) || items@.contains(before[k]));
+            }
+        }
+        if all_sendable(before) {
+            assert forall|k: int| 0 <= k < kept@.len() implies sendable(#[trigger] kept@[k]) by {
+                assert(before.contains(kept@[k]));
+            }
+        }
+    }
+    *refused = kept;
+}
+
+// ---- Releasing ----------------------------------------------------------------
+/// Releases those of `items` that nothing holds, in this order. Those that
+/// Windows refused to release go to `refused`.
 pub(super) fn release<O: InputOs>(
     os: &mut O,
     happened: &mut Ghost<Seq<Happened>>,
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &Holder,
+    refused: &mut Vec<Item>,
     items: &Vec<Item>,
-) -> (r: Vec<Item>)
+)
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *cur, items@),
-        items@.no_duplicates(),
-        all_sendable(items@),
-        old(os).layouts().len() > 0 || forall|i: int|
-            0 <= i < items@.len() ==> !(#[trigger] items@[i] is Virtual),
+        letting_go(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *cur,
+            old(refused)@,
+            old(os).layouts(),
+            items@,
+        ),
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *cur, r@),
-        r@.no_duplicates(),
-        all_sendable(r@),
-        forall|item: Item| #[trigger] r@.contains(item) ==> items@.contains(item),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *cur,
+            final(refused)@,
+            final(os).layouts(),
+        ),
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || items@.contains(
+                item,
+            ),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken() && r@.len() == 0,
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> final(refused)@ == old(refused)@,
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
-    let ghost h = happened@;
+    let ghost (h, waiting) = (happened@, refused@);
     let mut todo: Vec<Item> = Vec::new();
     let mut i: usize = 0;
     while i < items.len()
@@ -301,31 +501,17 @@ pub(super) fn release<O: InputOs>(
     }
     proof {
         assert(items@.take(i as int) =~= items@);
-        assert forall|k: int| 0 <= k < todo@.len() implies down_after(h).contains(
-            #[trigger] todo@[k],
-        ) by {
-            assert(items@.contains(todo@[k]));
-            assert(place(cs@, left@, *cur, items@, todo@[k]));
-        }
-        if os.layouts().len() == 0 {
-            assert forall|k: int| 0 <= k < todo@.len() implies !(
-            #[trigger] todo@[k] is Virtual) by {
-                assert(items@.contains(todo@[k]));
-            }
-        }
-    }
-    let n = send(os, happened, Vec::new(), &todo, false);
-    let r = tail(&todo, n);
-    proof {
-        let gone = todo@.take(n as int);
-        lemma_split(todo@, n as int);
         assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, r@, item) by {
-            assert(down_after(h).contains(item) <==> place(cs@, left@, *cur, items@, item));
+            todo@.contains(item) <==> items@.contains(item) && !place(
+                cs@,
+                left@,
+                *cur,
+                Seq::empty(),
+                item,
+            ) by {
             if todo@.contains(item) {
                 let k = choose|k: int| 0 <= k < todo@.len() && todo@[k] == item;
                 assert(items@.contains(todo@[k]));
-                assert(!place(cs@, left@, *cur, Seq::empty(), todo@[k]));
             }
             if items@.contains(item) {
                 let k = choose|k: int| 0 <= k < items@.len() && items@[k] == item;
@@ -338,34 +524,51 @@ pub(super) fn release<O: InputOs>(
                 ));
             }
         }
-        assert forall|item: Item| #[trigger] r@.contains(item) implies items@.contains(item) by {
-            assert(todo@.contains(item));
-            let k = choose|k: int| 0 <= k < todo@.len() && todo@[k] == item;
-            assert(items@.contains(todo@[k]));
+        assert forall|k: int| 0 <= k < todo@.len() implies down_after(h).contains(
+            #[trigger] todo@[k],
+        ) && (os.layouts().len() == 0 ==> !(todo@[k] is Virtual)) by {
+            assert(todo@.contains(todo@[k]));
         }
     }
-    r
-}
-
-pub(super) fn tail(items: &Vec<Item>, n: usize) -> (r: Vec<Item>)
-    requires
-        n <= items@.len(),
-    ensures
-        r@ == items@.skip(n as int),
-{
-    let mut r: Vec<Item> = Vec::new();
-    let mut i = n;
-    while i < items.len()
-        invariant
-            n <= i <= items@.len(),
-            r@ =~= items@.subrange(n as int, i as int),
-        decreases items.len() - i,
-    {
-        r.push(items[i]);
-        i += 1;
+    let n = send(os, happened, Vec::new(), &todo, false);
+    append(refused, &todo, n);
+    proof {
+        let rest = todo@.skip(n as int);
+        lemma_split(todo@, n as int);
+        assert forall|item: Item| #[trigger] rest.contains(item) implies !waiting.contains(
+            item,
+        ) by {
+            assert(todo@.contains(item));
+        }
+        lemma_joined(waiting, rest);
+        assert forall|item: Item| #[trigger]
+            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, refused@, item) by {
+            assert(down_after(h).contains(item) <==> place(cs@, left@, *cur, waiting, item)
+                || items@.contains(item));
+            assert(todo@.contains(item) <==> items@.contains(item) && !place(
+                cs@,
+                left@,
+                *cur,
+                Seq::empty(),
+                item,
+            ));
+        }
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies !place(
+            cs@,
+            left@,
+            *cur,
+            Seq::empty(),
+            item,
+        ) && (waiting.contains(item) || items@.contains(item)) && (os.layouts().len() == 0 ==> !(
+        item is Virtual)) by {
+            if !waiting.contains(item) {
+                assert(todo@.contains(item));
+            }
+        }
+        if n == todo@.len() {
+            assert(refused@ =~= waiting);
+        }
     }
-    assert(r@ =~= items@.skip(n as int));
-    r
 }
 
 pub(super) fn head(items: &Vec<Item>, n: usize) -> (r: Vec<Item>)
@@ -439,7 +642,6 @@ pub(super) proof fn lemma_split(items: Seq<Item>, n: int)
 }
 
 // ---- The record ---------------------------------------------------------------
-
 pub(super) open spec fn distinct(cs: Seq<Holder>) -> bool {
     forall|i: int, j: int|
         0 <= i < j < cs.len() ==> (#[trigger] cs[i]).connection != (#[trigger] cs[j]).connection
@@ -481,7 +683,7 @@ pub(super) open spec fn one(layouts: Seq<Layout>) -> bool {
 pub(super) open spec fn holders_ok(
     cs: Seq<Holder>,
     held: Map<u64, Held>,
-    all_taken: bool,
+    clean: bool,
     layouts: Seq<Layout>,
 ) -> bool {
     &&& distinct(cs)
@@ -489,7 +691,7 @@ pub(super) open spec fn holders_ok(
         0 <= i < cs.len() ==> one_ok(
             #[trigger] cs[i],
             held_by(held, cs[i].connection),
-            all_taken,
+            clean,
             layouts,
         )
     &&& forall|c: u64|
@@ -499,42 +701,37 @@ pub(super) open spec fn holders_ok(
     &&& layouts.len() == 0 ==> forall|c: u64| (#[trigger] held_by(held, c)).keys.len() == 0
 }
 
-pub(super) open spec fn one_ok(
-    h: Holder,
-    held: Held,
-    all_taken: bool,
-    layouts: Seq<Layout>,
-) -> bool {
+pub(super) open spec fn one_ok(h: Holder, held: Held, clean: bool, layouts: Seq<Layout>) -> bool {
     &&& holder_ok(h)
     &&& h.mask & HELD_BUTTONS == held.buttons
     &&& layouts.len() == 0 ==> h.keys@.len() == 0
-    &&& all_taken && one(layouts) ==> exact(h, held, usable(layouts.last()))
+    &&& clean && one(layouts) ==> exact(h, held, usable(layouts.last()))
 }
 
 /// Reading the layout once more keeps the facts.
 pub(super) proof fn lemma_read(
     cs: Seq<Holder>,
     held: Map<u64, Held>,
-    all_taken: bool,
+    clean: bool,
     before: Seq<Layout>,
     after: Seq<Layout>,
 )
     requires
-        holders_ok(cs, held, all_taken, before),
+        holders_ok(cs, held, clean, before),
         after.len() == before.len() + 1,
         after.drop_last() == before,
     ensures
-        holders_ok(cs, held, all_taken, after),
+        holders_ok(cs, held, clean, after),
 {
     assert forall|i: int| 0 <= i < cs.len() implies one_ok(
         #[trigger] cs[i],
         held_by(held, cs[i].connection),
-        all_taken,
+        clean,
         after,
     ) by {
         let (h, k) = (cs[i], held_by(held, cs[i].connection));
-        assert(one_ok(h, k, all_taken, before));
-        if all_taken && one(after) {
+        assert(one_ok(h, k, clean, before));
+        if clean && one(after) {
             assert forall|j: int| 0 <= j < before.len() implies #[trigger] before[j]
                 == before.last() by {
                 assert(after[j] == before[j]);
@@ -621,11 +818,11 @@ pub(super) proof fn lemma_taken(
     before: Seq<Holder>,
     h: Holder,
     held: Map<u64, Held>,
-    all_taken: bool,
+    clean: bool,
     layouts: Seq<Layout>,
 )
     requires
-        holders_ok(before, held, all_taken, layouts),
+        holders_ok(before, held, clean, layouts),
         before.contains(h) || {
             &&& !recorded(before, h.connection)
             &&& h.keys@ == Seq::<(HeldKey, Vec<Item>)>::empty()
@@ -633,11 +830,11 @@ pub(super) proof fn lemma_taken(
             &&& h.mask == 0
         },
     ensures
-        one_ok(h, held_by(held, h.connection), all_taken, layouts),
+        one_ok(h, held_by(held, h.connection), clean, layouts),
 {
     if before.contains(h) {
         let i = choose|i: int| 0 <= i < before.len() && before[i] == h;
-        assert(one_ok(before[i], held_by(held, before[i].connection), all_taken, layouts));
+        assert(one_ok(before[i], held_by(held, before[i].connection), clean, layouts));
     } else {
         assert(0u8 & HELD_BUTTONS == 0) by (compute);
     }
@@ -652,13 +849,13 @@ pub(super) proof fn lemma_put(
     h: Option<Holder>,
     held: Map<u64, Held>,
     after: Map<u64, Held>,
-    was_taken: bool,
-    all_taken: bool,
+    was_clean: bool,
+    clean: bool,
     layouts: Seq<Layout>,
 )
     requires
-        holders_ok(before, held, was_taken, layouts),
-        all_taken ==> was_taken,
+        holders_ok(before, held, was_clean, layouts),
+        clean ==> was_clean,
         distinct(rest),
         !recorded(rest, connection),
         forall|j: int| 0 <= j < rest.len() ==> before.contains(#[trigger] rest[j]),
@@ -669,7 +866,7 @@ pub(super) proof fn lemma_put(
             Some(h) => h.connection == connection && one_ok(
                 h,
                 held_by(after, connection),
-                all_taken,
+                clean,
                 layouts,
             ),
             None => held_by(after, connection).keys.len() == 0 && held_by(after, connection).buttons
@@ -682,7 +879,7 @@ pub(super) proof fn lemma_put(
                 None => rest,
             },
             after,
-            all_taken,
+            clean,
             layouts,
         ),
 {
@@ -693,17 +890,17 @@ pub(super) proof fn lemma_put(
     assert forall|i: int| 0 <= i < rest.len() implies one_ok(
         #[trigger] rest[i],
         held_by(after, rest[i].connection),
-        all_taken,
+        clean,
         layouts,
     ) by {
         assert(recorded(rest, rest[i].connection));
         let k = choose|k: int| 0 <= k < before.len() && before[k] == rest[i];
-        assert(one_ok(before[k], held_by(held, before[k].connection), was_taken, layouts));
+        assert(one_ok(before[k], held_by(held, before[k].connection), was_clean, layouts));
     }
     assert forall|i: int| 0 <= i < cs.len() implies one_ok(
         #[trigger] cs[i],
         held_by(after, cs[i].connection),
-        all_taken,
+        clean,
         layouts,
     ) by {
         if i < rest.len() {
@@ -739,7 +936,6 @@ pub(super) proof fn lemma_put(
 }
 
 // ---- One key ------------------------------------------------------------------
-
 pub(super) fn find(h: &Holder, keysym: u32, scancode: Option<u32>) -> (r: Option<usize>)
     ensures
         match r {
@@ -794,32 +990,55 @@ pub(super) fn key<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     keysym: u32,
     scancode: Option<u32>,
     down: bool,
     held: Ghost<Held>,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
-        one_ok(*old(cur), held@, old(os).all_taken(), old(os).layouts()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
+        one_ok(*old(cur), held@, old(os).refusals() == 0, old(os).layouts()),
         old(os).layouts().len() > 0,
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).connection == old(cur).connection,
         one_ok(
             *final(cur),
             Held { keys: key_event(held@.keys, keysym, scancode, down), ..held@ },
-            final(os).all_taken(),
+            final(os).refusals() == 0,
             final(os).layouts(),
         ),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> within(final(refused)@, old(refused)@),
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || owns(
+                *old(cur),
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
     if down {
-        press(os, happened, cs, left, cur, keysym, scancode, held);
+        press(os, happened, cs, left, cur, refused, keysym, scancode, held);
     } else {
-        let_go(os, happened, cs, left, cur, keysym, scancode, held);
+        let_go(os, happened, cs, left, cur, refused, keysym, scancode, held);
     }
 }
 
@@ -829,29 +1048,47 @@ pub(super) fn press<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     keysym: u32,
     scancode: Option<u32>,
     held: Ghost<Held>,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
-        one_ok(*old(cur), held@, old(os).all_taken(), old(os).layouts()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
+        one_ok(*old(cur), held@, old(os).refusals() == 0, old(os).layouts()),
         old(os).layouts().len() > 0,
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).connection == old(cur).connection,
         one_ok(
             *final(cur),
             Held { keys: key_event(held@.keys, keysym, scancode, true), ..held@ },
-            final(os).all_taken(),
+            final(os).refusals() == 0,
             final(os).layouts(),
         ),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken(),
+        final(os).refusals() >= old(os).refusals(),
+        within(final(refused)@, old(refused)@),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
-    let ghost (h, before) = (happened@, *cur);
-    let ghost clean = os.all_taken() && one(os.layouts());
+    let ghost (h, before, waiting) = (happened@, *cur, refused@);
+    let ghost clean = os.refusals() == 0 && one(os.layouts());
     if let Some(k) = find(cur, keysym, scancode) {
         // Auto-repeat: presses the same items again.
         let n = send(os, happened, Vec::new(), &cur.keys[k].1, true);
@@ -863,16 +1100,10 @@ pub(super) fn press<O: InputOs>(
                     cs@,
                     left@,
                     *cur,
-                    Seq::empty(),
+                    refused@,
                     item,
                 ) by {
-                assert(down_after(h).contains(item) <==> place(
-                    cs@,
-                    left@,
-                    *cur,
-                    Seq::empty(),
-                    item,
-                ));
+                assert(down_after(h).contains(item) <==> place(cs@, left@, *cur, refused@, item));
                 if items.take(n as int).contains(item) {
                     assert(items.contains(item));
                     assert(key_has(cur.keys@, item));
@@ -895,6 +1126,7 @@ pub(super) fn press<O: InputOs>(
     proof {
         lemma_split(items@, n as int);
     }
+    forget(refused, &taken);
     if n == items.len() || n > 0 {
         cur.keys.push((key, taken));
         proof {
@@ -905,7 +1137,21 @@ pub(super) fn press<O: InputOs>(
         }
     }
     proof {
-        if clean && os.all_taken() {
+        assert(list_ok(waiting, os.layouts()));
+        assert forall|item: Item| #[trigger]
+            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, refused@, item) by {
+            assert(down_after(h).contains(item) <==> place(cs@, left@, before, waiting, item));
+        }
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies !place(
+            cs@,
+            left@,
+            *cur,
+            Seq::empty(),
+            item,
+        ) by {
+            assert(!place(cs@, left@, before, Seq::empty(), item));
+        }
+        if clean && os.refusals() == 0 {
             assert(taken@ =~= items@);
             assert(cur.keys@.drop_last() =~= before.keys@);
             lemma_pressed(before, held@, usable(os.layouts().last()), *cur, key);
@@ -982,25 +1228,48 @@ pub(super) fn let_go<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     keysym: u32,
     scancode: Option<u32>,
     held: Ghost<Held>,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
-        one_ok(*old(cur), held@, old(os).all_taken(), old(os).layouts()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
+        one_ok(*old(cur), held@, old(os).refusals() == 0, old(os).layouts()),
         old(os).layouts().len() > 0,
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).connection == old(cur).connection,
         one_ok(
             *final(cur),
             Held { keys: key_event(held@.keys, keysym, scancode, false), ..held@ },
-            final(os).all_taken(),
+            final(os).refusals() == 0,
             final(os).layouts(),
         ),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> final(refused)@ == old(refused)@,
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || owns(
+                *old(cur),
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
     let ghost before = *cur;
@@ -1008,7 +1277,7 @@ pub(super) fn let_go<O: InputOs>(
         // Its press was dropped or refused, or there was none.
         proof {
             assert(happened@.take(happened@.len() as int) =~= happened@);
-            if os.all_taken() && one(os.layouts()) {
+            if os.refusals() == 0 && one(os.layouts()) {
                 assert forall|j: int| 0 <= j < held@.keys.len() implies !is_key(
                     #[trigger] held@.keys[j],
                     keysym,
@@ -1021,10 +1290,9 @@ pub(super) fn let_go<O: InputOs>(
         }
         return;
     };
-    let ghost sure = os.all_taken();
-    drop_key(os, happened, cs, left, cur, k);
+    drop_key(os, happened, cs, left, cur, refused, k);
     proof {
-        if os.all_taken() && one(os.layouts()) {
+        if os.refusals() == 0 && one(os.layouts()) {
             let keys = held@.keys;
             assert forall|i: int, j: int| 0 <= i < j < keys.len() implies !same(
                 #[trigger] keys[i],
@@ -1112,32 +1380,53 @@ pub(super) proof fn lemma_filter_one(keys: Seq<HeldKey>, k: int, keysym: u32, sc
     }
 }
 
-/// Releases key `k` of the record. It stays recorded with what Windows refused
-/// to release.
+/// Releases key `k` of the record, which forgets it.
 pub(super) fn drop_key<O: InputOs>(
     os: &mut O,
     happened: &mut Ghost<Seq<Happened>>,
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     k: usize,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
         holder_ok(*old(cur)),
         old(os).layouts().len() > 0,
         k < old(cur).keys@.len(),
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         holder_ok(*final(cur)),
         final(cur).connection == old(cur).connection,
         final(cur).buttons == old(cur).buttons,
         final(cur).mask == old(cur).mask,
-        final(cur).keys@.len() <= old(cur).keys@.len() <= final(cur).keys@.len() + 1,
-        final(os).all_taken() ==> old(os).all_taken() && final(cur).keys@ == old(cur).keys@.remove(
-            k as int,
-        ),
+        final(cur).keys@ == old(cur).keys@.remove(k as int),
+        forall|item: Item| #[trigger] owns(*final(cur), item) ==> owns(*old(cur), item),
         final(os).layouts() == old(os).layouts(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> final(refused)@ == old(refused)@,
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || owns(
+                *old(cur),
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
     let ghost before = *cur;
@@ -1150,14 +1439,27 @@ pub(super) fn drop_key<O: InputOs>(
         lemma_insert_key(rest, k as int, (key, items));
         lemma_reverse(items@);
         assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, todo@, item) by {
-            assert(place(cs@, left@, before, Seq::empty(), item) <==> place(
+            owns(before, item) <==> owns(*cur, item) || todo@.contains(item) by {}
+        assert forall|item: Item| #[trigger]
+            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, refused@, item)
+                || todo@.contains(item) by {
+            assert(place(cs@, left@, before, refused@, item) <==> owns(before, item) || place(
                 cs@,
                 left@,
                 *cur,
-                todo@,
+                refused@,
                 item,
             ));
+        }
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies !place(
+            cs@,
+            left@,
+            *cur,
+            Seq::empty(),
+            item,
+        ) && !todo@.contains(item) by {
+            assert(!place(cs@, left@, before, Seq::empty(), item));
+            assert(!owns(before, item));
         }
         assert forall|j: int| 0 <= j < rest.len() implies #[trigger] rest[j] == before.keys@[if j
             < k {
@@ -1167,44 +1469,15 @@ pub(super) fn drop_key<O: InputOs>(
         }] by {}
         assert(holder_ok(*cur));
     }
-    let refused = release(os, happened, cs, left, cur, &todo);
-    if !refused.is_empty() {
-        let back = reversed(&refused);
-        proof {
-            lemma_reverse(refused@);
-        }
-        let ghost now = *cur;
-        cur.keys.insert(k, (key, back));
-        proof {
-            lemma_insert_key(rest, k as int, (key, back));
-            assert forall|item: Item| #[trigger]
-                down_after(happened@).contains(item) <==> place(
-                    cs@,
-                    left@,
-                    *cur,
-                    Seq::empty(),
-                    item,
-                ) by {
-                assert(place(cs@, left@, now, refused@, item) <==> place(
-                    cs@,
-                    left@,
-                    *cur,
-                    Seq::empty(),
-                    item,
-                ));
-            }
-            assert forall|j: int| 0 <= j < cur.keys@.len() implies (#[trigger] cur.keys@[j]).0
-                == before.keys@[j].0 by {}
-        }
-    } else {
-        proof {
-            assert(refused@ =~= Seq::empty());
-        }
+    release(os, happened, cs, left, cur, refused, &todo);
+    proof {
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies old(refused)@.contains(
+            item,
+        ) || owns(before, item) by {}
     }
 }
 
 // ---- The pointer --------------------------------------------------------------
-
 /// Masks of the buttons that stay down are equal if they are bit by bit.
 pub(super) proof fn lemma_same_mask(a: u8, b: u8)
     requires
@@ -1234,18 +1507,40 @@ pub(super) fn drop_buttons<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     keep: u8,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
         old(cur).buttons & HELD_BUTTONS == old(cur).buttons,
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).buttons & HELD_BUTTONS == final(cur).buttons,
-        *final(cur) == (Holder { buttons: final(cur).buttons, ..*old(cur) }),
-        final(os).all_taken() ==> old(os).all_taken() && final(cur).buttons == old(cur).buttons
-            & keep,
+        *final(cur) == (Holder { buttons: old(cur).buttons & keep, ..*old(cur) }),
         final(os).layouts() == old(os).layouts(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> final(refused)@ == old(refused)@,
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || in_mask(
+                old(cur).buttons & !keep,
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
     let ghost before = *cur;
@@ -1254,63 +1549,37 @@ pub(super) fn drop_buttons<O: InputOs>(
     cur.buttons = all & keep;
     proof {
         lemma_masks(all, keep);
+        assert((all & keep) & 0b111 == (all & keep)) by (bit_vector)
+            requires
+                all & 0b111 == all,
+        ;
         assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, todo@, item) by {
+            owns(before, item) <==> owns(*cur, item) || todo@.contains(item) by {
             assert(in_mask(all & !keep, item) <==> todo@.contains(item));
-            assert(place(cs@, left@, before, Seq::empty(), item) <==> place(
-                cs@,
-                left@,
-                *cur,
-                todo@,
-                item,
-            ));
-        }
-        assert forall|i: int| 0 <= i < todo@.len() implies !(#[trigger] todo@[i] is Virtual) by {
-            assert(todo@.contains(todo@[i]));
-            assert(in_mask(all & !keep, todo@[i]));
-        }
-    }
-    let refused = release(os, happened, cs, left, cur, &todo);
-    let ghost now = *cur;
-    let back = mask_of(&refused);
-    cur.buttons |= back;
-    proof {
-        lemma_masks(all & keep, back);
-        assert forall|item: Item| #[trigger] refused@.contains(item) implies item is Button by {
-            assert(todo@.contains(item));
-            assert(in_mask(all & !keep, item));
         }
         assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(
+            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, refused@, item)
+                || todo@.contains(item) by {
+            assert(place(cs@, left@, before, refused@, item) <==> owns(before, item) || place(
                 cs@,
                 left@,
                 *cur,
-                Seq::empty(),
-                item,
-            ) by {
-            assert(down_after(happened@).contains(item) <==> place(
-                cs@,
-                left@,
-                now,
                 refused@,
                 item,
             ));
-            assert(in_mask(back, item) <==> refused@.contains(item));
         }
-        assert((all & keep | back) & 0b111 == (all & keep | back)) by (bit_vector)
-            requires
-                all & 0b111 == all,
-                back & 0b111 == back,
-        ;
-        if refused@.len() == 0 {
-            assert forall|item: Item| !#[trigger] in_mask(back, item) by {}
-            assert(all & keep & 0b111 == all & keep) by (bit_vector)
-                requires
-                    all & 0b111 == all,
-            ;
-            lemma_same_mask(all & keep | back, all & keep);
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies !place(
+            cs@,
+            left@,
+            *cur,
+            Seq::empty(),
+            item,
+        ) && !todo@.contains(item) by {
+            assert(!place(cs@, left@, before, Seq::empty(), item));
+            assert(!owns(before, item));
         }
     }
+    release(os, happened, cs, left, cur, refused, &todo);
 }
 
 /// A pointer event of the connection `cur`: the move, then the buttons and
@@ -1324,28 +1593,51 @@ pub(super) fn pointer<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
     x: u16,
     y: u16,
     mask: u8,
     held: Ghost<Held>,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
-        one_ok(*old(cur), held@, old(os).all_taken(), old(os).layouts()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
+        one_ok(*old(cur), held@, old(os).refusals() == 0, old(os).layouts()),
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).connection == old(cur).connection,
         one_ok(
             *final(cur),
             Held { buttons: mask & HELD_BUTTONS, ..held@ },
-            final(os).all_taken(),
+            final(os).refusals() == 0,
             final(os).layouts(),
         ),
         final(os).layouts() == old(os).layouts(),
-        final(os).all_taken() ==> old(os).all_taken(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> within(final(refused)@, old(refused)@),
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || owns(
+                *old(cur),
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
-    let ghost (h, before) = (happened@, *cur);
+    let ghost (h, before, waiting) = (happened@, *cur, refused@);
     let new = mask & !cur.mask;
     let mut first: Vec<Input> = Vec::new();
     if let Some(input) = move_to(os, x, y) {
@@ -1364,6 +1656,7 @@ pub(super) fn pointer<O: InputOs>(
     proof {
         lemma_split(pressed@, n as int);
     }
+    forget(refused, &taken);
     let more = mask_of(&taken);
     let was = cur.buttons;
     cur.buttons = was | more;
@@ -1375,26 +1668,46 @@ pub(super) fn pointer<O: InputOs>(
                 was & 0b111 == was,
                 more & 0b111 == more,
         ;
+        assert(list_ok(waiting, os.layouts()));
         assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(
-                cs@,
-                left@,
-                *cur,
-                Seq::empty(),
-                item,
-            ) by {
-            assert(down_after(h).contains(item) <==> place(cs@, left@, before, Seq::empty(), item));
+            owns(*cur, item) <==> owns(before, item) || taken@.contains(item) by {
             assert(in_mask(more, item) <==> item is Button && taken@.contains(item));
             if taken@.contains(item) {
                 assert(pressed@.contains(item));
             }
         }
+        assert forall|item: Item| #[trigger]
+            down_after(happened@).contains(item) <==> place(cs@, left@, *cur, refused@, item) by {
+            assert(down_after(h).contains(item) <==> place(cs@, left@, before, waiting, item));
+            assert(owns(*cur, item) <==> owns(before, item) || taken@.contains(item));
+        }
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies !place(
+            cs@,
+            left@,
+            *cur,
+            Seq::empty(),
+            item,
+        ) by {
+            assert(!place(cs@, left@, before, Seq::empty(), item));
+            assert(owns(*cur, item) <==> owns(before, item) || taken@.contains(item));
+        }
     }
-    let ghost (mid, all) = (happened@, os.all_taken());
-    drop_buttons(os, happened, cs, left, cur, mask);
+    let ghost mid = happened@;
+    drop_buttons(os, happened, cs, left, cur, refused, mask);
     proof {
         lemma_grown(h, mid, happened@, ISet::empty());
-        if os.all_taken() && one(os.layouts()) {
+        assert forall|item: Item| #[trigger] refused@.contains(item) implies waiting.contains(item)
+            || owns(before, item) by {
+            lemma_masks(was | more, mask);
+            lemma_masks(mask, before.mask);
+            if in_mask((was | more) & !mask, item) && !in_mask(was, item) {
+                assert(in_mask(more, item));
+                assert(taken@.contains(item));
+                assert(pressed@.contains(item));
+                assert(in_mask(new, item));
+            }
+        }
+        if os.refusals() == 0 && one(os.layouts()) {
             let b = (was | more) & mask;
             assert(taken@ =~= pressed@);
             assert forall|item: Item| #[trigger]
@@ -1425,60 +1738,78 @@ pub(super) fn close<O: InputOs>(
     cs: &Vec<Holder>,
     left: &Vec<Item>,
     cur: &mut Holder,
+    refused: &mut Vec<Item>,
 )
     requires
-        good(old(happened)@, old(os).taken(), cs@, left@, *old(cur), Seq::empty()),
+        fine(
+            old(happened)@,
+            old(os).taken(),
+            cs@,
+            left@,
+            *old(cur),
+            old(refused)@,
+            old(os).layouts(),
+        ),
         holder_ok(*old(cur)),
         old(os).layouts().len() == 0 ==> old(cur).keys@.len() == 0,
     ensures
-        good(final(happened)@, final(os).taken(), cs@, left@, *final(cur), Seq::empty()),
-        holder_ok(*final(cur)),
+        fine(
+            final(happened)@,
+            final(os).taken(),
+            cs@,
+            left@,
+            *final(cur),
+            final(refused)@,
+            final(os).layouts(),
+        ),
         final(cur).connection == old(cur).connection,
-        final(cur).mask == 0,
-        old(os).layouts().len() == 0 ==> final(cur).keys@.len() == 0,
-        final(os).all_taken() ==> old(os).all_taken() && final(cur).keys@.len() == 0
-            && final(cur).buttons == 0,
+        final(cur).keys@.len() == 0,
+        final(cur).buttons == 0,
         final(os).layouts() == old(os).layouts(),
+        final(os).refusals() >= old(os).refusals(),
+        final(os).refusals() == old(os).refusals() ==> final(refused)@ == old(refused)@,
+        forall|item: Item| #[trigger]
+            final(refused)@.contains(item) ==> old(refused)@.contains(item) || owns(
+                *old(cur),
+                item,
+            ),
         grown(old(happened)@, final(happened)@, ISet::empty()),
 {
-    let ghost h = happened@;
+    let ghost (h, was, waiting) = (happened@, *cur, refused@);
     let mut n = cur.keys.len();
     proof {
         assert(h.take(h.len() as int) =~= h);
     }
     while n > 0
         invariant
-            good(happened@, os.taken(), cs@, left@, *cur, Seq::empty()),
+            fine(happened@, os.taken(), cs@, left@, *cur, refused@, os.layouts()),
             holder_ok(*cur),
-            cur.connection == old(cur).connection,
+            cur.connection == was.connection,
+            cur.buttons == was.buttons,
             os.layouts() == old(os).layouts(),
             os.layouts().len() == 0 ==> cur.keys@.len() == 0,
-            n <= cur.keys@.len(),
-            os.all_taken() ==> old(os).all_taken() && cur.keys@.len() == n,
+            n == cur.keys@.len(),
+            os.refusals() >= old(os).refusals(),
+            os.refusals() == old(os).refusals() ==> refused@ == waiting,
+            forall|item: Item| #[trigger] owns(*cur, item) ==> owns(was, item),
+            forall|item: Item| #[trigger]
+                refused@.contains(item) ==> waiting.contains(item) || owns(was, item),
             grown(h, happened@, ISet::empty()),
         decreases n,
     {
         n -= 1;
         let ghost before = happened@;
-        drop_key(os, happened, cs, left, cur, n);
+        drop_key(os, happened, cs, left, cur, refused, n);
         proof {
             lemma_grown(h, before, happened@, ISet::empty());
         }
     }
     let ghost (before, held) = (happened@, *cur);
-    drop_buttons(os, happened, cs, left, cur, 0);
-    cur.mask = 0;
+    drop_buttons(os, happened, cs, left, cur, refused, 0);
     proof {
         lemma_grown(h, before, happened@, ISet::empty());
+        lemma_masks(held.buttons, 0);
         assert(held.buttons & 0 == 0) by (bit_vector);
-        assert forall|item: Item| #[trigger]
-            down_after(happened@).contains(item) <==> place(
-                cs@,
-                left@,
-                *cur,
-                Seq::empty(),
-                item,
-            ) by {}
     }
 }
 
@@ -1494,7 +1825,6 @@ pub(super) proof fn lemma_nothing(h: Holder)
 }
 
 // ---- The messages -------------------------------------------------------------
-
 /// What the message leaves `connection` with.
 pub(super) proof fn lemma_held(sent: Seq<ServiceMessage>, message: ServiceMessage)
     ensures
@@ -1524,17 +1854,12 @@ impl Injector {
             cur.keys@.len() == 0,
             cur.buttons == 0,
         ensures
-            self.ok(os) ==> good(
-                self.happened@,
-                os.taken(),
-                self.connections@,
-                self.left@,
-                cur,
-                Seq::empty(),
+            self.ok(os) ==> self.fine_with(os, cur),
+            self.fine_with(os, cur) && self.wf() && self.layouts@ == os.layouts() && self.refusals@
+                == os.refusals() && (os.refusals() == 0 ==> self.refused@.len() == 0) ==> self.ok(
+                os,
             ),
-            good(self.happened@, os.taken(), self.connections@, self.left@, cur, Seq::empty())
-                && self.wf() && self.layouts@ == os.layouts() && self.all_taken@ == os.all_taken()
-                ==> self.ok(os),
+            self.ok(os) && os.refusals() == 0 ==> self.refused@.len() == 0,
     {
         lemma_nothing(cur);
         let cs = self.connections@;
@@ -1543,14 +1868,15 @@ impl Injector {
                 0 <= i < cs.len() && (#[trigger] cs[i]).connection == c && owns(cs[i], item) by {
             self.lemma_holds(c, item);
         }
-        assert forall|item: Item|
-            (exists|c: u64| #[trigger] self.holds(c).contains(item)) <==> #[trigger] any_has(
-                cs,
-                item,
-            ) by {
+        assert forall|item: Item| #[trigger]
+            self.held(item) <==> place(cs, self.left@, cur, Seq::empty(), item) by {
             if any_has(cs, item) {
                 let i = choose|i: int| 0 <= i < cs.len() && owns(#[trigger] cs[i], item);
                 assert(self.holds(cs[i].connection).contains(item));
+            }
+            if exists|c: u64| #[trigger] self.holds(c).contains(item) {
+                let c = choose|c: u64| #[trigger] self.holds(c).contains(item);
+                assert(any_has(cs, item));
             }
         }
         if self.ok(os) {
@@ -1559,22 +1885,48 @@ impl Injector {
                     cs,
                     self.left@,
                     cur,
-                    Seq::empty(),
+                    self.refused@,
                     item,
                 ) by {
-                assert(down_after(self.happened()).contains(item) <==> self.left().contains(item)
-                    || exists|c: u64| #[trigger] self.holds(c).contains(item));
+                assert(down_after(self.happened()).contains(item) <==> self.held(item)
+                    || self.refused().contains(item));
+            }
+            assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                cs,
+                self.left@,
+                cur,
+                Seq::empty(),
+                item,
+            ) by {
+                assert(self.refused().contains(item));
+                assert(!self.held(item));
+            }
+            if os.refusals() == 0 && self.refused@.len() > 0 {
+                assert(self.refused().contains(self.refused@[0]));
             }
         }
-        if good(self.happened@, os.taken(), cs, self.left@, cur, Seq::empty()) && self.wf()
-            && self.layouts@ == os.layouts() && self.all_taken@ == os.all_taken() {
+        if self.fine_with(os, cur) && self.wf() && self.layouts@ == os.layouts() && self.refusals@
+            == os.refusals() && (os.refusals() == 0 ==> self.refused@.len() == 0) {
             assert forall|item: Item| #[trigger]
-                down_after(self.happened()).contains(item) <==> self.left().contains(item)
-                    || exists|c: u64| #[trigger] self.holds(c).contains(item) by {
-                assert(place(cs, self.left@, cur, Seq::empty(), item) <==> self.left@.contains(item)
-                    || any_has(cs, item));
+                down_after(self.happened()).contains(item) <==> self.held(item)
+                    || self.refused().contains(item) by {
+                assert(place(cs, self.left@, cur, self.refused@, item) <==> place(
+                    cs,
+                    self.left@,
+                    cur,
+                    Seq::empty(),
+                    item,
+                ) || self.refused@.contains(item));
             }
-            if os.all_taken() && one_layout(os) {
+            assert forall|item: Item| #[trigger] self.refused().contains(item) implies !self.held(
+                item,
+            ) by {
+                assert(self.refused@.contains(item));
+            }
+            if os.refusals() == 0 {
+                assert(self.refused() =~= ISet::empty());
+            }
+            if os.refusals() == 0 && one_layout(os) {
                 assert(one(os.layouts()));
                 assert forall|c: u64| #[trigger]
                     self.holds(c) == items_held(
@@ -1584,6 +1936,66 @@ impl Injector {
                     self.lemma_exact(c);
                 }
             }
+        }
+    }
+
+    pub(super) open spec fn fine_with<O: InputOs>(&self, os: &O, cur: Holder) -> bool {
+        fine(
+            self.happened@,
+            os.taken(),
+            self.connections@,
+            self.left@,
+            cur,
+            self.refused@,
+            os.layouts(),
+        )
+    }
+
+    /// What a message did, from its two parts: the retries, up to `mid`, and
+    /// the rest.
+    pub(super) proof fn lemma_after(
+        &self,
+        mid: Self,
+        after: Self,
+        nothing_refused: bool,
+        all: ISet<Item>,
+    )
+        requires
+            grown(self.happened@, mid.happened@, ISet::empty()),
+            only_releases(
+                mid.happened@,
+                self.happened@.len() as int,
+                mid.happened@.len() as int,
+                self.refused(),
+            ),
+            nothing_refused ==> forall|item: Item| #[trigger]
+                self.refused().contains(item) ==> !down_after(mid.happened@).contains(item),
+            nothing_refused ==> after.refused@.len() == 0,
+            grown(mid.happened@, after.happened@, all),
+        ensures
+            grown(self.happened@, after.happened@, all),
+            retried_first(self.happened(), after.happened(), self.refused(), nothing_refused),
+            nothing_refused ==> after.refused() == ISet::<Item>::empty(),
+    {
+        let (a, b, c) = (self.happened@, mid.happened@, after.happened@);
+        assert(grown(a, b, all)) by {
+            assert forall|i: int| a.len() <= i < b.len() implies match #[trigger] b[i] {
+                Happened::Left(item) => all.contains(item),
+                Happened::Took(_) => true,
+            } by {}
+        }
+        lemma_grown(a, b, c, all);
+        assert(c.take(b.len() as int) == b);
+        assert(only_releases(c, a.len() as int, b.len() as int, self.refused())) by {
+            assert forall|i: int| a.len() <= i < b.len() implies (
+            #[trigger] c[i] matches Happened::Took(input) && change(input) matches Some(
+                (item, false),
+            ) && self.refused().contains(item)) by {
+                assert(c.take(b.len() as int)[i] == b[i]);
+            }
+        }
+        if nothing_refused {
+            assert(after.refused() =~= ISet::empty());
         }
     }
 
@@ -1649,7 +2061,7 @@ impl Injector {
     pub(super) proof fn lemma_exact(&self, c: u64)
         requires
             self.wf(),
-            self.all_taken@,
+            self.refusals@ == 0,
             one(self.layouts@),
         ensures
             self.holds(c) == items_held(
@@ -1757,48 +2169,47 @@ impl Injector {
     }
 
     /// Says that the last helper left the item down.
-    pub(super) fn leave(&mut self, item: Item, cur: Ghost<Holder>, all: Ghost<ISet<Item>>)
+    pub(super) fn leave(
+        &mut self,
+        item: Item,
+        cur: Ghost<Holder>,
+        all: Ghost<ISet<Item>>,
+        layouts: Ghost<Seq<Layout>>,
+    )
         requires
-            good(
-                old(self).happened@,
-                taken_in(old(self).happened@),
-                old(self).connections@,
-                old(self).left@,
-                cur@,
-                Seq::empty(),
-            ),
-            old(self).left@.no_duplicates(),
-            all_sendable(old(self).left@),
+            old(self).leaving(cur@, layouts@),
             sendable(item),
             all@.contains(item),
         ensures
-            good(
-                final(self).happened@,
-                taken_in(old(self).happened@),
-                final(self).connections@,
-                final(self).left@,
-                cur@,
-                Seq::empty(),
-            ),
-            final(self).left@.no_duplicates(),
-            all_sendable(final(self).left@),
+            final(self).leaving(cur@, layouts@),
+            taken_in(final(self).happened@) == taken_in(old(self).happened@),
+            within(final(self).refused@, old(self).refused@),
+            left_from(final(self).left@, old(self).left@, all@),
             *final(self) == (Injector {
                 left: final(self).left,
+                refused: final(self).refused,
                 happened: final(self).happened,
                 ..*old(self)
             }),
             grown(old(self).happened@, final(self).happened@, all@),
     {
-        let ghost (h, left) = (self.happened@, self.left@);
+        let ghost (h, left, waiting) = (self.happened@, self.left@, self.refused@);
         proof {
             assert(h.take(h.len() as int) =~= h);
         }
         if contains(&self.left, item) {
             return;
         }
+        let mut one: Vec<Item> = Vec::new();
+        one.push(item);
+        assert forall|x: Item| #[trigger] one@.contains(x) <==> x == item by {
+            assert(one@[0] == item);
+        }
+        forget(&mut self.refused, &one);
         self.left.push(item);
         self.happened = Ghost(h.push(Happened::Left(item)));
         proof {
+            assert(list_ok(waiting, layouts@));
             let after = self.happened@;
             assert(after.drop_last() =~= h);
             assert(after.take(h.len() as int) =~= h);
@@ -1815,16 +2226,25 @@ impl Injector {
                     self.connections@,
                     self.left@,
                     cur@,
-                    Seq::empty(),
+                    self.refused@,
                     x,
                 ) by {
                 assert(down_after(h).contains(x) <==> place(
                     self.connections@,
                     left,
                     cur@,
-                    Seq::empty(),
+                    waiting,
                     x,
                 ));
+            }
+            assert forall|x: Item| #[trigger] self.refused@.contains(x) implies !place(
+                self.connections@,
+                self.left@,
+                cur@,
+                Seq::empty(),
+                x,
+            ) by {
+                assert(!place(self.connections@, left, cur@, Seq::empty(), x));
             }
             assert forall|i: int| 0 <= i < after.len() implies match #[trigger] after[i] {
                 Happened::Took(input) => change(input) matches Some((item, false)) ==> down_after(
@@ -1840,39 +2260,41 @@ impl Injector {
         }
     }
 
+    /// [`fine`] while `ReleaseAll` says what the last helper left.
+    pub(super) open spec fn leaving(&self, cur: Holder, layouts: Seq<Layout>) -> bool {
+        &&& fine(
+            self.happened@,
+            taken_in(self.happened@),
+            self.connections@,
+            self.left@,
+            cur,
+            self.refused@,
+            layouts,
+        )
+        &&& self.left@.no_duplicates()
+        &&& all_sendable(self.left@)
+    }
+
     /// Says so of each of these items, in this order.
     pub(super) fn leave_all(
         &mut self,
         items: &Vec<Item>,
         cur: Ghost<Holder>,
         all: Ghost<ISet<Item>>,
+        layouts: Ghost<Seq<Layout>>,
     )
         requires
-            good(
-                old(self).happened@,
-                taken_in(old(self).happened@),
-                old(self).connections@,
-                old(self).left@,
-                cur@,
-                Seq::empty(),
-            ),
-            old(self).left@.no_duplicates(),
-            all_sendable(old(self).left@),
+            old(self).leaving(cur@, layouts@),
             all_sendable(items@),
             forall|i: int| 0 <= i < items@.len() ==> all@.contains(#[trigger] items@[i]),
         ensures
-            good(
-                final(self).happened@,
-                taken_in(old(self).happened@),
-                final(self).connections@,
-                final(self).left@,
-                cur@,
-                Seq::empty(),
-            ),
-            final(self).left@.no_duplicates(),
-            all_sendable(final(self).left@),
+            final(self).leaving(cur@, layouts@),
+            taken_in(final(self).happened@) == taken_in(old(self).happened@),
+            within(final(self).refused@, old(self).refused@),
+            left_from(final(self).left@, old(self).left@, all@),
             *final(self) == (Injector {
                 left: final(self).left,
+                refused: final(self).refused,
                 happened: final(self).happened,
                 ..*old(self)
             }),
@@ -1887,24 +2309,23 @@ impl Injector {
             invariant
                 i <= items@.len(),
                 h == old(self).happened@,
-                good(
-                    self.happened@,
-                    taken_in(h),
-                    self.connections@,
-                    self.left@,
-                    cur@,
-                    Seq::empty(),
-                ),
-                self.left@.no_duplicates(),
-                all_sendable(self.left@),
+                self.leaving(cur@, layouts@),
+                taken_in(self.happened@) == taken_in(h),
+                within(self.refused@, old(self).refused@),
+                left_from(self.left@, old(self).left@, all@),
                 all_sendable(items@),
                 forall|i: int| 0 <= i < items@.len() ==> all@.contains(#[trigger] items@[i]),
-                *self == (Injector { left: self.left, happened: self.happened, ..*old(self) }),
+                *self == (Injector {
+                    left: self.left,
+                    refused: self.refused,
+                    happened: self.happened,
+                    ..*old(self)
+                }),
                 grown(h, self.happened@, all@),
             decreases items.len() - i,
         {
             let ghost before = self.happened@;
-            self.leave(items[i], cur, all);
+            self.leave(items[i], cur, all, layouts);
             proof {
                 lemma_grown(h, before, self.happened@, all@);
             }
@@ -1916,78 +2337,68 @@ impl Injector {
     /// now.
     pub(super) fn release_left<O: InputOs>(&mut self, os: &mut O, cur: &Holder)
         requires
-            good(
-                old(self).happened@,
-                old(os).taken(),
-                old(self).connections@,
-                old(self).left@,
-                *cur,
-                Seq::empty(),
-            ),
+            old(self).fine_with(old(os), *cur),
             old(self).left@.no_duplicates(),
             all_sendable(old(self).left@),
             old(os).layouts().len() == 0 ==> old(self).left@.len() == 0,
         ensures
-            good(
-                final(self).happened@,
-                final(os).taken(),
-                final(self).connections@,
-                final(self).left@,
-                *cur,
-                Seq::empty(),
-            ),
-            final(self).left@.no_duplicates(),
-            all_sendable(final(self).left@),
+            final(self).fine_with(final(os), *cur),
+            final(self).left@.len() == 0,
             *final(self) == (Injector {
                 left: final(self).left,
+                refused: final(self).refused,
                 happened: final(self).happened,
                 ..*old(self)
             }),
             final(os).layouts() == old(os).layouts(),
-            final(os).all_taken() ==> old(os).all_taken() && final(self).left@.len() == 0,
+            final(os).refusals() >= old(os).refusals(),
+            final(os).refusals() == old(os).refusals() ==> final(self).refused@ == old(
+                self,
+            ).refused@,
+            forall|item: Item| #[trigger]
+                final(self).refused@.contains(item) ==> old(self).refused@.contains(item) || old(
+                    self,
+                ).left@.contains(item),
             grown(old(self).happened@, final(self).happened@, ISet::empty()),
     {
-        let none: Vec<Item> = Vec::new();
         let mut items: Vec<Item> = Vec::new();
         core::mem::swap(&mut items, &mut self.left);
         proof {
             assert forall|item: Item| #[trigger]
                 down_after(self.happened@).contains(item) <==> place(
                     self.connections@,
-                    none@,
+                    self.left@,
                     *cur,
-                    items@,
+                    self.refused@,
                     item,
-                ) by {
-                assert(place(self.connections@, items@, *cur, Seq::empty(), item) <==> place(
-                    self.connections@,
-                    none@,
-                    *cur,
-                    items@,
-                    item,
-                ));
-            }
-        }
-        let refused = release(os, &mut self.happened, &self.connections, &none, cur, &items);
-        self.left = refused;
-        proof {
-            assert forall|item: Item| #[trigger]
-                down_after(self.happened@).contains(item) <==> place(
+                ) || items@.contains(item) by {
+                assert(place(self.connections@, items@, *cur, self.refused@, item) <==> place(
                     self.connections@,
                     self.left@,
                     *cur,
-                    Seq::empty(),
+                    self.refused@,
                     item,
-                ) by {
-                assert(place(self.connections@, none@, *cur, refused@, item) <==> place(
-                    self.connections@,
-                    refused@,
-                    *cur,
-                    Seq::empty(),
-                    item,
-                ));
+                ) || items@.contains(item));
+            }
+            assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                self.connections@,
+                self.left@,
+                *cur,
+                Seq::empty(),
+                item,
+            ) && !items@.contains(item) by {
+                assert(!place(self.connections@, items@, *cur, Seq::empty(), item));
             }
         }
+        release(
+            os,
+            &mut self.happened,
+            &self.connections,
+            &self.left,
+            cur,
+            &mut self.refused,
+            &items,
+        );
     }
 
     /// Reads the keyboard layout.
@@ -1997,7 +2408,7 @@ impl Injector {
         ensures
             final(self).ok(final(os)),
             final(os).layouts().len() > 0,
-            final(os).all_taken() == old(os).all_taken(),
+            final(os).refusals() == old(os).refusals(),
             *final(self) == (Injector { layouts: final(self).layouts, ..*old(self) }),
     {
         let none = nobody(0);
@@ -2011,11 +2422,103 @@ impl Injector {
             lemma_read(
                 self.connections@,
                 held_after(self.given@),
-                self.all_taken@,
+                self.refusals@ == 0,
                 before,
                 os.layouts(),
             );
             self.lemma_ok(os, none);
+        }
+    }
+
+    /// Tries the refused releases again.
+    pub(super) fn again<O: InputOs>(&mut self, os: &mut O)
+        requires
+            old(self).ok(old(os)),
+        ensures
+            final(self).ok(final(os)),
+            *final(self) == (Injector {
+                refused: final(self).refused,
+                happened: final(self).happened,
+                refusals: final(self).refusals,
+                ..*old(self)
+            }),
+            grown(old(self).happened@, final(self).happened@, ISet::empty()),
+            only_releases(
+                final(self).happened@,
+                old(self).happened@.len() as int,
+                final(self).happened@.len() as int,
+                old(self).refused(),
+            ),
+            within(final(self).refused@, old(self).refused@),
+            final(os).layouts() == old(os).layouts(),
+            final(os).refusals() >= old(os).refusals(),
+            final(os).refusals() == old(os).refusals() ==> final(self).refused@.len() == 0
+                && forall|item: Item| #[trigger]
+                old(self).refused().contains(item) ==> !down_after(final(self).happened@).contains(
+                    item,
+                ),
+    {
+        let ghost (before, h, was_clean) = (*self, self.happened@, os.refusals() == 0);
+        let none = nobody(0);
+        let mut items: Vec<Item> = Vec::new();
+        proof {
+            self.lemma_ok(os, none);
+            lemma_nothing(none);
+            assert forall|i: int| 0 <= i < self.refused@.len() implies down_after(h).contains(
+                #[trigger] self.refused@[i],
+            ) && (os.layouts().len() == 0 ==> !(self.refused@[i] is Virtual)) by {
+                assert(self.refused@.contains(self.refused@[i]));
+                assert(place(self.connections@, self.left@, none, self.refused@, self.refused@[i]));
+            }
+        }
+        core::mem::swap(&mut items, &mut self.refused);
+        let n = send(os, &mut self.happened, Vec::new(), &items, false);
+        append(&mut self.refused, &items, n);
+        self.refusals = Ghost(os.refusals());
+        proof {
+            let rest = items@.skip(n as int);
+            lemma_split(items@, n as int);
+            assert(self.refused@ =~= rest);
+            assert(ISet::new(|item: Item| items@.contains(item)) =~= before.refused());
+            assert forall|item: Item| #[trigger]
+                down_after(self.happened@).contains(item) <==> place(
+                    self.connections@,
+                    self.left@,
+                    none,
+                    self.refused@,
+                    item,
+                ) by {
+                assert(down_after(h).contains(item) <==> place(
+                    self.connections@,
+                    self.left@,
+                    none,
+                    items@,
+                    item,
+                ));
+                if items@.contains(item) {
+                    assert(!place(self.connections@, self.left@, none, Seq::empty(), item));
+                }
+                assert(items@.contains(item) <==> items@.take(n as int).contains(item)
+                    || rest.contains(item));
+            }
+            assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                self.connections@,
+                self.left@,
+                none,
+                Seq::empty(),
+                item,
+            ) && items@.contains(item) by {}
+            lemma_less(
+                self.connections@,
+                held_after(self.given@),
+                was_clean,
+                os.refusals() == 0,
+                os.layouts(),
+            );
+            self.lemma_ok(os, none);
+            if os.refusals() == old(os).refusals() {
+                assert(items@.take(n as int) =~= items@);
+            }
         }
     }
 
@@ -2038,10 +2541,16 @@ impl Injector {
             grown(old(self).happened@, final(self).happened@, ISet::empty()),
             forall|c: u64|
                 c != connection ==> #[trigger] final(self).holds(c) == old(self).holds(c),
-            final(os).all_taken() && message is ConnectionClosed ==> final(self).holds(connection)
-                == ISet::<Item>::empty(),
+            message is ConnectionClosed ==> final(self).holds(connection) == ISet::<Item>::empty(),
+            final(os).refusals() >= old(os).refusals(),
+            final(os).refusals() == old(os).refusals() && old(self).refused@.len() == 0
+                ==> final(self).refused@.len() == 0,
+            forall|item: Item| #[trigger]
+                final(self).refused@.contains(item) ==> old(self).refused@.contains(item) || old(
+                    self,
+                ).holds(connection).contains(item),
     {
-        let ghost (before, was_taken, layouts) = (*self, os.all_taken(), os.layouts());
+        let ghost (before, was_clean, layouts) = (*self, os.refusals() == 0, os.layouts());
         let ghost held = held_after(self.given@);
         let ghost sent = self.given@.push(*message);
         let ghost mine = held_by(held, connection);
@@ -2052,24 +2561,41 @@ impl Injector {
             lemma_held(self.given@, *message);
         }
         let mut cur = take(&mut self.connections, connection);
-        let ghost rest = self.connections@;
+        let ghost (rest, taken) = (self.connections@, cur);
         proof {
-            lemma_taken(before.connections@, cur, held, was_taken, layouts);
+            lemma_taken(before.connections@, cur, held, was_clean, layouts);
+            assert forall|item: Item, e: Seq<Item>| #[trigger]
+                place(before.connections@, self.left@, none, e, item) <==> place(
+                    rest,
+                    self.left@,
+                    cur,
+                    e,
+                    item,
+                ) by {}
             assert forall|item: Item| #[trigger]
                 down_after(self.happened@).contains(item) <==> place(
                     rest,
                     self.left@,
                     cur,
-                    Seq::empty(),
+                    self.refused@,
                     item,
                 ) by {
-                assert(place(before.connections@, self.left@, none, Seq::empty(), item) <==> place(
+                assert(place(before.connections@, self.left@, none, self.refused@, item) <==> place(
                     rest,
                     self.left@,
                     cur,
-                    Seq::empty(),
+                    self.refused@,
                     item,
                 ));
+            }
+            assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                rest,
+                self.left@,
+                cur,
+                Seq::empty(),
+                item,
+            ) by {
+                assert(!place(before.connections@, self.left@, none, Seq::empty(), item));
             }
         }
         let mut keep = true;
@@ -2081,6 +2607,7 @@ impl Injector {
                     &self.connections,
                     &self.left,
                     &mut cur,
+                    &mut self.refused,
                     *keysym,
                     *scancode,
                     *down,
@@ -2094,6 +2621,7 @@ impl Injector {
                     &self.connections,
                     &self.left,
                     &mut cur,
+                    &mut self.refused,
                     *x,
                     *y,
                     *buttons,
@@ -2101,11 +2629,15 @@ impl Injector {
                 );
             },
             _ => {
-                close(os, &mut self.happened, &self.connections, &self.left, &mut cur);
-                keep = !cur.keys.is_empty() || cur.buttons != 0;
-                proof {
-                    assert(0u8 & HELD_BUTTONS == 0) by (compute);
-                }
+                close(
+                    os,
+                    &mut self.happened,
+                    &self.connections,
+                    &self.left,
+                    &mut cur,
+                    &mut self.refused,
+                );
+                keep = false;
             },
         }
         let ghost after = held_after(sent);
@@ -2122,8 +2654,8 @@ impl Injector {
                 kept,
                 held,
                 after,
-                was_taken,
-                os.all_taken(),
+                was_clean,
+                os.refusals() == 0,
                 layouts,
             );
             if keep {
@@ -2137,26 +2669,50 @@ impl Injector {
             self.connections.push(cur);
         }
         self.given = Ghost(sent);
-        self.all_taken = Ghost(os.all_taken());
+        self.refusals = Ghost(os.refusals());
         proof {
             assert forall|item: Item| #[trigger]
                 down_after(self.happened@).contains(item) <==> place(
                     self.connections@,
                     self.left@,
                     none,
-                    Seq::empty(),
+                    self.refused@,
                     item,
                 ) by {
-                assert(place(rest, self.left@, last, Seq::empty(), item) <==> place(
+                assert(place(rest, self.left@, last, self.refused@, item) <==> place(
                     self.connections@,
                     self.left@,
                     none,
-                    Seq::empty(),
+                    self.refused@,
                     item,
                 ));
             }
+            assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                self.connections@,
+                self.left@,
+                none,
+                Seq::empty(),
+                item,
+            ) by {
+                assert(!place(rest, self.left@, last, Seq::empty(), item));
+            }
+            if self.refused@.len() > 0 {
+                assert(self.refused@.contains(self.refused@[0]));
+            }
             self.lemma_ok(os, none);
             self.lemma_others(before, rest, connection, kept);
+            assert forall|item: Item| #[trigger] owns(taken, item) implies before.holds(
+                connection,
+            ).contains(item) by {
+                before.lemma_holds(connection, item);
+                if before.connections@.contains(taken) {
+                    let i = choose|i: int|
+                        0 <= i < before.connections@.len() && before.connections@[i] == taken;
+                    assert(before.connections@[i].connection == connection);
+                } else {
+                    lemma_nothing(taken);
+                }
+            }
             if !keep {
                 assert forall|item: Item| !#[trigger] self.holds(connection).contains(item) by {
                     self.lemma_holds(connection, item);
@@ -2184,21 +2740,27 @@ impl Injector {
             final(self).given@ == old(self).given@.push(*message),
             final(self).connections@ == old(self).connections@,
             final(os).layouts() == old(os).layouts(),
-            final(os).all_taken() ==> final(self).left@.len() == 0,
-            grown(
-                old(self).happened@,
-                final(self).happened@,
-                items_held(
+            final(self).left@.len() == 0,
+            final(os).refusals() >= old(os).refusals(),
+            final(os).refusals() == old(os).refusals() && old(self).refused@.len() == 0
+                ==> final(self).refused@.len() == 0,
+            ({
+                let all = items_held(
                     usable(final(os).layouts().last()),
                     Held { keys: keys@, buttons: buttons & HELD_BUTTONS },
-                ),
-            ),
+                );
+                &&& grown(old(self).happened@, final(self).happened@, all)
+                &&& forall|item: Item| #[trigger]
+                    final(self).refused@.contains(item) ==> old(self).refused@.contains(item)
+                        || old(self).left@.contains(item) || all.contains(item)
+            }),
     {
         let ghost before = *self;
         let ghost layout = usable(os.layouts().last());
         let ghost all = items_held(layout, Held { keys: keys@, buttons: buttons & HELD_BUTTONS });
         let ghost h = self.happened@;
-        let ghost was_taken = os.all_taken();
+        let ghost was_clean = os.refusals() == 0;
+        let ghost layouts = os.layouts();
         let none = nobody(0);
         proof {
             self.lemma_ok(os, none);
@@ -2210,25 +2772,25 @@ impl Injector {
                 i <= keys@.len(),
                 h == before.happened@,
                 os.taken() == taken_in(h),
+                layouts == os.layouts(),
                 os.layouts().len() > 0,
                 layout == usable(os.layouts().last()),
                 all == items_held(layout, Held { keys: keys@, buttons: buttons & HELD_BUTTONS }),
-                good(
-                    self.happened@,
-                    taken_in(h),
-                    self.connections@,
-                    self.left@,
-                    none,
-                    Seq::empty(),
-                ),
-                self.left@.no_duplicates(),
-                all_sendable(self.left@),
-                *self == (Injector { left: self.left, happened: self.happened, ..before }),
+                self.leaving(none, layouts),
+                taken_in(self.happened@) == taken_in(h),
+                within(self.refused@, before.refused@),
+                *self == (Injector {
+                    left: self.left,
+                    refused: self.refused,
+                    happened: self.happened,
+                    ..before
+                }),
                 grown(h, self.happened@, all),
+                left_from(self.left@, before.left@, all),
             decreases keys.len() - i,
         {
             let items = items_of(os, keys[i]);
-            let ghost now = self.happened@;
+            let ghost now = *self;
             proof {
                 assert forall|j: int| 0 <= j < items@.len() implies all.contains(
                     #[trigger] items@[j],
@@ -2236,9 +2798,9 @@ impl Injector {
                     assert(key_items(layout, keys@[i as int]).contains(items@[j]));
                 }
             }
-            self.leave_all(&items, Ghost(none), Ghost(all));
+            self.leave_all(&items, Ghost(none), Ghost(all), Ghost(layouts));
             proof {
-                lemma_grown(h, now, self.happened@, all);
+                lemma_grown(h, now.happened@, self.happened@, all);
             }
             i += 1;
         }
@@ -2253,24 +2815,27 @@ impl Injector {
                 assert(in_mask(buttons & HELD_BUTTONS, items@[j]));
             }
         }
-        self.leave_all(&items, Ghost(none), Ghost(all));
-        let ghost next = self.happened@;
+        self.leave_all(&items, Ghost(none), Ghost(all), Ghost(layouts));
+        let ghost (next, listed) = (self.happened@, *self);
         proof {
             lemma_grown(h, now, next, all);
         }
         self.release_left(os, &none);
         self.given = Ghost(self.given@.push(*message));
-        self.all_taken = Ghost(os.all_taken());
+        self.refusals = Ghost(os.refusals());
         proof {
             lemma_grown(h, next, self.happened@, all);
             lemma_held(before.given@, *message);
             lemma_less(
                 self.connections@,
                 held_after(before.given@),
-                was_taken,
-                os.all_taken(),
+                was_clean,
+                os.refusals() == 0,
                 os.layouts(),
             );
+            if listed.refused@.len() > 0 {
+                assert(listed.refused@.contains(listed.refused@[0]));
+            }
             self.lemma_ok(os, none);
         }
     }
@@ -2282,20 +2847,22 @@ impl Injector {
         ensures
             releases_ok(final(self).happened@),
             taken_in(final(self).happened@) == final(os).taken(),
-            final(os).all_taken() ==> down_after(final(self).happened@) == ISet::<Item>::empty(),
+            final(os).refusals() == old(os).refusals() ==> down_after(final(self).happened@)
+                == ISet::<Item>::empty(),
             grown(old(self).happened@, final(self).happened@, ISet::empty()),
     {
         let ghost h = self.happened@;
         let none = nobody(0);
+        self.again(os);
+        let ghost tried = self.happened@;
         proof {
             self.lemma_ok(os, none);
             lemma_nothing(none);
         }
         self.release_left(os, &none);
-        let mut n = self.connections.len();
         let ghost held = held_after(self.given@);
-        let ghost sure = self.all_taken@;
         proof {
+            lemma_grown(h, tried, self.happened@, ISet::empty());
             assert forall|i: int| 0 <= i < self.connections@.len() implies closable(
                 #[trigger] self.connections@[i],
                 os.layouts(),
@@ -2303,23 +2870,27 @@ impl Injector {
                 assert(one_ok(
                     self.connections@[i],
                     held_by(held, self.connections@[i].connection),
-                    sure,
+                    self.refusals@ == 0,
                     os.layouts(),
                 ));
             }
         }
-        while n > 0
+        while !self.connections.is_empty()
             invariant
-                n <= self.connections@.len(),
-                good(self.happened@, os.taken(), self.connections@, self.left@, none, Seq::empty()),
+                self.fine_with(os, none),
                 forall|item: Item| !#[trigger] owns(none, item),
+                self.left@.len() == 0,
                 forall|i: int|
-                    0 <= i < n ==> closable(#[trigger] self.connections@[i], os.layouts()),
-                os.all_taken() ==> self.left@.len() == 0 && self.connections@.len() == n,
+                    0 <= i < self.connections@.len() ==> closable(
+                        #[trigger] self.connections@[i],
+                        os.layouts(),
+                    ),
+                os.refusals() >= old(os).refusals(),
+                os.refusals() == old(os).refusals() ==> self.refused@.len() == 0,
                 grown(h, self.happened@, ISet::empty()),
-            decreases n,
+            decreases self.connections@.len(),
         {
-            n -= 1;
+            let n = self.connections.len() - 1;
             let ghost (all, now) = (self.connections@, self.happened@);
             let mut cur = self.connections.remove(n);
             let ghost rest = self.connections@;
@@ -2332,66 +2903,94 @@ impl Injector {
                         rest,
                         self.left@,
                         cur,
-                        Seq::empty(),
+                        self.refused@,
                         item,
                     ) by {
-                    assert(place(all, self.left@, none, Seq::empty(), item) <==> place(
+                    assert(place(all, self.left@, none, self.refused@, item) <==> place(
                         rest,
                         self.left@,
                         cur,
-                        Seq::empty(),
+                        self.refused@,
                         item,
                     ));
                 }
+                assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                    rest,
+                    self.left@,
+                    cur,
+                    Seq::empty(),
+                    item,
+                ) by {
+                    assert(!place(all, self.left@, none, Seq::empty(), item));
+                }
             }
-            close(os, &mut self.happened, &self.connections, &self.left, &mut cur);
-            let ghost last = cur;
-            let keep = !cur.keys.is_empty() || cur.buttons != 0;
+            close(
+                os,
+                &mut self.happened,
+                &self.connections,
+                &self.left,
+                &mut cur,
+                &mut self.refused,
+            );
             proof {
                 lemma_grown(h, now, self.happened@, ISet::empty());
-                if keep {
-                    lemma_push_holder(rest, cur);
-                } else {
-                    lemma_nothing(cur);
-                }
-            }
-            if keep {
-                self.connections.push(cur);
-            }
-            proof {
+                lemma_nothing(cur);
+                assert forall|item: Item, e: Seq<Item>| #[trigger]
+                    place(rest, self.left@, none, e, item) <==> place(
+                        rest,
+                        self.left@,
+                        cur,
+                        e,
+                        item,
+                    ) by {}
                 assert forall|item: Item| #[trigger]
                     down_after(self.happened@).contains(item) <==> place(
-                        self.connections@,
+                        rest,
                         self.left@,
                         none,
-                        Seq::empty(),
+                        self.refused@,
                         item,
                     ) by {
-                    assert(place(rest, self.left@, last, Seq::empty(), item) <==> place(
-                        self.connections@,
+                    assert(place(rest, self.left@, none, self.refused@, item) <==> place(
+                        rest,
                         self.left@,
-                        none,
-                        Seq::empty(),
+                        cur,
+                        self.refused@,
                         item,
                     ));
                 }
-                assert forall|i: int| 0 <= i < n implies closable(
-                    #[trigger] self.connections@[i],
+                assert forall|item: Item| #[trigger] self.refused@.contains(item) implies !place(
+                    rest,
+                    self.left@,
+                    none,
+                    Seq::empty(),
+                    item,
+                ) by {
+                    assert(!place(rest, self.left@, cur, Seq::empty(), item));
+                }
+                assert forall|i: int| 0 <= i < rest.len() implies closable(
+                    #[trigger] rest[i],
                     os.layouts(),
                 ) by {
-                    assert(self.connections@[i] == all[i]);
+                    assert(rest[i] == all[i]);
                 }
             }
         }
         proof {
-            if os.all_taken() {
+            if os.refusals() == old(os).refusals() {
                 assert forall|item: Item| !#[trigger] down_after(self.happened@).contains(item) by {
-                    assert(!place(self.connections@, self.left@, none, Seq::empty(), item));
+                    assert(!place(self.connections@, self.left@, none, self.refused@, item));
                 }
                 assert(down_after(self.happened@) =~= ISet::empty());
             }
         }
     }
+}
+
+/// `after` has only items of `before` and of `all`.
+pub(super) open spec fn left_from(after: Seq<Item>, before: Seq<Item>, all: ISet<Item>) -> bool {
+    forall|item: Item| #[trigger]
+        after.contains(item) ==> before.contains(item) || all.contains(item)
 }
 
 pub(super) open spec fn closable(h: Holder, layouts: Seq<Layout>) -> bool {
@@ -2402,23 +3001,23 @@ pub(super) open spec fn closable(h: Holder, layouts: Seq<Layout>) -> bool {
 pub(super) proof fn lemma_less(
     cs: Seq<Holder>,
     held: Map<u64, Held>,
-    was_taken: bool,
-    all_taken: bool,
+    was_clean: bool,
+    clean: bool,
     layouts: Seq<Layout>,
 )
     requires
-        holders_ok(cs, held, was_taken, layouts),
-        all_taken ==> was_taken,
+        holders_ok(cs, held, was_clean, layouts),
+        clean ==> was_clean,
     ensures
-        holders_ok(cs, held, all_taken, layouts),
+        holders_ok(cs, held, clean, layouts),
 {
     assert forall|i: int| 0 <= i < cs.len() implies one_ok(
         #[trigger] cs[i],
         held_by(held, cs[i].connection),
-        all_taken,
+        clean,
         layouts,
     ) by {
-        assert(one_ok(cs[i], held_by(held, cs[i].connection), was_taken, layouts));
+        assert(one_ok(cs[i], held_by(held, cs[i].connection), was_clean, layouts));
     }
 }
 

@@ -12,11 +12,17 @@ struct Fake {
     /// How many inputs of the next call are taken; `None`: all.
     accept: Option<usize>,
     unmapped: usize,
+    /// Key releases are refused.
+    refuse_releases: bool,
 }
 
 impl InputOs for Fake {
     fn send(&mut self, inputs: &[Input]) -> usize {
-        let n = self.accept.take().unwrap_or(inputs.len()).min(inputs.len());
+        let refused = |i: &Input| matches!(i, Input::Key(k) if k.flags & KEYEVENTF_KEYUP != 0);
+        let n = match inputs.iter().position(refused) {
+            Some(first) if self.refuse_releases => first,
+            _ => self.accept.take().unwrap_or(inputs.len()).min(inputs.len()),
+        };
         self.taken.extend(&inputs[..n]);
         n
     }
@@ -305,6 +311,56 @@ fn a_refused_button_press_is_not_repeated_and_a_refused_release_is() {
     t.key(0x78, true);
     t.os.accept = Some(0);
     assert_eq!(t.key(0x78, false), []);
+    assert_eq!(t.key(0x78, false), [unicode(0x78, false)]);
+    // Once.
+    assert_eq!(t.key(0x78, false), []);
+}
+
+#[test]
+fn a_refused_release_comes_before_the_next_input() {
+    let mut t = Test::new();
+    t.pointer(1);
+    // The connection has ended, and nobody else will release the button.
+    t.os.accept = Some(0);
+    assert_eq!(t.close(), []);
+    assert_eq!(t.injector.retries(), 1);
+    assert_eq!(
+        t.key(0x61, true),
+        [button(MOUSEEVENTF_LEFTUP), unicode(0x61, true)]
+    );
+    assert!(!t.injector.retry_pending());
+}
+
+#[test]
+fn a_retry_goes_on_until_windows_takes_it() {
+    let mut t = Test::new();
+    t.key(0x78, true);
+    for _ in 0..3 {
+        t.os.accept = Some(0);
+        t.key(0x78, false);
+        t.os.accept = Some(0);
+        t.injector.retry(&mut t.os);
+        assert!(t.injector.retry_pending());
+    }
+    t.os.taken.clear();
+    t.injector.retry(&mut t.os);
+    assert_eq!(t.os.taken, [unicode(0x78, false)]);
+    t.injector.retry(&mut t.os);
+    assert_eq!(t.os.taken.len(), 1);
+}
+
+/// Pressed again before the retry got through: the client holds it, so its
+/// release is no longer to be tried.
+#[test]
+fn a_retry_does_not_release_what_is_pressed_again() {
+    let mut t = Test::new();
+    t.key(0x78, true);
+    t.os.refuse_releases = true;
+    t.key(0x78, false);
+    assert!(t.injector.retry_pending());
+    assert_eq!(t.key(0x78, true), [unicode(0x78, true)]);
+    t.os.refuse_releases = false;
+    assert!(!t.injector.retry_pending());
     assert_eq!(t.key(0x78, false), [unicode(0x78, false)]);
 }
 

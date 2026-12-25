@@ -33,7 +33,7 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::capture::{self, Geometry};
-use crate::input::{Command as InputCommand, InputThread};
+use crate::input::{Command as InputCommand, InputCounts, InputThread};
 use publish::{Command, Publisher, push};
 
 /// A bad command line, or a handle of the wrong kind.
@@ -123,7 +123,8 @@ pub fn main() -> ExitCode {
     info!(per_monitor_v2, "dpi awareness");
 
     let geometry = Geometry::default();
-    let injector = match InputThread::spawn(geometry.clone()) {
+    let input_counts = Arc::new(InputCounts::default());
+    let injector = match InputThread::spawn(geometry.clone(), Arc::clone(&input_counts)) {
         Ok(i) => i,
         Err(e) => {
             error!("input thread: {e}");
@@ -134,7 +135,7 @@ pub fn main() -> ExitCode {
     let (commands, received) = sync_channel(COMMAND_QUEUE);
     let (out, beat) = (Arc::clone(&outbox), Arc::clone(&heartbeat));
     spawn("capture", move || {
-        let mut publisher = Publisher::new(received, out, beat, mutex, event);
+        let mut publisher = Publisher::new(received, out, beat, mutex, event, input_counts);
         capture::run(None, geometry, &mut publisher);
     });
 

@@ -1,6 +1,6 @@
 # P3 specifications
 
-Version 1.1 (2026-12-25), P3 stage 1, revised after an adversarial review (stage 1 report). For approval by the Owner (design §14.1, ADR-015).
+Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 changed four places of the supervisor's text, with the Owner's approval (§5.5), and moved the new text of `utsushi-os` to its final place.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -8,16 +8,9 @@ This document maps each verified property of the [P3 instruction](../instruction
 
 As in the [P1](../p1/specifications.md) §1 and [P2](../p2/specifications.md) §1 specifications: public types and signatures, `requires` and `ensures`, every `open spec fn`, the statements of lemmas, the constants, and every method of a trait. In addition, the contracts of the private functions `start`, `due` and `wait` of the supervisor are fixed, because parts of L-8 are said only there.
 
-Not fixed: bodies, proofs, private fields, `closed spec fn` bodies. `Known` in `helper/refused.rs` is a placeholder for private fields.
+Not fixed: bodies, proofs, private fields, `closed spec fn` bodies.
 
-Two places hold new text beside approved text that the product still runs:
-
-| New text | Takes the place of | In stage |
-|---|---|---|
-| `utsushi-os/src/service/several/` | `service/os.rs`, `spawn.rs`, `supervisor.rs` | 3 |
-| `utsushi-os/src/helper/refused.rs` | `Injector` and `InputOs` of `helper/input.rs` | 3 |
-
-Until then P2's text stays, and stays proved. `service/several/compare.rs` goes away with P2's text.
+In `utsushi-os`, this text has taken the place of P2's since stage 3: the service in `service/os.rs`, `spawn.rs` and `supervisor.rs`, and the `Injector` in `helper/input.rs`.
 
 ## 2. The reading and the registry
 
@@ -107,7 +100,7 @@ Any other key stops the service. Each message names the listener (by its name, o
 
 The clients move when the key of the bound entry changes (the result of `registry_changed`), not when only the matching selector does.
 
-## 5. Several helpers (`utsushi-os`, `service/several/`)
+## 5. Several helpers (`utsushi-os`, `service/`)
 
 ### 5.1 What the supervisor tells which `Follower`
 
@@ -143,7 +136,7 @@ This is an exception to the words of L-8, "the one in use is never older than 1 
 
 ### 5.4 Comparison with P2
 
-Applied to a list with one session, the console's. `compare.rs` maps the new state to P2's and **proves** each row with P2's own predicates.
+Applied to a list with one session, the console's. Stage 1 mapped the new state to P2's in `service/several/compare.rs` and **proved** each row with P2's own predicates. That file went away in stage 3 with P2's text; it is in the history (commit `8e34317`).
 
 | Assertion | P2 | P3 | Result | Lemma |
 |---|---|---|---|---|
@@ -170,6 +163,19 @@ Applied to a list with one session, the console's. `compare.rs` maps the new sta
 5. The restart state ends with the session; P2's went over to the console's next session.
 
 L-7 keeps its text; `read_sessions` takes the `Accepting` that `read_console` took. L-9, L-10 and H-3 are untouched.
+
+### 5.5 Changes of stage 3
+
+The proofs of stage 3 showed that no body could meet the approved text in three places, and that one contract said too little. The Owner approved these changes on 2026-12-25. The [stage 3 report](stage-3-report.md) gives the counterexamples.
+
+| Where | Change | Why |
+|---|---|---|
+| `over` | *Added* `s.stop_at is Some` | Without it, `step` could not tell a service that has to stop from one that has no helper and waits to start one. The only answer that fitted both was `false`: the service would have ended during a back-off. |
+| `following`, `SupervisorView` | A session of the list has a slot, **or** it is in `beyond` and (all 16 slots are in use or the last reading failed). `beyond` is new: the sessions that were over the limit in the last reading that did not fail. | A slot can become free in a turn whose reading fails. No start is allowed then, so the session that was over the limit cannot get the slot in this turn. |
+| `start` | *Added*: every process that existed before is unchanged | Not a contradiction; without it, the caller has to prove the same with a second function. |
+| `due`, `wait` | If `due` returns `true`, the supervisor's `now` is the time of the world; `wait` requires it | `wait` has to end at the first wake-up. Without a link between the two times, it cannot know that a wake-up is not already past. |
+
+**What the text does not say**: that a slot is kept from one turn to the next. A supervisor that forgot the slots without a helper in each turn, and so each back-off, would meet it too. The property tests check this (`service/supervisor/tests.rs`).
 
 ## 6. Threads with two helpers
 
@@ -209,8 +215,8 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 | S-1 | `select.rs`: `selection`, ensured by `choose_session` | The entry is in the registry and connected; no earlier selector of the list matches any entry; every other entry the selector matches became connected earlier. *Added*: proved that at most one answer satisfies this (`s1_the_selection_is_unique`), and that no `rdp:` selector matches a session that has waited less than 3 s for its sign-in (`s1_a_short_session_is_not_matched`). |
 | S-2 | `registry.rs`: `registry_ok`, `applied`, `removed`; `reading.rs`: `interactive` | A session is in the registry exactly if it is interactive in the reading and admitted. `entry_after` says each field from the entry before and the reading. *Added*: keys are never used again; `signed_out` removes that entry only. |
 | S-3 | `binding.rs`: `binding_ok`, `after_change`, `after_open`, `after_close` | The table of §4. `binding_ok` is ensured by every call against the registry of that moment. |
-| L-4, L-5, L-8 | `service/several/` | §5 |
-| H-1 | `helper/refused.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
+| L-4, L-5, L-8 | `service/os.rs`, `spawn.rs`, `supervisor.rs` | §5 |
+| H-1 | `helper/input.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
 | H-2, each output | `helper/capture.rs` | P2's text, unchanged |
 | H-2, the frame | `helper/outputs.rs` | `arranged`: every place lies inside the frame, in mathematical integers, and the frame is no larger than needed. `Composed::draw`: every pixel that the picture renews is in the damage at its turned place. `composed_ok`: a pixel that no output covers is black. *Added*: the pixels drawn are those of the picture, nothing else changes, and nothing else is damage. |
 
