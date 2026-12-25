@@ -87,7 +87,7 @@ TOML 1.0, UTF-8. At the top level only `[[listener]]`, at least one.
 | `max_clients` | integer ≥ 1 | 8 | 0 or negative |
 | `trusted_sources` | array of IP addresses | `[]` | not an address |
 
-Any other key stops the service. Each message names the listener (by its name, or by its place in the file if it has none) and the key. It never has a value of the file or the content of a password file. `name` is also the desktop name that clients see.
+Any other key stops the service. Each message names the listener (by its name, or by its place in the file if it has none) and the key. It never has a value of the file or the content of a password file. For text that is not TOML it gives the line. `name` is also the desktop name that clients see.
 
 ## 4. The binding (`binding.rs`)
 

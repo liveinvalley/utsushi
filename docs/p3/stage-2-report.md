@@ -40,7 +40,7 @@ No approved text changed. In the files of stage 1, the only lines removed are th
 
 Places where the approved text left the code a choice.
 
-1. **Messages name the listener and the key only.** The errors of the `toml` crate quote the file, so they are dropped. For text that is not TOML the message is `listener 2: not valid TOML`, where the number is that of the last `[[listener]]` line before the place, or `not valid TOML, before the first listener`. A line number would help more, but the rule allows the listener and the key only (open question 1).
+1. **Messages name the listener and the key only**, and the line if the text is not TOML (the Owner's decision, after pull request #59). The errors of the `toml` crate quote the file, so they are dropped. The message is `listener 2: not valid TOML in line 6`, where the listener is that of the last `[[listener]]` line up to there, or `not valid TOML in line 1, before the first listener`.
 2. **Names and keys are printed quoted and escaped**, so a line break in one cannot make a second log line.
 3. **Spaces in `rdp:user=`**: the grammar says "no spaces", but Windows user names may have them. A space inside a name is part of it; one at either end of the domain or the name is refused, as a mistake.
 4. **A second `\` in `rdp:user=`** belongs to the name, since the split is at the first. Such a selector matches nobody.
@@ -80,6 +80,6 @@ All pass in the container; `scripts/verify.sh` takes 79 s with the other checks 
 
 ## Open questions (Owner)
 
-1. May the message for text that is not TOML also give the line number? It shows nothing of the file's content.
+1. ~~May the message for text that is not TOML also give the line number?~~ Yes (Owner, 2026-12-25).
 
 The commits are unsigned, as before (no GPG key in the container).
