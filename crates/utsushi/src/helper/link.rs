@@ -3,8 +3,8 @@
 //! mutex. The tests implement it over test memory.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
@@ -151,11 +151,19 @@ pub trait HelperLink: RemoteHandles + Send + 'static {
     fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<Self::Section>;
 }
 
-/// The helpers one after another, as the supervisor starts them.
+/// The helpers of one session, one after another, as the supervisor starts them.
 pub trait Helpers: Send + 'static {
     type Link: HelperLink;
 
-    /// Blocks until the next helper has started. `None`: the service is
-    /// stopping.
+    /// Blocks until the next helper has started. `None`: there will be no more.
     fn next(&mut self) -> Option<Self::Link>;
+}
+
+/// The links of one session. The end of the session drops the sender.
+impl<L: HelperLink> Helpers for mpsc::Receiver<L> {
+    type Link = L;
+
+    fn next(&mut self) -> Option<L> {
+        self.recv().ok()
+    }
 }

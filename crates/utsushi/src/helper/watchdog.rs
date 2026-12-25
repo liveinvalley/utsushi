@@ -1,6 +1,16 @@
 //! The watchdog's decision (P2 instruction §3.3): a function of the pings
 //! sent and of what the reader thread has seen since. It counts pings, not
 //! wall-clock time, so resuming from sleep does not look like a hang.
+//!
+//! One thread watches the helpers of all sessions ([`Watched`]).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use tracing::warn;
+use utsushi_ipc::control::ServiceMessage;
+
+use super::link::{Fault, Heartbeat, Sender};
 
 /// Pings after the start by which `Hello` must have arrived: 5 s at one ping
 /// a second.
@@ -58,6 +68,75 @@ impl Watchdog {
             Verdict::Stalled
         } else {
             Verdict::Alive
+        }
+    }
+}
+
+struct Entry {
+    session: u32,
+    sender: Sender,
+    heartbeat: Arc<Heartbeat>,
+    dog: Watchdog,
+}
+
+/// The helpers being watched, by their id.
+#[derive(Default)]
+pub struct Watched(Mutex<BTreeMap<u64, Entry>>);
+
+impl Watched {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Entry>> {
+        // The map is whole after any panic.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn watch(&self, id: u64, session: u32, sender: Sender, heartbeat: Arc<Heartbeat>) {
+        self.lock().insert(
+            id,
+            Entry {
+                session,
+                sender,
+                heartbeat,
+                dog: Watchdog::new(),
+            },
+        );
+    }
+
+    pub fn unwatch(&self, id: u64) {
+        self.lock().remove(&id);
+    }
+
+    pub fn unwatch_all(&self) {
+        self.lock().clear();
+    }
+
+    /// Sends `Ping` to every helper, and ends each one that is stuck. Called
+    /// once a second. Waits for no helper: neither `send` nor `terminate`
+    /// blocks, and the lock is not held over them.
+    pub fn ping(&self) {
+        let mut pings = Vec::new();
+        self.lock().retain(|&id, w| {
+            let (hello, counter) = w.heartbeat.read();
+            let fault = match w.dog.on_ping(hello, counter) {
+                Verdict::Alive => None,
+                Verdict::NoHello => Some(Fault::NoHello),
+                Verdict::Stalled => Some(Fault::Stalled),
+            };
+            pings.push((id, w.session, w.sender.clone(), fault, counter));
+            // One that is ended is not watched any more.
+            fault.is_none()
+        });
+        for (helper, session, sender, fault, counter) in pings {
+            sender.send(ServiceMessage::Ping);
+            if let Some(fault) = fault {
+                warn!(
+                    helper,
+                    session,
+                    ?fault,
+                    ?counter,
+                    "watchdog: the helper is stuck"
+                );
+                sender.terminate(fault);
+            }
         }
     }
 }

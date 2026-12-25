@@ -29,7 +29,7 @@ fn helper(sink: &PipeSink, ran: bool) -> Arc<Outbox<ServiceMessage>> {
         heartbeat.hello();
     }
     let sender = Sender::new(Arc::clone(&outbox), Arc::new(Never));
-    sink.attach(sender, 1, heartbeat);
+    sink.attach(sender, heartbeat);
     outbox
 }
 
@@ -146,6 +146,50 @@ fn event() -> impl Strategy<Value = (u64, Event)> {
         1 => Just(Event::Closed),
     ];
     (1u64..3, event)
+}
+
+/// A connection moves to another session (P3 instruction §3.3): what it held in
+/// the old one goes up there and nothing else, and what the client still
+/// releases afterwards releases nothing in the new one.
+#[test]
+fn a_move_releases_what_the_connection_held() {
+    const SHIFT: u32 = 0xffe1;
+    let [old, new] = [PipeSink::new(), PipeSink::new()];
+    let [in_old, in_new] = [helper(&old, true), helper(&new, true)];
+    let press = |k| Event::Key(k, true);
+    feed(
+        &old,
+        &[
+            (1, press(SHIFT)),
+            (2, press(SHIFT)),
+            (1, press(0x61)),
+            (2, press(0x62)),
+            (1, Event::Pointer(0b001)),
+            (2, Event::Pointer(0b100)),
+        ],
+    );
+    // As the connection does it.
+    old.connection_closed(ConnectionId(1));
+    new.connection_opened(ConnectionId(1));
+    let release = |k| Event::Key(k, false);
+    feed(
+        &new,
+        &[
+            (1, release(0x61)),
+            (1, release(SHIFT)),
+            (1, Event::Pointer(0)),
+        ],
+    );
+
+    // Only what the other connection holds: Shift, a letter and a button.
+    let mut system = System::default();
+    run(&mut system, &in_old);
+    assert_eq!(system.down.len(), 3, "{:?}", system.down);
+    assert_eq!(system.stray, 0);
+
+    let mut system = System::default();
+    run(&mut system, &in_new);
+    assert_eq!((system.down.len(), system.stray), (0, 0));
 }
 
 proptest! {

@@ -8,11 +8,15 @@ pub mod helper;
 pub mod source;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
-use utsushi::net::{ConnectionId, FrameHub, InputSink, ServerConfig, serve};
+use tokio::sync::watch;
+use utsushi::net::{
+    Bound, ConnectionId, ConnectionIds, FrameHub, InputSink, Screen, ServerConfig, serve,
+};
 
 pub const PASSWORD: &[u8] = b"secret12";
 
@@ -67,18 +71,60 @@ impl InputSink for RecordingSink {
     }
 }
 
+/// A binding that the test sets.
+pub struct Set {
+    screen: Mutex<Option<Arc<Screen>>>,
+    changes: watch::Sender<()>,
+    /// The connections counted.
+    pub clients: AtomicUsize,
+}
+
+impl Set {
+    pub fn new(frames: Arc<FrameHub>, input: Arc<dyn InputSink>) -> Arc<Self> {
+        let new = Self {
+            screen: Mutex::new(None),
+            changes: watch::Sender::new(()),
+            clients: AtomicUsize::new(0),
+        };
+        new.bind(frames, input);
+        Arc::new(new)
+    }
+
+    pub fn bind(&self, frames: Arc<FrameHub>, input: Arc<dyn InputSink>) {
+        *self.screen.lock().unwrap() = Some(Arc::new(Screen {
+            session: 1,
+            frames,
+            input,
+        }));
+        self.changes.send_replace(());
+    }
+}
+
+impl Bound for Set {
+    fn opened(&self) {
+        self.clients.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn closed(&self) {
+        self.clients.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn screen(&self) -> Option<Arc<Screen>> {
+        self.screen.lock().unwrap().clone()
+    }
+
+    fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+}
+
 /// Starts a server on a loopback port.
 pub async fn start(
     config: ServerConfig,
     frames: Arc<FrameHub>,
 ) -> (SocketAddr, Arc<RecordingSink>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let sink = Arc::new(RecordingSink::default());
-    let input: Arc<dyn InputSink> = sink.clone();
-    tokio::spawn(async move {
-        serve(listener, config, frames, input).await.unwrap();
-    });
+    let addr = start_with(config, frames, sink.clone()).await;
     (addr, sink)
 }
 
@@ -88,10 +134,16 @@ pub async fn start_with(
     frames: Arc<FrameHub>,
     input: Arc<dyn InputSink>,
 ) -> SocketAddr {
+    start_bound(config, Set::new(frames, input)).await
+}
+
+/// Starts a server on a loopback port with the given binding.
+pub async fn start_bound(config: ServerConfig, bound: Arc<dyn Bound>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        serve(listener, config, frames, input).await.unwrap();
+        let ids = Arc::new(ConnectionIds::new());
+        serve(listener, config, ids, bound).await.unwrap();
     });
     addr
 }

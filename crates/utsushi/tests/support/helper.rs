@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender as ChannelSender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use utsushi::helper::{
-    Fault, Heartbeat, HelperLink, Helpers, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox,
-    PipeSink, SectionHandle, SectionSource, Sender, Terminate, Wake,
+    Fault, Heartbeat, HelperLink, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, PipeSink,
+    SectionHandle, SectionSource, Sender, Terminate, Wake,
 };
 use utsushi::net::{FrameHub, FrameSource, SourceEvent};
 use utsushi_fb::frame::FrameRef;
@@ -40,32 +40,67 @@ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(0x100);
 pub struct FakeTerminate {
     pub faults: Mutex<Vec<Fault>>,
     inbox: Arc<Inbox<HelperMessage>>,
+    owner: Arc<Owner>,
+}
+
+/// Who owns the helper's mutex, as far as the service can tell.
+#[derive(Default)]
+struct Owner {
+    /// The helper has it; and the helper has ended with it.
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl Owner {
+    /// The helper takes the mutex and does not give it back.
+    fn hang(&self) {
+        self.state.lock().unwrap().0 = true;
+    }
+
+    fn die(&self) {
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.0) {
+            state.1 = true;
+        }
+        self.changed.notify_all();
+    }
+
+    fn abandon(&self) {
+        self.state.lock().unwrap().1 = true;
+    }
+
+    /// Waits without a time-out, as the service's frame thread does.
+    fn wait(&self) -> Wait {
+        let mut state = self.state.lock().unwrap();
+        while state.0 {
+            state = self.changed.wait(state).unwrap();
+        }
+        if state.1 {
+            Wait::Abandoned
+        } else {
+            Wait::Owned
+        }
+    }
 }
 
 impl Terminate for FakeTerminate {
     fn terminate(&self, fault: Fault) {
         self.faults.lock().unwrap().push(fault);
+        self.owner.die();
         self.inbox.end();
     }
 }
 
 pub struct FakeSection {
     mem: Arc<Mutex<VecSection>>,
-    /// The helper's mutex was abandoned: the stand-in for `WAIT_ABANDONED`.
-    abandoned: Arc<AtomicBool>,
+    owner: Arc<Owner>,
 }
 
-struct FakeMutex {
-    abandoned: bool,
-}
+struct FakeMutex(Wait);
 
 impl SectionMutex for FakeMutex {
     fn wait<M: SectionMemory>(&mut self, _guarded: &M) -> Wait {
-        if self.abandoned {
-            Wait::Abandoned
-        } else {
-            Wait::Owned
-        }
+        self.0
     }
 
     fn release<M: SectionMemory>(&mut self, _guarded: &M) {}
@@ -75,11 +110,9 @@ impl SectionHandle for FakeSection {
     type Memory = VecSection;
 
     fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection> {
+        let mut mutex = FakeMutex(self.owner.wait());
         // The lock of `mem` keeps the helper out, as the mutex would.
         let mut mem = self.mem.lock().unwrap();
-        let mut mutex = FakeMutex {
-            abandoned: self.abandoned.load(Ordering::Acquire),
-        };
         collect_locked(&mut mutex, &mut *mem, reader)
     }
 
@@ -92,7 +125,7 @@ pub struct FakeLink {
     inbox: Arc<Inbox<HelperMessage>>,
     sender: Sender,
     registry: Registry,
-    abandoned: Arc<AtomicBool>,
+    owner: Arc<Owner>,
     no_memory: Arc<AtomicBool>,
     newest: Option<(Arc<Mutex<VecSection>>, u32, Layout)>,
 }
@@ -137,18 +170,8 @@ impl HelperLink for FakeLink {
         self.newest = Some((Arc::clone(&mem), generation, layout));
         Ok(FakeSection {
             mem,
-            abandoned: Arc::clone(&self.abandoned),
+            owner: Arc::clone(&self.owner),
         })
-    }
-}
-
-pub struct FakeHelpers(Receiver<FakeLink>);
-
-impl Helpers for FakeHelpers {
-    type Link = FakeLink;
-
-    fn next(&mut self) -> Option<FakeLink> {
-        self.0.recv().ok()
     }
 }
 
@@ -163,6 +186,10 @@ pub struct Observed<S> {
 impl<S: FrameSource> FrameSource for Observed<S> {
     fn frame(&self) -> FrameRef<'_> {
         self.inner.frame()
+    }
+
+    fn has_picture(&self) -> bool {
+        self.inner.has_picture()
     }
 
     fn next_event(&mut self) -> Option<SourceEvent> {
@@ -190,7 +217,7 @@ impl Harness {
         let (links, rx) = channel();
         let (applied_tx, applied) = channel();
         let source = Observed {
-            inner: SectionSource::new(FakeHelpers(rx), initial),
+            inner: SectionSource::new(rx, initial),
             last: None,
             applied: applied_tx,
         };
@@ -218,54 +245,69 @@ impl Harness {
     /// and `Resized`, as the real one does at its start, and input goes to
     /// it.
     pub fn start(&self, width: u32, height: u32, seed: u64) -> FakeHelper {
-        self.start_in(1, width, height, seed)
+        let new = helper(1, width, height, seed);
+        self.sink.attach(new.sender, new.heartbeat);
+        self.links.send(new.link).unwrap();
+        new.helper
     }
+}
 
-    /// As [`Self::start`], in this session.
-    pub fn start_in(&self, session: u32, width: u32, height: u32, seed: u64) -> FakeHelper {
-        let inbox = Arc::new(Inbox::new(INBOX_CAPACITY));
-        let outbox = Arc::new(Outbox::new(OUTBOX_CAPACITY));
-        let terminate = Arc::new(FakeTerminate {
-            faults: Mutex::new(Vec::new()),
+/// A helper that has just started, and the service's ends of it.
+pub struct NewHelper {
+    pub helper: FakeHelper,
+    pub sender: Sender,
+    pub heartbeat: Arc<Heartbeat>,
+    pub link: FakeLink,
+}
+
+/// A helper in `session` that has said `Hello` and `Resized`.
+pub fn helper(session: u32, width: u32, height: u32, seed: u64) -> NewHelper {
+    let inbox = Arc::new(Inbox::new(INBOX_CAPACITY));
+    let outbox = Arc::new(Outbox::new(OUTBOX_CAPACITY));
+    let owner = Arc::new(Owner::default());
+    let terminate = Arc::new(FakeTerminate {
+        faults: Mutex::new(Vec::new()),
+        inbox: Arc::clone(&inbox),
+        owner: Arc::clone(&owner),
+    });
+    let registry = Registry::default();
+    let no_memory = Arc::new(AtomicBool::new(false));
+    let sender = Sender::new(Arc::clone(&outbox), terminate.clone());
+    assert!(inbox.push(HelperMessage::Hello {
+        codec_version: CODEC_VERSION,
+        session_id: session,
+        process_id: 1000,
+    }));
+    assert!(inbox.push(HelperMessage::Resized { width, height }));
+    // The Windows side's reader thread records the `Hello`.
+    let heartbeat = Arc::new(Heartbeat::default());
+    heartbeat.hello();
+    NewHelper {
+        sender: sender.clone(),
+        heartbeat: Arc::clone(&heartbeat),
+        link: FakeLink {
             inbox: Arc::clone(&inbox),
-        });
-        let registry = Registry::default();
-        let abandoned = Arc::new(AtomicBool::new(false));
-        let no_memory = Arc::new(AtomicBool::new(false));
-        let sender = Sender::new(Arc::clone(&outbox), terminate.clone());
-        assert!(inbox.push(HelperMessage::Hello {
-            codec_version: CODEC_VERSION,
-            session_id: session,
-            process_id: 1000,
-        }));
-        assert!(inbox.push(HelperMessage::Resized { width, height }));
-        // The Windows side's reader thread records the `Hello`.
-        let heartbeat = Arc::new(Heartbeat::default());
-        heartbeat.hello();
-        self.sink.attach(sender.clone(), session, heartbeat);
-        self.links
-            .send(FakeLink {
-                inbox: Arc::clone(&inbox),
-                sender,
-                registry: Arc::clone(&registry),
-                abandoned: Arc::clone(&abandoned),
-                no_memory: Arc::clone(&no_memory),
-                newest: None,
-            })
-            .unwrap();
-        FakeHelper {
+            sender,
+            registry: Arc::clone(&registry),
+            owner: Arc::clone(&owner),
+            no_memory: Arc::clone(&no_memory),
+            newest: None,
+        },
+        helper: FakeHelper {
             model: Model::new(width, height, seed as u32),
             inbox,
             outbox,
             registry,
-            abandoned,
+            owner,
             no_memory,
+            heartbeat,
             section: None,
             received: Vec::new(),
+            seen: 0,
             terminate,
             rng: seed | 1,
             t: seed as u32,
-        }
+        },
     }
 }
 
@@ -275,12 +317,16 @@ pub struct FakeHelper {
     inbox: Arc<Inbox<HelperMessage>>,
     outbox: Arc<Outbox<ServiceMessage>>,
     registry: Registry,
-    abandoned: Arc<AtomicBool>,
+    owner: Arc<Owner>,
+    /// What the service's reader thread would record.
+    pub heartbeat: Arc<Heartbeat>,
     /// Creating a section fails while this is set.
     pub no_memory: Arc<AtomicBool>,
     section: Option<(Arc<Mutex<VecSection>>, SectionWriter, u32)>,
     /// Every message the service has sent it, in order.
     pub received: Vec<ServiceMessage>,
+    /// How many of them [`Self::next`] and [`Self::rest`] have returned.
+    seen: usize,
     pub terminate: Arc<FakeTerminate>,
     rng: u64,
     t: u32,
@@ -305,6 +351,29 @@ impl FakeHelper {
         while let Some(m) = self.outbox.try_next() {
             self.received.push(m);
         }
+    }
+
+    /// The next message, but for `Section`, that the test has not looked at.
+    pub fn next(&mut self) -> ServiceMessage {
+        loop {
+            if self.seen == self.received.len() {
+                self.recv();
+            }
+            let m = self.received[self.seen].clone();
+            self.seen += 1;
+            if !matches!(m, ServiceMessage::Section { .. }) {
+                return m;
+            }
+        }
+    }
+
+    /// Every message so far, but for `Section`, that the test has not looked at.
+    pub fn rest(&mut self) -> Vec<ServiceMessage> {
+        self.drain();
+        let mut new = self.received[self.seen..].to_vec();
+        self.seen = self.received.len();
+        new.retain(|m| !matches!(m, ServiceMessage::Section { .. }));
+        new
     }
 
     /// Receives until the `Section` message, and opens the section. Returns
@@ -431,8 +500,15 @@ impl FakeHelper {
         mem.write_u32(DAMAGE_OFFSET + 8, self.model.width);
         mem.write_u32(DAMAGE_OFFSET + 12, 1);
         mem.write_u32(COUNT_OFFSET, 1);
-        self.abandoned.store(true, Ordering::Release);
+        self.owner.abandon();
         drop(mem);
+        self.inbox.signal_frame();
+    }
+
+    /// Takes the mutex and hangs: it publishes nothing more and answers no
+    /// ping. The signal makes the service's frame thread wait for the mutex.
+    pub fn hang(&self) {
+        self.owner.hang();
         self.inbox.signal_frame();
     }
 

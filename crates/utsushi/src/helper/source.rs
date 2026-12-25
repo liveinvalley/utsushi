@@ -260,6 +260,10 @@ impl<H: Helpers> FrameSource for SectionSource<H> {
             .expect("a private frame holds every row")
     }
 
+    fn has_picture(&self) -> bool {
+        self.shown.is_some()
+    }
+
     fn next_event(&mut self) -> Option<SourceEvent> {
         loop {
             let Some(link) = self.link.as_mut() else {

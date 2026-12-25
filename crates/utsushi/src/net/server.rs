@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,8 @@ use tokio::sync::OwnedMutexGuard;
 use tracing::{Instrument, debug, info, info_span, warn};
 use utsushi_rfb::failure::{FailureTracker, Source};
 
-use super::hub::FrameHub;
-use super::input::{ConnectionId, InputSink};
+use super::input::{ConnectionId, ConnectionIds};
+use super::seat::{Bound, Stills};
 use super::{connection, handshake};
 
 /// `--max-clients` default.
@@ -23,9 +23,6 @@ pub const DEFAULT_MAX_CLIENTS: usize = 8;
 /// client that sends nothing would hold one of the `max_clients` places for
 /// ever. The failed-authentication delay is not counted.
 pub const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How often the summary line is logged.
-const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -65,11 +62,11 @@ pub(crate) fn source_of(ip: IpAddr) -> Source {
     Source(u128::from(v6))
 }
 
-/// What every connection task shares.
+/// What every connection task of one listener shares.
 pub(crate) struct Shared {
     pub(crate) config: ServerConfig,
-    pub(crate) frames: Arc<FrameHub>,
-    pub(crate) input: Arc<dyn InputSink>,
+    pub(crate) bound: Arc<dyn Bound>,
+    pub(crate) stills: Stills,
     tracker: Mutex<FailureTracker>,
     /// One gate per untrusted source with a handshake between the delay check
     /// and its result.
@@ -77,7 +74,6 @@ pub(crate) struct Shared {
     trusted: Vec<Source>,
     epoch: Instant,
     active: AtomicUsize,
-    next_id: AtomicU64,
 }
 
 impl Shared {
@@ -145,33 +141,30 @@ impl Drop for Slot {
     }
 }
 
-/// Calls `InputSink::connection_closed` when dropped, so the keys and buttons
-/// of a connection are released however it ends, also when its task panics
-/// and unwinds.
-struct Release<'a>(&'a Shared, ConnectionId);
+/// Counts a connection for the binding of the listener, until it is dropped.
+struct Counted<'a>(&'a dyn Bound);
 
-impl Drop for Release<'_> {
-    fn drop(&mut self) {
-        self.0.input.connection_closed(self.1);
+impl<'a> Counted<'a> {
+    fn new(bound: &'a dyn Bound) -> Self {
+        bound.opened();
+        Self(bound)
     }
 }
 
-/// Stops the summary task when `serve` returns or is dropped.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
+impl Drop for Counted<'_> {
     fn drop(&mut self) {
-        self.0.abort();
+        self.0.closed();
     }
 }
 
 /// Accepts connections on `listener` until an error that is not about one
 /// connection. Must run inside a tokio runtime with the time and I/O drivers.
+/// `ids` is the one of the service; `bound` says what the connections see.
 pub async fn serve(
     listener: TcpListener,
     config: ServerConfig,
-    frames: Arc<FrameHub>,
-    input: Arc<dyn InputSink>,
+    ids: Arc<ConnectionIds>,
+    bound: Arc<dyn Bound>,
 ) -> io::Result<()> {
     if config.log_keys {
         warn!(
@@ -185,17 +178,16 @@ pub async fn serve(
         .collect();
     let shared = Arc::new(Shared {
         config,
-        frames,
-        input,
+        bound,
+        stills: Stills::new(),
         tracker: Mutex::new(FailureTracker::new(trusted.clone())),
         gates: Mutex::new(HashMap::new()),
         trusted,
         epoch: Instant::now(),
         active: AtomicUsize::new(0),
-        next_id: AtomicU64::new(1),
     });
-    let _summary = AbortOnDrop(tokio::spawn(summary(Arc::clone(&shared))));
-    info!(address = %listener.local_addr()?, "listening");
+    let name = shared.config.name.clone();
+    info!(address = %listener.local_addr()?, listener = ?name, "listening");
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -217,8 +209,8 @@ pub async fn serve(
             continue;
         }
         let slot = Slot(Arc::clone(&shared));
-        let id = ConnectionId(shared.next_id.fetch_add(1, Ordering::Relaxed));
-        let span = info_span!("connection", id = id.0, %peer);
+        let id = ids.next();
+        let span = info_span!("connection", id = id.0, %peer, listener = ?name);
         tokio::spawn(
             async move {
                 handle(&slot.0, id, stream, peer).await;
@@ -256,37 +248,13 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
             return;
         }
     };
-    // Created before the loop runs, so that its `Drop` tells the input sink
-    // however the loop ends, also by a panic in the connection task.
-    shared.input.connection_opened(id);
-    let _release = Release(shared, id);
-    let result = connection::run(shared, id, stream, auth, leftover).await;
+    // Subscribed before the binding is read, so that no change is missed.
+    let changes = shared.bound.changes();
+    // Dropped after the loop however that ends, also by a panic.
+    let _counted = Counted::new(&*shared.bound);
+    let result = connection::run(shared, id, changes, stream, auth, leftover).await;
     match result {
         Ok(()) => info!("closed"),
         Err(e) => info!(error = %e, "closed"),
-    }
-}
-
-/// The summary line every 10 s: frames, dirty and move rectangles.
-async fn summary(shared: Arc<Shared>) {
-    let mut interval = tokio::time::interval(SUMMARY_INTERVAL);
-    interval.tick().await;
-    let stats = &shared.frames.stats;
-    let mut last = (0, 0, 0);
-    loop {
-        interval.tick().await;
-        let now = (
-            stats.frames.load(Ordering::Relaxed),
-            stats.dirty_rects.load(Ordering::Relaxed),
-            stats.move_rects.load(Ordering::Relaxed),
-        );
-        info!(
-            frames = now.0 - last.0,
-            dirty_rects = now.1 - last.1,
-            move_rects = now.2 - last.2,
-            clients = shared.active.load(Ordering::Relaxed),
-            "last 10 s"
-        );
-        last = now;
     }
 }

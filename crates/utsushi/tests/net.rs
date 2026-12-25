@@ -4,7 +4,7 @@
 mod support;
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -12,7 +12,7 @@ use utsushi::net::{ConnectionId, FrameHub};
 
 use support::client::{Client, FORMATS, Refused, TIMEOUT, Version};
 use support::source::{Controller, color_cursor};
-use support::{Input, PASSWORD, config, start};
+use support::{Input, PASSWORD, Set, config, start, start_bound, start_with};
 
 const RAW: i32 = 0;
 const COPY_RECT: i32 = 1;
@@ -228,6 +228,10 @@ async fn wrong_password_is_refused_and_delays_the_next_challenge() {
     let (_ctl, source) = Controller::new(8, 8, 9);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
 
+    // The server counts a delay from the failure, which is before the client
+    // connects again. So the least delays are measured from before the first
+    // failure: 1 s and 2 s.
+    let before = Instant::now();
     // 3.8 gives the reason.
     match Client::connect_with(addr, b"wrong", Version::V3_8).await {
         Err(Refused::Failed(reason)) => assert_eq!(reason, b"authentication failed"),
@@ -244,7 +248,7 @@ async fn wrong_password_is_refused_and_delays_the_next_challenge() {
         .await
         .expect("authenticated");
     assert!(
-        timing.challenge_wait >= Duration::from_millis(1900),
+        before.elapsed() >= Duration::from_millis(2900),
         "{timing:?}"
     );
     assert!(
@@ -266,6 +270,7 @@ async fn wrong_password_is_refused_and_delays_the_next_challenge() {
 async fn one_failure_delays_about_one_second() {
     let (_ctl, source) = Controller::new(8, 8, 10);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    let before = Instant::now();
     assert!(matches!(
         Client::connect_with(addr, b"wrong", Version::V3_8).await,
         Err(Refused::Failed(_))
@@ -273,10 +278,7 @@ async fn one_failure_delays_about_one_second() {
     let (_, timing) = Client::connect_with(addr, PASSWORD, Version::V3_8)
         .await
         .expect("authenticated");
-    assert!(
-        timing.challenge_wait >= Duration::from_millis(900),
-        "{timing:?}"
-    );
+    assert!(before.elapsed() >= Duration::from_millis(900), "{timing:?}");
     assert!(
         timing.challenge_wait < Duration::from_millis(1900),
         "{timing:?}"
@@ -505,7 +507,7 @@ async fn parallel_connections_of_one_source_get_one_guess_per_delay() {
     let mut result = [0u8; 4];
     first.read_exact(&mut result).await.unwrap();
     assert_eq!(result, [0, 0, 0, 1]);
-    let failed = std::time::Instant::now();
+    let failed = Instant::now();
 
     // The second challenge comes only after the first result and its delay.
     read_challenge(second).await;
@@ -546,18 +548,14 @@ async fn a_panicking_connection_still_releases_its_input_and_place() {
     let (ctl, source) = Controller::new(8, 8, 19);
     let mut cfg = config();
     cfg.max_clients = 1;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let sink = std::sync::Arc::new(PanickingSink::default());
-    let input: std::sync::Arc<dyn utsushi::net::InputSink> = sink.clone();
-    let frames = FrameHub::spawn(source).unwrap();
-    tokio::spawn(async move { utsushi::net::serve(listener, cfg, frames, input).await });
+    let addr = start_with(cfg, FrameHub::spawn(source).unwrap(), sink.clone()).await;
 
     let mut c = ready_client(addr, &ctl, FORMATS[0], &[RAW]).await;
     c.key(0x61, true).await;
     assert!(c.closed().await, "the panicking task closed the socket");
-    let deadline = std::time::Instant::now() + TIMEOUT;
-    while sink.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + TIMEOUT;
+    while sink.0.lock().unwrap().is_empty() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
@@ -579,4 +577,62 @@ async fn a_panicking_connection_still_releases_its_input_and_place() {
     again.request(false).await;
     again.read_update().await.unwrap();
     again.check(&ctl.model);
+}
+
+/// One of two sessions that write into the same list, and panic on a key.
+struct Logged(
+    &'static str,
+    std::sync::Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
+);
+
+impl Logged {
+    fn log(&self, what: &'static str) {
+        self.1.lock().unwrap().push((self.0, what));
+    }
+}
+
+impl utsushi::net::InputSink for Logged {
+    fn connection_opened(&self, _: ConnectionId) {
+        self.log("opened");
+    }
+    fn key(&self, _: ConnectionId, _: u32, _: bool) {
+        panic!("deliberate panic in a connection task");
+    }
+    fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
+    fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
+    fn connection_closed(&self, _: ConnectionId) {
+        self.log("closed");
+    }
+}
+
+/// A move lets go of the old session before it takes a place in the new one (P3
+/// instruction §3.3). A panic after it releases in the new one only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_leaves_before_it_arrives() {
+    let log = std::sync::Arc::default();
+    let logged = |name| std::sync::Arc::new(Logged(name, std::sync::Arc::clone(&log)));
+    let (old_ctl, source) = Controller::new(8, 8, 20);
+    let bound = Set::new(FrameHub::spawn(source).unwrap(), logged("old"));
+    let addr = start_bound(config(), bound.clone()).await;
+    let mut c = ready_client(addr, &old_ctl, FORMATS[0], &[RAW]).await;
+
+    let (new_ctl, source) = Controller::new(8, 8, 21);
+    bound.bind(FrameHub::spawn(source).unwrap(), logged("new"));
+    c.update_and_check(&new_ctl.model).await;
+    c.key(0x61, true).await;
+    assert!(c.closed().await);
+    let deadline = Instant::now() + TIMEOUT;
+    while bound.clients.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < deadline, "still counted");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            ("old", "opened"),
+            ("old", "closed"),
+            ("new", "opened"),
+            ("new", "closed"),
+        ]
+    );
 }
