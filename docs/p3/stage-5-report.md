@@ -47,6 +47,8 @@ Added: `the_console_goes_to_another_session_and_back` (`tests/sessions.rs`), for
 
 ### What CI showed
 
+The times are from run 51855125126; the last run with code changes, 51856805859, gave the same picture (mean 0.31 and 0.33 ms, longest 0.82 and 0.92 ms).
+
 Both runners list two sessions: session 0 (disconnected) and session 2 (the console, active, signed in).
 
 | | x64 | Arm64 |
@@ -59,7 +61,8 @@ Both runners list two sessions: session 0 (disconnected) and session 2 (the cons
 
 - **`TermService` stopped**: `Stop-Service -Force` stopped it and `UmRdpService`. The enumeration worked, and `console` showed a 1024×768 picture. Both services ran again afterwards, and the probe step after the test passed.
 - **No black first picture came** on the runners (`black=false` each time), so the hold itself has run on Linux only.
-- **`WTSQuerySessionInformationW` is not in the times**: the service asks only for connected sessions other than the console's.
+- **`WTSQuerySessionInformationW` differs from its page**, which says that it fails while Remote Desktop Services is not running. With `TermService` stopped it gave 0 (console) for the console's session, on both. The code relies on neither: the console's session is not asked, and a failure is `NotRead`.
+- **It is not in the times**: the service asks only for connected sessions other than the console's.
 
 ### Do the tests find mistakes?
 
