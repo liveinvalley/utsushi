@@ -1,8 +1,8 @@
 //! The configuration file of the service (P3 instruction §3.8, P3
 //! specifications §3). Platform-independent, so that it is tested on Linux.
 //!
-//! A message names the listener and the key, and nothing else of the file:
-//! no value, and nothing of a password file. The messages of the `toml` crate
+//! A message names the listener and the key, or the line where the file is not
+//! TOML, and nothing else of the file: no value, and nothing of a password file. The messages of the `toml` crate
 //! quote the file, so they are never passed on.
 
 #![forbid(unsafe_code)]
@@ -84,21 +84,18 @@ fn parse(text: &str, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> Result<Vec<
     Ok(listeners)
 }
 
-/// Says where the text stops being TOML, by the last `[[listener]]` line
-/// before the place.
+/// Says where the text stops being TOML: the line, and the last
+/// `[[listener]]` up to it.
 fn syntax_error(text: &str, at: usize) -> String {
-    let before = text
-        .char_indices()
-        .take_while(|(i, _)| *i <= at)
-        .map(|(_, c)| c)
-        .collect::<String>();
-    let listeners = before
+    let line = 1 + text.bytes().take(at).filter(|b| *b == b'\n').count();
+    let listeners = text
         .lines()
-        .filter(|line| line.trim_start().starts_with("[[listener]]"))
+        .take(line)
+        .filter(|l| l.trim_start().starts_with("[[listener]]"))
         .count();
     match listeners {
-        0 => "not valid TOML, before the first listener".into(),
-        n => format!("listener {n}: not valid TOML"),
+        0 => format!("not valid TOML in line {line}, before the first listener"),
+        n => format!("listener {n}: not valid TOML in line {line}"),
     }
 }
 
@@ -493,21 +490,21 @@ mod tests {
         let first = format!("[[listener]]\n{REQUIRED}");
         assert_eq!(
             error("hidden\n[[listener]]\n"),
-            "not valid TOML, before the first listener"
+            "not valid TOML in line 1, before the first listener"
         );
         assert_eq!(
             error(&format!("{first}select = hidden\n[[listener]]\n")),
-            "listener 1: not valid TOML"
+            "listener 1: not valid TOML in line 5"
         );
         assert_eq!(
             error(&format!("{first}[[listener]]\nname = 'é\nbind = ''")),
-            "listener 2: not valid TOML"
+            "listener 2: not valid TOML in line 6"
         );
         // A key that comes twice, and an integer that TOML cannot hold.
         for line in ["name = 'hidden'", "max_clients = 99999999999999999999"] {
             assert_eq!(
                 error(&format!("{first}{line}")),
-                "listener 1: not valid TOML"
+                "listener 1: not valid TOML in line 5"
             );
         }
     }
