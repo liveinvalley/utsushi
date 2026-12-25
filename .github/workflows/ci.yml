@@ -83,7 +83,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo build --workspace --locked --release --target x86_64-pc-windows-msvc
       - run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
-      # P2 instruction stage 4: the service as installed with sc.exe, its
+      # P2 instruction stage 4, P3 instruction stage 5 (which also stops and
+      # restarts TermService): the service as installed with sc.exe, its
       # helper in the runner's console session. Needs the release build above,
       # which put utsushi-helper.exe next to utsushi.exe. Before the probe:
       # its `sas` leaves the console on the Winlogon desktop.
@@ -131,7 +132,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-pc-windows-msvc -- -D warnings
       - run: cargo build --workspace --locked --release --target aarch64-pc-windows-msvc
       - run: cargo test --workspace --locked --target aarch64-pc-windows-msvc
-      # P2 instruction stage 4: the service as installed with sc.exe, its
+      # P2 instruction stage 4, P3 instruction stage 5 (which also stops and
+      # restarts TermService): the service as installed with sc.exe, its
       # helper in the runner's console session. Needs the release build above,
       # which put utsushi-helper.exe next to utsushi.exe. Before the probe:
       # its `sas` leaves the console on the Winlogon desktop.

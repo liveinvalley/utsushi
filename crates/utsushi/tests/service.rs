@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 use support::PASSWORD;
 use support::client::Client;
 use tokio::sync::Mutex;
+use utsushi::os::sessions;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::FrameSize;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, POINT};
@@ -454,6 +455,9 @@ async fn the_service_survives_its_helper() {
     // 1. Create and start the service.
     let (_installed, addr, rdp_addr) = install(&dir, &log_path);
     let first = helper(None, Duration::from_secs(15));
+    // The service asks for the protocol of a connected session other than the
+    // console's, and a runner has none. So the call is made here.
+    assert_eq!(sessions::protocol(console()).unwrap(), 0, "the console");
     eprintln!("helper {first}");
 
     // 2. A frame, and the pointer.
@@ -603,6 +607,9 @@ async fn the_console_is_shown_without_remote_desktop_services() {
 
     let without = WithoutTermService::stop();
     let ran = without.ran.clone();
+    // Shown, not checked: the page says that it fails.
+    let protocol = sessions::protocol(console());
+    eprintln!("the protocol of the console's session without TermService: {protocol:?}");
     let (installed, addr, _) = install(&dir, &log_path);
     let mut client = connect(addr, &log_path).await;
     client.request(false).await;
