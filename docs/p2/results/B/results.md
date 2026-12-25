@@ -15,6 +15,8 @@ The log has four parts, one for each `utsushi service starting`:
 | 4 | 12:04:46 | CI run 51578268316 | 8 | 1 TigerVNC |
 | 5 | 12:19:36 | CI run 51578268316 | 5 again, twice | 1 TigerVNC |
 
+Part 6 is the [recheck of 2026-12-25](#recheck-after-the-fixes-2026-12-25) below, with a log of its own.
+
 Connection ids start again at 1 in each part.
 
 | # | Check | Shown and operated | Same id, no `closing` | Log lines (time, UTC) | Notes |
@@ -74,3 +76,26 @@ Notes:
     - Windows opens the context menu when the right button is released, so the injected right-button release opened Notepad's menu under the pointer.
     - The helper also sends `ReleaseAll` each time it ends by the pipe (`process/mod.rs:167`), for example when the service stops.
     - See [os-constraints.md](../../os-constraints.md), F16. The Owner chose fix (b): the service passes what the dead helper held.
+
+## Recheck after the fixes, 2026-12-25
+
+Procedure: [section 5](../../service-test-procedure.md#5-recheck-on-b-after-the-fixes). Log: [utsushi-part6.log](utsushi-part6.log). utsushi from CI run 51702874979 (`main` with pull requests #48 to #54). Resolution 2880×1800 at the start of the service, 1360×768 when the client connected. Client: TigerVNC, connection id 1 for the whole run; the log has no `closing` line. Times are UTC; the Owner's are local (UTC+9).
+
+| # | Check | Shown and operated | Same id, no `closing` | Log lines (time, UTC) | Notes |
+|---|---|---|---|---|---|
+| 3, first | Sign out, sign in | yes (10:52 local); logon screen after a little under 2 s | yes: id 1 | 01:51:58.91 helper 1 exits (`0x40010004`), `next_delay_s=2`; 01:51:59.92 helper 2 starts, exits at 01:52:00.03, `next_delay_s=4`; 01:52:00.297 `logoff` session 1, `the last exits do not count … next_delay_s=1`; 01:52:01.308 `console=Some(2)`; 01:52:01.316 `helper started helper=3 session=2` | No start in session 1 after its `logoff`. 8 ms from the reading to the start. |
+| 3, second | Sign out, sign in | yes (10:53 local); logon screen after a little under 2 s | yes: id 1 | 01:53:08.01 helper 3 exits, `next_delay_s=2`; 01:53:09.03 helper 4 starts, exits at 01:53:10.70, `next_delay_s=4`; 01:53:10.868 `logoff` session 2, `the last exits do not count … next_delay_s=1`; 01:53:11.871 `console=Some(3)`; 01:53:11.879 `helper started helper=5 session=3` | No start in session 2 after its `logoff`. 8 ms from the reading to the start. See note 12. |
+| 5, first | End the helper, with Shift held | yes (10:56:20 local): no menu, `abc` in lower case | yes: id 1 | 01:56:37.30 helper 5 exits (`code=0x1`); 01:56:38.318 `helper started helper=6`, `release all on the new helper: what the last one held keys=1 buttons=0` | Started again after 1.0 s |
+| 5, second | the same | yes (10:57:30 local): no menu, `abc` in lower case | yes: id 1 | 01:57:44.28 helper 6 exits (`code=0x1`); 01:57:45.304 `helper started helper=7`, the same `release all` line | Started again after 1.0 s |
+
+Whether a mouse button was stuck after check 5 was not reported. The service had none recorded as held (`buttons=0`).
+
+12. **The 3 s window of the sign-out procedure is tight.** In the second sign-out the first helper was killed 2.85 s before the `logoff` (1.38 s in the first; 1.1 to 1.5 s on 2026-12-24). An exit more than 3 s before the `logoff` stays counted. See os-constraints §2.4.
+13. **A2: the job of the service, and that of a new helper.**
+    - `service process job in_job=true limit_flags=0x1800`: `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (0x800) and `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (0x1000), and no other limit.
+    - So a child process leaves that job by itself. Still, all 7 helpers were in some job before the service assigned them to theirs (`in_job=true`).
+    - Which job that is, the log does not show. By [the documentation](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs) a child leaves the chain only up to the first job that does not permit it, so it may be a job above the service's; or Windows put the helper into one when it created it.
+    - Every start and every assignment worked, in sessions 1, 2 and 3.
+14. **Notifications were late again**: `console disconnect` came 29 s after the reading that showed the new session, both times. The helper was running by then.
+15. **From the start of a helper to its `Hello`**: 18 to 49 ms (7 starts). In both runs of check 5 the input thread was on the input desktop less than 1 ms after the `Hello`, so a `ReleaseAll` is carried out very soon after it.
+16. **No black first picture** in this run: 15 of 15 were not black. There was no lock in it.
