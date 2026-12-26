@@ -4,7 +4,7 @@ Machine: as in [P2](../../../p2/results/B/results.md), confirmed by the Owner: D
 Client device: 192.168.1.6, as in P2; TigerVNC viewer; Guacamole in check 2. The RDP connections were started on the same PC as the viewers.
 Sessions: 3 the Owner; 4 (checks 1 and 7) and 5 (checks 2 and 3) `utsushi2` over RDP; 6 and 7 the console while RDP was connected.
 
-Times are UTC, as in the log ([utsushi.log](utsushi.log)); the Owner's are local (UTC+9). The log was copied while the service ran, so the summary at its stop (how long the readings of the session list took) is not in it yet.
+Times are UTC, as in the log ([utsushi.log](utsushi.log)); the Owner's are local (UTC+9). The log was copied while the service ran, and there is no later one (Owner). So the lines of its stop are missing, with the mean and the longest time of the readings of the session list; note 6 has what the log does show.
 
 **All five checks passed.** The log has no `closing` line, no `ERROR`, and no helper ended by the service for a fault.
 
