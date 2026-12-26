@@ -140,6 +140,23 @@ pub open spec fn not_before_spec(times: Seq<u64>, now: u64) -> int {
     }
 }
 
+/// `new` is `old` with a failure at `now`. The count stops at the most times
+/// that are kept, where the delay has long been the longest.
+pub open spec fn failure_added(old: Seq<u64>, now: u64, new: Seq<u64>) -> bool {
+    &&& latest(new) >= now
+    &&& latest(new) >= latest(old)
+    &&& forall|later: u64| #[trigger] count_in_window(new, later) >= count_in_window(old, later)
+    &&& forall|later: u64|
+        in_window(now, later) ==> #[trigger] count_in_window(new, later) >= if count_in_window(
+            old,
+            later,
+        ) < MAX_FAILURES_PER_SOURCE {
+            count_in_window(old, later) + 1
+        } else {
+            MAX_FAILURES_PER_SOURCE as nat
+        }
+}
+
 // ---- Lemmas on failure-time lists -------------------------------------------
 
 proof fn lemma_count_push(s: Seq<u64>, x: u64, now: u64)
@@ -291,6 +308,46 @@ proof fn lemma_update(old: Seq<u64>, now: u64, new: Seq<u64>, m: int, later: u64
     }
 }
 
+proof fn lemma_failure_added(old: Seq<u64>, now: u64, new: Seq<u64>, m: int)
+    requires
+        old.len() <= MAX_FAILURES_PER_SOURCE,
+        old.len() < MAX_FAILURES_PER_SOURCE ==> new == old.push(now),
+        old.len() == MAX_FAILURES_PER_SOURCE ==> {
+            &&& 0 <= m < old.len() + 1
+            &&& forall|j: int| 0 <= j < old.len() + 1 ==> old.push(now)[m] <= #[trigger] old.push(now)[j]
+            &&& new == old.push(now).remove(m)
+        },
+    ensures
+        failure_added(old, now, new),
+{
+    let p = old.push(now);
+    lemma_count_push(old, now, 0);
+    if old.len() == MAX_FAILURES_PER_SOURCE {
+        lemma_latest_remove_min(p, m);
+    }
+    assert forall|later: u64| #[trigger] count_in_window(new, later) >= count_in_window(old, later) by {
+        lemma_update(old, now, new, m, later);
+    }
+    assert forall|later: u64| in_window(now, later) implies #[trigger] count_in_window(new, later)
+        >= if count_in_window(old, later) < MAX_FAILURES_PER_SOURCE {
+        count_in_window(old, later) + 1
+    } else {
+        MAX_FAILURES_PER_SOURCE as nat
+    } by {
+        lemma_count_push(old, now, later);
+        lemma_count_le_len(old, later);
+        if old.len() == MAX_FAILURES_PER_SOURCE {
+            lemma_count_remove(p, m, later);
+            if in_window(p[m], later) {
+                assert forall|j: int| 0 <= j < p.len() implies in_window(#[trigger] p[j], later) by {
+                    assert(p[m] <= p[j]);
+                }
+                lemma_count_all(p, later);
+            }
+        }
+    }
+}
+
 /// The failure at `now` counts at `now`.
 proof fn lemma_update_counts(old: Seq<u64>, now: u64, new: Seq<u64>, m: int)
     requires
@@ -405,6 +462,7 @@ fn updated_times(old: &[u64], now: u64) -> (new: Vec<u64>)
     ensures
         1 <= new@.len() <= MAX_FAILURES_PER_SOURCE,
         count_in_window(new@, now) >= 1,
+        failure_added(old@, now, new@),
         forall|later: u64|
             #[trigger] not_before_spec(new@, later) >= not_before_spec(old@, later),
 {
@@ -447,6 +505,7 @@ fn updated_times(old: &[u64], now: u64) -> (new: Vec<u64>)
             #[trigger] not_before_spec(new@, later) >= not_before_spec(old@, later) by {
             lemma_update(old@, now, new@, m as int, later);
         }
+        lemma_failure_added(old@, now, new@, m as int);
     }
     new
 }
@@ -589,6 +648,14 @@ impl FailureTracker {
                     >= not_before_spec(old(self).times(s), later),
             // D-3
             final(self).source_count() <= MAX_SOURCES,
+            // *Added* for D-4: the failure has its own time, and one more
+            // counts than before.
+            !old(self).is_trusted(s) ==> failure_added(old(self).times(s), now, final(self).times(s)),
+            // *Added* for D-4: another source keeps its failures, or is
+            // forgotten because the tracker was full.
+            forall|x: Source| #![trigger final(self).times(x)]
+                x != s ==> final(self).times(x) == old(self).times(x) || (final(self).times(x)
+                    == Seq::<u64>::empty() && old(self).source_count() == MAX_SOURCES),
     {
         if self.trusted_contains(s) {
             return;
@@ -768,6 +835,9 @@ impl FailureTracker {
             final(self).wf(),
             forall|x: Source| #[trigger] final(self).is_trusted(x) == old(self).is_trusted(x),
             final(self).times(s) == Seq::<u64>::empty(),
+            // *Added* for D-4.
+            forall|x: Source| #![trigger final(self).times(x)]
+                x != s ==> final(self).times(x) == old(self).times(x),
             // D-3
             final(self).source_count() <= MAX_SOURCES,
     {
@@ -827,6 +897,12 @@ impl FailureTracker {
             Some(i) => Some(&self.entries[i].times),
             None => None,
         }
+    }
+
+    /// Whether `s` is never recorded.
+    #[verus_spec(r => ensures r == self.is_trusted(s))]
+    pub fn trusts(&self, s: Source) -> bool {
+        self.trusted_contains(s)
     }
 
     /// The number of failures of `s` that count at `now`.

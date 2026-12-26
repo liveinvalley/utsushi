@@ -14,7 +14,7 @@ use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, LogLevel};
 use utsushi_ipc::layout::Layout;
 use utsushi_ipc::reader::{Collection, SectionReader};
-use utsushi_os::service::section::pass_section;
+use utsushi_os::service::section::{NotCollected, pass_section};
 use utsushi_os::service::shown::{ArrangedSection, MakeSection, Sections, Signal};
 
 use super::link::{Fault, HelperLink, Helpers, SectionHandle};
@@ -33,8 +33,13 @@ struct Read<S> {
 }
 
 impl<S: SectionHandle> ArrangedSection for Read<S> {
-    fn collect(&mut self) -> Option<Collection> {
-        self.section.as_mut()?.collect(&mut self.reader)
+    fn collect(&mut self) -> Result<Collection, NotCollected> {
+        match &mut self.section {
+            Some(section) => section.collect(&mut self.reader),
+            // `Sections` does not collect after `detach`: there is no mutex
+            // to wait for.
+            None => Err(NotCollected::WaitFailed),
+        }
     }
 
     fn detach(&mut self) {
@@ -151,12 +156,19 @@ impl<H: Helpers> SectionSource<H> {
                 moves: Vec::new(),
                 dirty,
             }),
-            Signal::Lost => {
-                // The mutex was abandoned, or the wait for it failed; which of
-                // the two is not known here. After a failed wait the helper may
-                // live, and without its link nobody would follow it. One that
-                // has died, or is being ended, is not changed by this.
-                warn!("the section cannot be read: its mutex was abandoned, or the wait failed");
+            Signal::Lost(why) => {
+                match why {
+                    NotCollected::Abandoned => {
+                        warn!("the section cannot be read: its mutex was abandoned");
+                    }
+                    NotCollected::WaitFailed => {
+                        warn!("the section cannot be read: the wait for its mutex failed");
+                    }
+                }
+                // In both cases the process may live: an abandoned mutex says
+                // that a thread has ended. Without its link nobody would follow
+                // the helper, so it is ended. One that has died is not changed
+                // by this.
                 if let Some(link) = &self.link {
                     link.sender().terminate(Fault::NoSection);
                 }

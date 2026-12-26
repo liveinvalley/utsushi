@@ -74,6 +74,12 @@ pub enum Decoded<M> {
                     == helper_encoding(m).len(),
                 _ => false,
             },
+        // *Added* for C-4: refused only if no message within the limits begins
+        // with these bytes.
+        r is Invalid ==> forall|m: HelperMessage|
+            helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len() ==> helper_encoding(
+                m,
+            ).subrange(0, buf.len() as int) != buf@,
 )]
 pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
     let r = decode_helper(buf);
@@ -89,6 +95,19 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
             lemma_helper_encoded(buf@, m);
             if let Decoded::Message(m2, n2) = r {
                 lemma_helper_unique(m, m2);
+            }
+        }
+        if r is Invalid {
+            assert forall|m: HelperMessage|
+                helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len()
+                    implies helper_encoding(m).subrange(0, buf.len() as int) != buf@ by {
+                let e = helper_encoding(m);
+                if e.subrange(0, buf.len() as int) == buf@ {
+                    assert(e.subrange(0, e.len() as int) =~= e);
+                    lemma_helper_encoded(e, m);
+                    assert(forall|i: int| 0 <= i < buf.len() ==> #[trigger] buf@[i] == e[i]);
+                    if buf.len() == e.len() { assert(buf@ =~= e); }
+                }
             }
         }
     }
@@ -125,6 +144,12 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
                     == service_encoding(m).len(),
                 _ => false,
             },
+        // *Added* for C-4: refused only if no message within the limits begins
+        // with these bytes.
+        r is Invalid ==> forall|m: ServiceMessage|
+            service_valid(m) && buf.len() <= (#[trigger] service_encoding(m)).len() ==> service_encoding(
+                m,
+            ).subrange(0, buf.len() as int) != buf@,
 )]
 pub fn decode_service_message(buf: &[u8]) -> Decoded<ServiceMessage> {
     let r = decode_service(buf);
@@ -140,6 +165,19 @@ pub fn decode_service_message(buf: &[u8]) -> Decoded<ServiceMessage> {
             lemma_service_encoded(buf@, m);
             if let Decoded::Message(m2, n2) = r {
                 lemma_service_unique(m, m2);
+            }
+        }
+        if r is Invalid {
+            assert forall|m: ServiceMessage|
+                service_valid(m) && buf.len() <= (#[trigger] service_encoding(m)).len()
+                    implies service_encoding(m).subrange(0, buf.len() as int) != buf@ by {
+                let e = service_encoding(m);
+                if e.subrange(0, buf.len() as int) == buf@ {
+                    assert(e.subrange(0, e.len() as int) =~= e);
+                    lemma_service_encoded(e, m);
+                    assert(forall|i: int| 0 <= i < buf.len() ==> #[trigger] buf@[i] == e[i]);
+                    if buf.len() == e.len() { assert(buf@ =~= e); }
+                }
             }
         }
     }
@@ -1753,8 +1791,64 @@ fn decode_section(p: &[u8]) -> Option<ServiceMessage> {
     })
 }
 
+#[verus_verify(spinoff_prover)]
+#[verus_spec(r =>
+    requires
+        p.len() == 17,
+    ensures
+        match r {
+            Some(m) => service_type(m) == 6 && service_payload(m) == p@ && service_valid(m),
+            None => service_value_refused(6, p@),
+        },
+)]
+fn decode_key(p: &[u8]) -> Option<ServiceMessage> {
+    let f = p[16];
+    let code = read_u32(p, 12);
+    if f > 3 || (f < 2 && code != 0) {
+        return None;
+    }
+    let scancode = if f >= 2 { Some(code) } else { None };
+    let down = f % 2 == 1;
+    proof! {
+        lemma_le64_of(p@, 0);
+        lemma_le32_of(p@, 8);
+        lemma_le32_of(p@, 12);
+        assert(key_flags(scancode, down) == f);
+        assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 12) + p@.subrange(12, 16) + seq![f]);
+    }
+    Some(ServiceMessage::Key {
+        connection: read_u64(p, 0),
+        keysym: read_u32(p, 8),
+        scancode,
+        down,
+    })
+}
+
+#[verus_verify(spinoff_prover)]
+#[verus_spec(r =>
+    requires
+        p.len() == 13,
+    ensures
+        r matches Some(m) && service_type(m) == 7 && service_payload(m) == p@ && service_valid(m),
+)]
+fn decode_pointer(p: &[u8]) -> Option<ServiceMessage> {
+    proof! {
+        lemma_le64_of(p@, 0);
+        lemma_le16_of(p@, 8);
+        lemma_le16_of(p@, 10);
+        assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 10) + p@.subrange(10, 12) + seq![p@[12]]);
+    }
+    Some(ServiceMessage::Pointer {
+        connection: read_u64(p, 0),
+        x: read_u16(p, 8),
+        y: read_u16(p, 10),
+        buttons: p[12],
+    })
+}
+
 /// The payload `p` of a service message of type `t`, whose length is one the
 /// type can have: the message, or `None` if a field is out of range.
+#[verus_verify(spinoff_prover)]
 #[verus_spec(r =>
     requires
         service_type_defined(t as int),
@@ -1769,39 +1863,9 @@ fn service_payload_decode(t: u16, p: &[u8]) -> Option<ServiceMessage> {
     if t == 1 {
         decode_section(p)
     } else if t == 6 {
-        let f = p[16];
-        let code = read_u32(p, 12);
-        if f > 3 || (f < 2 && code != 0) {
-            return None;
-        }
-        let scancode = if f >= 2 { Some(code) } else { None };
-        let down = f % 2 == 1;
-        proof! {
-            lemma_le64_of(p@, 0);
-            lemma_le32_of(p@, 8);
-            lemma_le32_of(p@, 12);
-            assert(key_flags(scancode, down) == f);
-            assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 12) + p@.subrange(12, 16) + seq![f]);
-        }
-        Some(ServiceMessage::Key {
-            connection: read_u64(p, 0),
-            keysym: read_u32(p, 8),
-            scancode,
-            down,
-        })
+        decode_key(p)
     } else if t == 7 {
-        proof! {
-            lemma_le64_of(p@, 0);
-            lemma_le16_of(p@, 8);
-            lemma_le16_of(p@, 10);
-            assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 10) + p@.subrange(10, 12) + seq![p@[12]]);
-        }
-        Some(ServiceMessage::Pointer {
-            connection: read_u64(p, 0),
-            x: read_u16(p, 8),
-            y: read_u16(p, 10),
-            buttons: p[12],
-        })
+        decode_pointer(p)
     } else if t == 8 {
         proof! {
             lemma_le64_of(p@, 0);

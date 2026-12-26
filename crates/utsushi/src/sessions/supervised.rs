@@ -9,7 +9,6 @@ use tracing::{Span, error, info_span};
 use utsushi_fb::rect::FrameSize;
 use utsushi_ipc::control::ServiceMessage;
 use utsushi_session::reading::Reading;
-use utsushi_session::registry::Entry;
 
 use super::bindings::Bindings;
 use crate::config::Listener;
@@ -18,7 +17,6 @@ use crate::net::{FrameHub, Screen};
 
 /// An entry of the registry.
 struct Session<L> {
-    key: u64,
     id: u32,
     sink: Arc<PipeSink>,
     /// To the thread of its frame hub. That thread ends once this is dropped
@@ -75,37 +73,31 @@ impl<L: HelperLink> Sessions<L> {
         admitted: &Vec<u32>,
         now: u64,
     ) -> Result<(), String> {
-        let mut registry = self.bindings.registry();
-        if !registry.apply(reading, admitted, now) {
-            return Err("no keys are left for new sessions".into());
-        }
         // Starting a thread is a call to Windows, so it comes before the lock.
         let mut opened = Vec::new();
-        for entry in registry.entries() {
-            if self.entries.iter().all(|s| s.key != entry.key) {
-                let (session, frames) = open(entry)
-                    .map_err(|e| format!("frame thread of session {}: {e}", entry.id))?;
-                let screen = Screen {
-                    session: entry.id,
-                    frames,
-                    input: session.sink.clone(),
-                };
-                opened.push((session.key, Arc::new(screen)));
-                self.entries.push(session);
-            }
+        for id in self.bindings.arrivals(reading, admitted) {
+            let (session, frames) =
+                open(id).map_err(|e| format!("frame thread of session {id}: {e}"))?;
+            let screen = Screen {
+                session: id,
+                frames,
+                input: session.sink.clone(),
+            };
+            opened.push((id, Arc::new(screen)));
+            self.entries.push(session);
         }
-        let keys: Vec<u64> = registry.entries().iter().map(|e| e.key).collect();
-        self.bindings.install(registry, opened);
-        self.entries.retain(|s| keys.contains(&s.key));
+        let Some(ids) = self.bindings.apply(reading, admitted, now, opened) else {
+            return Err("no keys are left for new sessions, or too many were admitted".into());
+        };
+        // An entry keeps its session id, and an id has one entry at a time.
+        self.entries.retain(|s| ids.contains(&s.id));
         self.bindings.set_read();
         Ok(())
     }
 
     /// `News::SignedOut`: the user signed out, and the helper has exited.
     pub fn signed_out(&mut self, session: u32) {
-        let mut registry = self.bindings.registry();
-        registry.signed_out(session);
-        self.bindings.install(registry, Vec::new());
+        self.bindings.signed_out(session);
         self.entries.retain(|s| s.id != session);
     }
 
@@ -139,8 +131,7 @@ impl<L: HelperLink> Sessions<L> {
         );
     }
 
-    /// `News::Exited`: helper `id` has exited, and everything it sent has been
-    /// read.
+    /// `News::Exited`: helper `id` has exited, and nothing more of it is read.
     pub fn exited(&mut self, id: u64) {
         self.watched.unwatch(id);
         if let Some(helper) = self.helpers.remove(&id)
@@ -167,13 +158,12 @@ fn span(session: u32) -> Span {
 
 /// The input sink and the frame hub of a new entry. The hub has no picture until
 /// the first helper publishes one, so the size it starts with is never shown.
-fn open<L: HelperLink>(entry: &Entry) -> io::Result<(Session<L>, Arc<FrameHub>)> {
+fn open<L: HelperLink>(id: u32) -> io::Result<(Session<L>, Arc<FrameHub>)> {
     let (links, next) = mpsc::channel::<L>();
     let source = SectionSource::new(next, FrameSize::new(1, 1));
-    let frames = span(entry.id).in_scope(|| FrameHub::spawn(source))?;
+    let frames = span(id).in_scope(|| FrameHub::spawn(source))?;
     let session = Session {
-        key: entry.key,
-        id: entry.id,
+        id,
         sink: Arc::new(PipeSink::new()),
         links,
     };

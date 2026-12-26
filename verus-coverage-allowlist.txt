@@ -9,3 +9,7 @@ crates/utsushi-rfb/src/server.rs
 
 # P0 probe: the plain-Rust copy that the Kani harness compares with.
 tools/verif-probe/src/plain.rs
+
+# Folds the names of users and domains: Verus does not know `str::to_lowercase`
+# (P3 specifications §10.5).
+crates/utsushi-session/src/fold.rs

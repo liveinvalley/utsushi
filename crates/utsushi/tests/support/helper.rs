@@ -23,7 +23,9 @@ use utsushi_ipc::reader::{Collection, SectionReader};
 use utsushi_ipc::vec_section::VecSection;
 use utsushi_ipc::writer::SectionWriter;
 use utsushi_os::service::os::OsError;
-use utsushi_os::service::section::{RemoteHandles, SectionMutex, Wait, collect_locked};
+use utsushi_os::service::section::{
+    NotCollected, RemoteHandles, SectionMutex, Wait, collect_locked,
+};
 
 use super::source::Model;
 
@@ -118,7 +120,7 @@ impl SectionMutex for FakeMutex {
 impl SectionHandle for FakeSection {
     type Memory = VecSection;
 
-    fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection> {
+    fn collect(&mut self, reader: &mut SectionReader) -> Result<Collection, NotCollected> {
         let mut mutex = FakeMutex(self.owner.wait());
         // The lock of `mem` keeps the helper out, as the mutex would.
         let mut mem = self.mem.lock().unwrap();

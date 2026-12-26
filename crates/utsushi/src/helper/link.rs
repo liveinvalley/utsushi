@@ -12,7 +12,7 @@ use utsushi_ipc::layout::Layout;
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::reader::{Collection, SectionReader};
 pub use utsushi_os::service::os::Fault;
-use utsushi_os::service::section::RemoteHandles;
+use utsushi_os::service::section::{NotCollected, RemoteHandles};
 
 use super::queue::{Outbox, Sent, Wake};
 
@@ -133,12 +133,11 @@ pub fn deliver_to(
 pub trait SectionHandle: Send {
     type Memory: SectionMemory;
 
-    /// Collects under the mutex, by [`collect_locked`]. `None`: the mutex was
-    /// abandoned, so the helper died holding it, or the wait failed; the
+    /// Collects under the mutex, by [`collect_locked`]. After an `Err` the
     /// reader's frame is as before.
     ///
     /// [`collect_locked`]: utsushi_os::service::section::collect_locked
-    fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection>;
+    fn collect(&mut self, reader: &mut SectionReader) -> Result<Collection, NotCollected>;
 
     /// Runs `f` on a section that is not yet shared (no lock needed).
     fn unshared<R>(&mut self, f: impl FnOnce(&mut Self::Memory) -> R) -> R;

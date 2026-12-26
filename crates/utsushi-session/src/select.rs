@@ -1,10 +1,10 @@
 //! S-1: which session a list of selectors chooses.
 
+use crate::folded::Folded;
 use crate::reading::*;
 use crate::registry::*;
 use vstd::prelude::*;
 
-/// Names are folded, as in [`User`].
 #[verus_verify]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
@@ -15,8 +15,8 @@ pub enum Selector {
     RdpSignin,
     /// As `RdpActive`, of this user. Without a domain, the name matches in any domain.
     RdpUser {
-        domain: Option<Vec<char>>,
-        name: Vec<char>,
+        domain: Option<Folded>,
+        name: Folded,
     },
     Session(u32),
 }
@@ -34,7 +34,7 @@ pub struct Selected {
 
 verus! {
 
-pub open spec fn user_matches(domain: Option<Vec<char>>, name: Vec<char>, user: Option<User>) -> bool {
+pub open spec fn user_matches(domain: Option<Folded>, name: Folded, user: Option<User>) -> bool {
     user matches Some(u) && u.name@ == name@ && (domain matches Some(d) ==> u.domain@ == d@)
 }
 
@@ -249,12 +249,12 @@ fn choose_from(registry: &Registry, select: &[Selector]) -> (r: Option<Selected>
 
 /// [`user_matches`], as code.
 #[verus_spec(r => ensures r == user_matches(*domain, *name, *user))]
-fn is_user(domain: &Option<Vec<char>>, name: &Vec<char>, user: &Option<User>) -> bool {
+fn is_user(domain: &Option<Folded>, name: &Folded, user: &Option<User>) -> bool {
     match user {
         Some(u) => {
-            same_chars(u.name.as_slice(), name.as_slice())
+            same_chars(u.name.as_vec().as_slice(), name.as_vec().as_slice())
                 && match domain {
-                    Some(d) => same_chars(u.domain.as_slice(), d.as_slice()),
+                    Some(d) => same_chars(u.domain.as_vec().as_slice(), d.as_vec().as_slice()),
                     None => true,
                 }
         }

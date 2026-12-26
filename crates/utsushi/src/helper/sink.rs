@@ -74,7 +74,7 @@ impl State {
         }
     }
 
-    /// The helper has exited, and everything it sent has been read.
+    /// The helper has exited, and its `Hello` has been read if it came.
     fn detach(&mut self) {
         // What is pressed until the next helper starts never reaches one.
         let held = std::mem::take(&mut self.held);
@@ -159,7 +159,7 @@ impl PipeSink {
         }
     }
 
-    /// The helper has exited, and its reader thread has read what it sent.
+    /// The helper has exited, and its reader thread has ended.
     /// Input is dropped until [`Self::attach`].
     pub fn detach(&self) {
         self.lock().detach();

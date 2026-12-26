@@ -264,6 +264,20 @@ async fn wrong_password_is_refused_and_delays_the_next_challenge() {
         timing.challenge_wait < Duration::from_millis(500),
         "{timing:?}"
     );
+
+    // The delay was over anyway; the count shows it. The next failure is the
+    // first again: 1 s, not the 4 s of a third one.
+    assert!(matches!(
+        Client::connect_with(addr, b"wrong", Version::V3_8).await,
+        Err(Refused::Failed(_))
+    ));
+    let (_, timing) = Client::connect_with(addr, PASSWORD, Version::V3_8)
+        .await
+        .expect("authenticated");
+    assert!(
+        timing.challenge_wait < Duration::from_millis(2500),
+        "{timing:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -4,12 +4,10 @@
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 use tracing::{info, warn};
-use utsushi_rfb::failure::Source;
 use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Status};
 
 use super::server::{HANDSHAKE_READ_TIMEOUT, Shared, source_of};
@@ -31,11 +29,10 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     // authentication (design §11).
     let mut chunk = [0u8; 2 * MAX_HANDSHAKE_INPUT];
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_HANDSHAKE_INPUT);
-    // Held from the delay check until the handshake ends, so that the result
-    // of one guess is recorded before the next connection of the same source
-    // checks its delay.
-    let mut gate = None;
-    let mut waited = false;
+    // Held from before the challenge until the handshake ends, so that the
+    // result of one guess is recorded before the next connection of the same
+    // source gets its turn.
+    let mut guess = None;
     let mut version_logged = false;
     loop {
         let n = match timeout(HANDSHAKE_READ_TIMEOUT, stream.read(&mut chunk)).await {
@@ -60,13 +57,6 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let step = handshake.step(&input);
         input.drain(..step.consumed);
-        // Everything after ProtocolVersion leads to the challenge, so the
-        // delay comes before the first of it.
-        if !step.output.is_empty() && !waited {
-            gate = shared.enter_gate(source).await;
-            wait_for_delay(shared, source).await;
-            waited = true;
-        }
         // H-4: true exactly when the client's response was read and was wrong.
         // Recorded before the answer: a client that takes no answer has made
         // its guess all the same.
@@ -76,8 +66,15 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 failed_authentication: true
             }
         );
+        // Everything after ProtocolVersion leads to the challenge, so the
+        // delay comes before the first of it.
+        if guess.is_none() && !step.output.is_empty() {
+            guess = Some(shared.guess(source).await);
+        }
         if failed {
-            shared.tracker().record_failure(source, shared.now_ms());
+            if let Some(guess) = &mut guess {
+                guess.failed();
+            }
             warn!("authentication failed");
         }
         if !step.output.is_empty() {
@@ -93,36 +90,21 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(None);
             }
             Status::Success { auth, shared: flag } => {
-                shared.tracker().record_success(source);
+                if let Some(guess) = &mut guess {
+                    guess.succeeded();
+                }
                 // P1 behaves as always shared (P1 instruction 3.1).
                 info!(shared_flag = flag, "authenticated");
-                drop(gate);
                 return Ok(Some((auth, input)));
             }
         }
     }
 }
 
-/// Waits until the source may be sent a challenge.
-async fn wait_for_delay(shared: &Shared, source: Source) {
-    loop {
-        let now = shared.now_ms();
-        let not_before = shared.tracker().not_before(source, now);
-        if not_before <= now {
-            return;
-        }
-        let ms = not_before - now;
-        info!(
-            delay_ms = ms,
-            "delaying the challenge after failed authentications"
-        );
-        tokio::time::sleep(Duration::from_millis(ms)).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::sync::watch;
+    use utsushi_rfb::guess::Entered;
 
     use super::*;
     use crate::net::{Bound, Screen, ServerConfig};
@@ -165,7 +147,31 @@ mod tests {
         };
         let (result, ()) = tokio::join!(run(&shared, &mut server, ip), guess);
         assert!(result.is_err(), "the answer was not sent");
-        let now = shared.now_ms();
-        assert!(shared.tracker().not_before(source_of(ip), now) > now);
+        let (entered, _) = shared.enter(source_of(ip));
+        assert!(matches!(entered, Entered::NotBefore(_)), "{entered:?}");
+    }
+
+    /// While one connection may guess, no other of its source gets a turn. One
+    /// that leaves without a guess gives its turn back and costs no delay.
+    #[tokio::test]
+    async fn a_turn_is_given_back_without_a_guess() {
+        let config = ServerConfig::new(b"secret12".to_vec());
+        let shared = Arc::new(Shared::new(config, Arc::new(Nowhere)));
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let (mut server, mut client) = tokio::io::duplex(64);
+        let looks = async {
+            let mut version = [0u8; 12];
+            client.read_exact(&mut version).await.unwrap();
+            client.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut types = [0u8; 2];
+            client.read_exact(&mut types).await.unwrap();
+            let (entered, _) = shared.enter(source_of(ip));
+            assert!(matches!(entered, Entered::Busy), "{entered:?}");
+            drop(client);
+        };
+        let (result, ()) = tokio::join!(run(&shared, &mut server, ip), looks);
+        assert!(matches!(result, Ok(None)));
+        let (entered, _) = shared.enter(source_of(ip));
+        assert!(matches!(entered, Entered::Turn(_)), "{entered:?}");
     }
 }

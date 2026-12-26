@@ -4,6 +4,8 @@ Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 chan
 
 Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). Approved by the Owner: the message with pull request #64, the words of §9.5 on 2026-12-25, their formal text on 2026-12-26. The rest is unchanged.
 
+Version 1.4 (2026-12-26), approved by the Owner on 2026-12-26: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
+
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -65,7 +67,7 @@ user      = [ domain "\" ] name          split at the first "\"; no part empty
 id        = decimal digits, 1 to 4294967294
 ```
 
-No spaces, and lower case for the fixed words. Names are compared after folding with Rust's `str::to_lowercase`, one function for the file and for the reading. The verified code compares folded names for equality. An empty `select` list stops the service.
+No spaces, and lower case for the fixed words. Names are compared after folding with Rust's `str::to_lowercase`, by `Folded::new` for the file and for the reading (§10.5). The verified code compares folded names for equality. An empty `select` list stops the service.
 
 ### 3.2 The file
 
@@ -200,7 +202,7 @@ The proofs of stage 3 showed that no body could meet the approved text in three 
 |---|---|---|
 | Watchdog, for both helpers | Only on its timer | `send` and `terminate` do not block; the lock on the list of watched helpers is held to read it. |
 | Supervisor, for both | On its event queue, with a time-out | It waits for no helper. |
-| Supervisor → registry and bindings | On the lock | Held for one computation (S-1 to S-3), with no call to Windows, a pipe or a queue under it. |
+| Supervisor → registry and bindings | On the lock | Held for one computation (S-1 to S-4), with no call to Windows, a pipe or a queue under it. |
 | Connection task → its session | On the hub it is bound to | The wait also ends when the binding changes. A move sends `ConnectionClosed` with `send`, which never blocks. |
 | Connection task → its old and new session | Never both | It leaves the old hub before it waits on the new one. |
 
@@ -221,6 +223,10 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 | H-1 | `helper/input.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
 | H-2, each output | `helper/capture.rs` | P2's text, unchanged |
 | H-2, the frame | `helper/outputs.rs` | `arranged`: every place lies inside the frame, in mathematical integers, and the frame is no larger than needed. `Composed::draw`: every pixel that the picture renews is in the damage at its turned place. `composed_ok`: a pixel that no output covers is black. *Added*: the pixels drawn are those of the picture, nothing else changes, and nothing else is damage. |
+| C-4 | `utsushi-ipc`, `control/stream.rs` | §10.1 |
+| D-4 | `utsushi-rfb`, `guess.rs` | §10.2 |
+| S-4 | `listeners.rs` | §10.3 |
+| L-10, the result | `service/section.rs` | §10.4 |
 
 **Tool: Verus for all of them**, also for the arithmetic of rotation, where the instruction left Kani open. A trial body of `turn` was proved without help, for every size and rectangle; Kani would need bounds.
 
@@ -380,3 +386,845 @@ How it expresses the words:
 - that the helper maps pointer positions by the new places only from the first publish of an arrangement on. Until then the client sees the frame before. What is under way at that moment is reading 43.
 
 **If the proofs hold up stage 6**, M and N may follow it, with the Owner's approval. The structure above is made in stage 6 in any case, so that no code is written twice.
+
+## 10. Before the hardware tests (pull request 2)
+
+**Approved by the Owner on 2026-12-26.** The formal text for the work of the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2. Five of its seven items change code that runs; they are §10.1 to §10.5. §10.6 changes comments only. The seventh, the stronger text of the supervisor, changes no code that runs and follows separately.
+
+Verus proves §10.1 to §10.4, without a proof escape. §10.5 has no proof but a test. The [report](stage-6b-report.md) says how the callers in `utsushi` use them.
+
+Verus does not check `utsushi`, so a `requires` that a caller there has to keep is only a comment. The new types therefore ask nothing of their callers but `wf`, and every value has that: the fields are private, `new` establishes it, and every method keeps it. What does not fit changes nothing, and the result says so. `lemma_wf` of `Incoming` and of `Listeners` states that `wf` gives `incoming_ok` and `listeners_ok`.
+
+### 10.1 C-4: reading the control pipe
+
+*After each read, the bytes taken from the pipe are exactly the encodings of the messages handed over, in order. What is kept is less than one message, and never a complete one. So the buffer never holds more than one message and one read.*
+
+New file `utsushi-ipc/src/control/stream.rs`. `run_reader` keeps the loop: it reads at most `MAX_PIPE_READ` bytes, calls `receive`, and ends when that says so.
+
+```rust
+/// The most bytes that the thread asks of the pipe at once.
+pub const MAX_PIPE_READ: usize = 65536;
+
+/// The messages of one direction.
+pub trait PipeMessage: Sized {
+    spec fn encoding(self) -> Seq<u8>;
+
+    spec fn valid(self) -> bool;
+
+    /// Every message has a header.
+    proof fn not_empty(self)
+        ensures
+            self.encoding().len() >= FRAME_HEADER,
+    ;
+
+    /// C-2, and C-3 as far as it is needed here.
+    fn decode(buf: &[u8]) -> (r: Decoded<Self>)
+        ensures
+            match r {
+                Decoded::Message(m, n) => {
+                    &&& 1 <= n <= buf.len()
+                    &&& buf@.subrange(0, n as int) == m.encoding()
+                    &&& m.valid()
+                },
+                Decoded::NeedMore(k) => buf.len() < k <= MAX_CONTROL_MESSAGE,
+                Decoded::Invalid(_) => true,
+            },
+            // Only if no complete message is there.
+            !(r is Message) ==> forall|m: Self|
+                m.valid() && (#[trigger] m.encoding()).len() <= buf.len() ==> buf@.subrange(
+                    0,
+                    m.encoding().len() as int,
+                ) != m.encoding(),
+            // Refused only if no message begins with these bytes.
+            r is Invalid ==> forall|m: Self|
+                m.valid() && buf.len() <= (#[trigger] m.encoding()).len() ==> m.encoding().subrange(
+                    0,
+                    buf.len() as int,
+                ) != buf@,
+    ;
+}
+
+/// Where the messages go.
+pub trait Deliver<M> {
+    /// Every message handed over so far, the refused one too.
+    spec fn delivered(&self) -> Seq<M>;
+
+    /// No message was refused.
+    spec fn open(&self) -> bool;
+
+    /// Must not wait. `false`: there is no room, and the message is refused.
+    fn deliver(&mut self, message: M) -> (r: bool)
+        ensures
+            final(self).delivered() == old(self).delivered().push(message),
+            final(self).open() == (old(self).open() && r),
+    ;
+}
+
+/// Why nothing more is taken from the pipe.
+pub enum Stop {
+    /// The bytes after the last message are not a message.
+    Invalid(InvalidReason),
+    /// The last message was refused.
+    Refused,
+}
+
+/// A complete message is at the start of `bytes`.
+pub open spec fn starts_with_message<M: PipeMessage>(bytes: Seq<u8>) -> bool {
+    exists|m: M|
+        m.valid() && (#[trigger] m.encoding()).len() <= bytes.len() && bytes.subrange(
+            0,
+            m.encoding().len() as int,
+        ) == m.encoding()
+}
+
+/// `bytes` are the first bytes of a message, and not all of it.
+pub open spec fn begins_message<M: PipeMessage>(bytes: Seq<u8>) -> bool {
+    exists|m: M|
+        m.valid() && bytes.len() <= (#[trigger] m.encoding()).len() && m.encoding().subrange(
+            0,
+            bytes.len() as int,
+        ) == bytes
+}
+
+/// The encodings of `messages`, one after another.
+pub open spec fn encodings<M: PipeMessage>(messages: Seq<M>) -> Seq<u8>
+    decreases messages.len(),
+{
+    if messages.len() == 0 {
+        Seq::empty()
+    } else {
+        encodings(messages.drop_last()) + messages.last().encoding()
+    }
+}
+
+pub struct IncomingView<M> {
+    /// Every byte read so far.
+    pub read: Seq<u8>,
+    /// Every message handed over so far.
+    pub messages: Seq<M>,
+    /// The bytes kept.
+    pub buffer: Seq<u8>,
+    pub stopped: Option<Stop>,
+}
+
+/// C-4, after every read.
+pub open spec fn incoming_ok<M: PipeMessage>(s: IncomingView<M>) -> bool {
+    // The bytes taken are exactly the messages handed over, in order.
+    &&& s.read == encodings(s.messages) + s.buffer
+    &&& forall|i: int| 0 <= i < s.messages.len() ==> (#[trigger] s.messages[i]).valid()
+    // What is kept is less than one message, and none that is complete is kept.
+    // So during a read there is never more than one message and that read.
+    &&& s.stopped is None ==> s.buffer.len() < MAX_CONTROL_MESSAGE && !starts_with_message::<M>(s.buffer)
+    &&& s.stopped matches Some(Stop::Invalid(_)) ==> !starts_with_message::<M>(s.buffer)
+        && !begins_message::<M>(s.buffer)
+}
+
+impl<M: PipeMessage> Incoming<M> {
+    pub fn new() -> (r: Self)
+        ensures
+            r.wf(),
+            r@.read == Seq::<u8>::empty(),
+            r@.messages == Seq::<M>::empty(),
+            r@.stopped is None,
+
+    /// Takes one read, and hands over every message that is complete now. Once
+    /// it has stopped it takes nothing more.
+    pub fn receive<D: Deliver<M>>(&mut self, data: &[u8], to: &mut D) -> (r: Option<Stop>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            r == final(self)@.stopped,
+            old(self)@.stopped is Some ==> final(self)@ == old(self)@ && final(to).delivered() == old(
+                to,
+            ).delivered() && final(to).open() == old(to).open(),
+            old(self)@.stopped is None ==> {
+                &&& final(self)@.read == old(self)@.read + data@
+                &&& exists|new: Seq<M>|
+                    final(self)@.messages == old(self)@.messages + new && #[trigger] (old(to).delivered()
+                        + new) == final(to).delivered()
+                &&& old(to).open() ==> (r == Some(Stop::Refused) <==> !final(to).open())
+            },
+
+    /// No byte of an unfinished message is kept. When the pipe has closed: it
+    /// did not close in the middle of a message.
+    pub fn at_a_boundary(&self) -> (r: bool)
+        ensures
+            r == (self@.buffer.len() == 0),
+}
+```
+
+`HelperMessage` and `ServiceMessage` implement `PipeMessage` with their present encodings, validity and decoders.
+
+**Added to approved text** (`control/decode.rs`). C-1 to C-3 as they are allow a decoder to answer `Invalid` for the first half of a good message, which would end a healthy helper. The code does not do this. `decode_helper_message` gets, and `decode_service_message` likewise:
+
+```rust
+// *Added* for C-4: refused only if no message within the limits begins
+// with these bytes.
+r is Invalid ==> forall|m: HelperMessage|
+    helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len() ==> helper_encoding(
+        m,
+    ).subrange(0, buf.len() as int) != buf@,
+```
+
+- **Stronger than P-6**: a complete message is never kept. Without this, a reader that hands over nothing until the buffer is full would pass. The messages are also handed over inside the verified code, so their order is part of the text.
+- **Not said**: that `receive` stops at the first byte that shows an invalid message. It could wait for more, but for less than one message. C-2 says it of the decoder for an undefined type and a length over the limit.
+- **Outside**: that the bytes given to `receive` are those that the pipe gave, and that the loop goes on. It need not end, so it cannot be verified (as with `Supervisor::step`).
+
+### 10.2 D-4: one guess for each delay
+
+*However many connections a source opens, at most one of them at a time may be sent a challenge and be answered. When it may, each failure of the source that still counts lies back at least the delay for all of them together.*
+
+New file `utsushi-rfb/src/guess.rs`. `Guesses` takes the place of the tracker and the gates in `net/server.rs`. A connection sends the challenge only while it has a `Turn`.
+
+```rust
+/// The right to send one challenge. It cannot be copied, and every way to end it
+/// consumes it.
+pub struct Turn {
+    source: Source,
+}
+
+/// What [`Guesses::enter`] answers.
+pub enum Entered {
+    /// The challenge may be sent now.
+    Turn(Turn),
+    /// Not before this time.
+    NotBefore(u64),
+    /// Another connection of the source has the turn.
+    Busy,
+}
+
+/// One call, for D-4.
+pub enum Call {
+    /// `turn`: the answer was [`Entered::Turn`].
+    Enter { source: Source, now: u64, turn: bool },
+    Failed { source: Source, now: u64 },
+    Succeeded { source: Source },
+    Left { source: Source },
+}
+
+pub struct GuessesView {
+    /// The failure times of each source, empty for one without.
+    pub times: spec_fn(Source) -> Seq<u64>,
+    pub trusted: spec_fn(Source) -> bool,
+    /// The sources with a turn. A trusted source needs none.
+    pub open: spec_fn(Source) -> bool,
+    /// How many sources the tracker holds (D-3).
+    pub sources: nat,
+}
+
+/// Another source keeps its failures, or is forgotten because the tracker was
+/// full.
+pub open spec fn kept_or_forgotten(a: GuessesView, b: GuessesView, x: Source) -> bool {
+    (b.times)(x) == (a.times)(x) || ((b.times)(x) == Seq::<u64>::empty() && a.sources
+        == MAX_SOURCES)
+}
+
+/// What each call does.
+pub open spec fn guess_step(a: GuessesView, call: Call, b: GuessesView) -> bool {
+    &&& forall|x: Source| #[trigger] (b.trusted)(x) == (a.trusted)(x)
+    &&& match call {
+        Call::Enter { source, now, turn } => {
+            &&& forall|x: Source| #[trigger] (b.times)(x) == (a.times)(x)
+            &&& turn && !(a.trusted)(source) ==> {
+                &&& !(a.open)(source)
+                // At the end of the clock nothing can be later.
+                &&& not_before_spec((a.times)(source), now) <= now || now == u64::MAX
+            }
+            &&& forall|x: Source| #[trigger] (b.open)(x) == ((a.open)(x) || (x == source && turn
+                && !(a.trusted)(source)))
+        },
+        Call::Failed { source, now } => {
+            &&& forall|x: Source| #[trigger] (b.open)(x) == ((a.open)(x) && x != source)
+            &&& !(a.trusted)(source) ==> failure_added((a.times)(source), now, (b.times)(source))
+            &&& forall|x: Source| x != source ==> #[trigger] kept_or_forgotten(a, b, x)
+        },
+        Call::Succeeded { source } => {
+            &&& forall|x: Source| #[trigger] (b.open)(x) == ((a.open)(x) && x != source)
+            &&& (b.times)(source) == Seq::<u64>::empty()
+            &&& forall|x: Source| x != source ==> #[trigger] (b.times)(x) == (a.times)(x)
+        },
+        Call::Left { source } => {
+            &&& forall|x: Source| #[trigger] (b.open)(x) == ((a.open)(x) && x != source)
+            &&& forall|x: Source| #[trigger] (b.times)(x) == (a.times)(x)
+        },
+    }
+}
+
+impl Guesses {
+    #[verus_spec(r =>
+        ensures
+            r.wf(),
+            forall|s: Source| #[trigger] (r@.times)(s) == Seq::<u64>::empty(),
+            forall|s: Source| !#[trigger] (r@.open)(s),
+            forall|s: Source| #[trigger] (r@.trusted)(s) <==> trusted@.contains(s),
+    )]
+    pub fn new(trusted: Vec<Source>) -> Self;
+
+    /// A connection of `source` asks for the challenge. A trusted source gets a
+    /// turn each time.
+    #[verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            guess_step(old(self)@, Call::Enter { source, now, turn: r is Turn }, final(self)@),
+            match r {
+                Entered::Turn(turn) => turn.source() == source,
+                Entered::NotBefore(t) => {
+                    &&& !(old(self)@.trusted)(source) && !(old(self)@.open)(source)
+                    &&& now < t
+                    &&& t == if not_before_spec((old(self)@.times)(source), now) <= u64::MAX {
+                        not_before_spec((old(self)@.times)(source), now)
+                    } else {
+                        u64::MAX as int
+                    }
+                },
+                Entered::Busy => !(old(self)@.trusted)(source) && (old(self)@.open)(source),
+            },
+    )]
+    pub fn enter(&mut self, source: Source, now: u64) -> Entered;
+
+    /// The client's response was read, and it was wrong.
+    #[verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            // D-3
+            final(self)@.sources <= MAX_SOURCES,
+            guess_step(old(self)@, Call::Failed { source: turn.source(), now }, final(self)@),
+    )]
+    pub fn failed(&mut self, turn: Turn, now: u64);
+
+    /// The client has authenticated.
+    #[verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            guess_step(old(self)@, Call::Succeeded { source: turn.source() }, final(self)@),
+    )]
+    pub fn succeeded(&mut self, turn: Turn);
+
+    /// The connection ended before its response was read: no guess was made.
+    #[verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            guess_step(old(self)@, Call::Left { source: turn.source() }, final(self)@),
+    )]
+    pub fn left(&mut self, turn: Turn);
+}
+```
+
+The two theorems, over any sequence of calls:
+
+```rust
+/// `states[i]` is the state before `calls[i]`.
+pub open spec fn guess_run(states: Seq<GuessesView>, calls: Seq<Call>) -> bool {
+    &&& states.len() == calls.len() + 1
+    &&& forall|i: int| 0 <= i < calls.len() ==> #[trigger] guess_step(states[i], calls[i], states[i + 1])
+}
+
+pub open spec fn takes_turn(call: Call, s: Source) -> bool {
+    call matches Call::Enter { source, turn, .. } && source == s && turn
+}
+
+/// The guess of `s` has ended.
+pub open spec fn ends_turn(call: Call, s: Source) -> bool {
+    match call {
+        Call::Enter { .. } => false,
+        Call::Failed { source, .. } => source == s,
+        Call::Succeeded { source } => source == s,
+        Call::Left { source } => source == s,
+    }
+}
+
+/// D-4, one at a time: between two turns of a source, the first has ended.
+pub proof fn d4_one_turn_at_a_time(
+    states: Seq<GuessesView>,
+    calls: Seq<Call>,
+    s: Source,
+    i: int,
+    k: int,
+)
+    requires
+        guess_run(states, calls),
+        !(states[0].trusted)(s),
+        0 <= i < k < calls.len(),
+        takes_turn(calls[i], s),
+        takes_turn(calls[k], s),
+    ensures
+        exists|j: int| i < j < k && ends_turn(#[trigger] calls[j], s),
+
+/// `call` records a failure of `s` that counts at `now`.
+pub open spec fn counts(call: Call, s: Source, now: u64) -> bool {
+    call matches Call::Failed { source, now: t } && source == s && in_window(t, now)
+}
+
+/// How many of the calls from `i` to before `k` record a failure of `s` that
+/// counts at `now`.
+pub open spec fn failed_guesses(calls: Seq<Call>, s: Source, i: int, k: int, now: u64) -> nat
+    decreases k - i,
+{
+    if k <= i {
+        0
+    } else {
+        failed_guesses(calls, s, i, k - 1, now) + if counts(calls[k - 1], s, now) {
+            1nat
+        } else {
+            0nat
+        }
+    }
+}
+
+/// From call `i` to before `k`, the failures of `s` that count at `now` were not
+/// forgotten: neither by a success of its own, nor because the tracker was full.
+pub open spec fn remembered(
+    states: Seq<GuessesView>,
+    calls: Seq<Call>,
+    s: Source,
+    i: int,
+    k: int,
+    now: u64,
+) -> bool {
+    forall|m: int|
+        i < m <= k && failed_guesses(calls, s, i, m, now) > 0 ==> (#[trigger] states[m].times)(
+            s,
+        ).len() > 0
+}
+
+/// D-4, the delay: when a source gets a turn, at `now`, each failure of it since
+/// call `i` that still counts lies back at least the delay for all of them
+/// together.
+pub proof fn d4_one_guess_for_each_delay(
+    states: Seq<GuessesView>,
+    calls: Seq<Call>,
+    s: Source,
+    i: int,
+    j: int,
+    k: int,
+)
+    requires
+        guess_run(states, calls),
+        !(states[0].trusted)(s),
+        0 <= i <= j < k < calls.len(),
+        takes_turn(calls[k], s),
+        calls[k]->Enter_now < u64::MAX,
+        counts(calls[j], s, calls[k]->Enter_now),
+        remembered(states, calls, s, i, k, calls[k]->Enter_now),
+    ensures
+        calls[k]->Enter_now >= calls[j]->Failed_now + delay_ms(
+            failed_guesses(calls, s, i, k, calls[k]->Enter_now),
+        ),
+```
+
+**Added to approved text** (`failure.rs`). The contract of `record_failure` is too weak for D-4. A tracker that keeps only the newest failure of each source meets D-1 to D-3 as they are, and its delay never grows beyond 1 s. The code does not do this; only the text allows it. Nothing is removed or changed.
+
+```rust
+/// `new` is `old` with a failure at `now`. The count stops at the most times
+/// that are kept, where the delay has long been the longest.
+pub open spec fn failure_added(old: Seq<u64>, now: u64, new: Seq<u64>) -> bool {
+    &&& latest(new) >= now
+    &&& latest(new) >= latest(old)
+    &&& forall|later: u64| #[trigger] count_in_window(new, later) >= count_in_window(old, later)
+    &&& forall|later: u64|
+        in_window(now, later) ==> #[trigger] count_in_window(new, later) >= if count_in_window(
+            old,
+            later,
+        ) < MAX_FAILURES_PER_SOURCE {
+            count_in_window(old, later) + 1
+        } else {
+            MAX_FAILURES_PER_SOURCE as nat
+        }
+}
+
+// record_failure, added to `ensures`:
+// *Added* for D-4: the failure has its own time, and one more
+// counts than before.
+!old(self).is_trusted(s) ==> failure_added(old(self).times(s), now, final(self).times(s)),
+// *Added* for D-4: another source keeps its failures, or is
+// forgotten because the tracker was full.
+forall|x: Source| #![trigger final(self).times(x)]
+    x != s ==> final(self).times(x) == old(self).times(x) || (final(self).times(x)
+        == Seq::<u64>::empty() && old(self).source_count() == MAX_SOURCES),
+
+// record_success, added to `ensures`:
+// *Added* for D-4.
+forall|x: Source| #![trigger final(self).times(x)]
+    x != s ==> final(self).times(x) == old(self).times(x),
+
+/// Whether `s` is never recorded.
+#[verus_spec(r => ensures r == self.is_trusted(s))]
+pub fn trusts(&self, s: Source) -> bool;
+```
+
+- **For one listener.** Each listener has its own `Guesses`, as it has its own tracker now. A source has one guess for each delay at each listener. One table for all would let a success at one listener clear the failures at another with a different password.
+- **"Remembered"**: a source is forgotten by a success of its own, or when 4096 other sources have failed later (D-3). Somebody with that many addresses has as many guesses without it.
+- **A connection that leaves without an answer** has made no guess, and is not delayed.
+- **The order stays.** The gates of `net/server.rs` stay too, but only for the order: connections of one source wait in turn, as now, and only the first of them calls `enter`. Without them, all would try at once, and somebody behind the same address could keep a user waiting. D-4 does not depend on them.
+- **Outside, and tested**: that `net/handshake.rs` sends no challenge without a `Turn`, calls `failed` when the handshake reports a failed authentication (H-4) and before it answers, and reads the clock under the lock of `Guesses`.
+
+### 10.3 S-4: the registry and the bindings as one value
+
+*The registry and the bindings of all listeners change only together: after every call, S-2 holds for the registry and S-3 for every binding against this registry. The listeners whose clients move are named, each once.*
+
+New file `utsushi-session/src/listeners.rs`. `Listeners` takes the place of `registry` and `bindings` in `State` of `sessions/bindings.rs`. S-1 to S-3 do not change.
+
+```rust
+/// A listener whose clients move: its binding went from one entry of the
+/// registry to another, or to or from none.
+pub struct Moved {
+    /// The place of the listener.
+    pub listener: usize,
+    pub from: Option<Selected>,
+    pub to: Option<Selected>,
+}
+
+pub struct ListenersView {
+    pub registry: RegistryView,
+    pub bindings: Seq<BindingView>,
+}
+
+/// S-4: the registry holds S-2, and every binding holds S-3 against this
+/// registry, not an earlier one.
+pub open spec fn listeners_ok(l: ListenersView) -> bool {
+    &&& registry_ok(l.registry)
+    &&& forall|i: int| 0 <= i < l.bindings.len() ==> binding_ok(#[trigger] l.bindings[i], l.registry)
+}
+
+/// The clients of listener `i` move.
+pub open spec fn moves(a: Seq<BindingView>, b: Seq<BindingView>, i: int) -> bool {
+    key_of(a[i].bound) != key_of(b[i].bound)
+}
+
+pub open spec fn moved_of(a: Seq<BindingView>, b: Seq<BindingView>, i: int) -> Moved {
+    Moved { listener: i as usize, from: a[i].bound, to: b[i].bound }
+}
+
+/// `moved` names exactly the listeners whose clients move, each once.
+pub open spec fn all_moved(a: Seq<BindingView>, b: Seq<BindingView>, moved: Seq<Moved>) -> bool {
+    &&& forall|k: int|
+        0 <= k < moved.len() ==> {
+            let i = (#[trigger] moved[k]).listener as int;
+            &&& i < a.len()
+            &&& moves(a, b, i)
+            &&& moved[k] == moved_of(a, b, i)
+        }
+    &&& forall|i: int|
+        0 <= i < a.len() && #[trigger] moves(a, b, i) ==> exists|k: int|
+            0 <= k < moved.len() && (#[trigger] moved[k]).listener == i
+    &&& forall|j: int, k: int|
+        0 <= j < k < moved.len() ==> (#[trigger] moved[j]).listener != (#[trigger] moved[k]).listener
+}
+
+/// The registry went from that of `a` to that of `b`: every binding is as S-3
+/// asks after a change, and nothing else of it changed.
+pub open spec fn all_told(a: ListenersView, b: ListenersView) -> bool {
+    &&& b.bindings.len() == a.bindings.len()
+    &&& forall|i: int|
+        0 <= i < a.bindings.len() ==> after_change(
+            a.bindings[i],
+            b.registry,
+            #[trigger] b.bindings[i],
+        )
+}
+
+/// Only the binding of listener `i` changed, to `after`.
+pub open spec fn only(a: ListenersView, i: int, after: BindingView, b: ListenersView) -> bool {
+    b == (ListenersView { bindings: a.bindings.update(i, after), ..a })
+}
+
+/// The sessions that get an entry by a reading: interactive, admitted, and
+/// without an entry so far.
+pub open spec fn arrives(r: RegistryView, reading: Reading, admitted: Seq<u32>, s: u32) -> bool {
+    interactive(listed(reading.sessions@), s) && admitted.contains(s) && !has_id(r, s)
+}
+
+impl Listeners {
+    /// One binding for each listener, in this order.
+    #[verus_spec(r =>
+        ensures
+            r.wf(),
+            r@.registry == (RegistryView { entries: Seq::empty(), console: None, next_key: 0 }),
+            r@.bindings.len() == listeners@.len(),
+            forall|i: int| 0 <= i < listeners@.len() ==> {
+                let b = #[trigger] r@.bindings[i];
+                b.select == listeners@[i].0@ && b.rebind == listeners@[i].1 && b.clients == 0
+            },
+    )]
+    pub fn new(listeners: Vec<(Vec<Selector>, Rebind)>) -> Self;
+
+    #[verus_spec(r => ensures r@ == self@.registry)]
+    pub fn registry(&self) -> &Registry;
+
+    /// The session that the clients of a listener see.
+    #[verus_spec(r =>
+        ensures
+            r == if listener < self@.bindings.len() {
+                self@.bindings[listener as int].bound
+            } else {
+                None
+            },
+    )]
+    pub fn bound(&self, listener: usize) -> Option<Selected>;
+
+    /// The sessions that [`Self::apply`] will give an entry, so that what
+    /// belongs to an entry can be made before it is there.
+    pub fn arrivals(&self, reading: &Reading, admitted: &Vec<u32>) -> (r: Vec<u32>)
+        requires
+            self.wf(),
+        ensures
+            r@.no_duplicates(),
+            forall|s: u32| #[trigger] r@.contains(s) <==> arrives(self@.registry, *reading, admitted@, s),
+
+    /// Applies a reading made at `now`, and tells every binding. `None`: nothing
+    /// changed, because the keys are used up or `admitted` is longer than the
+    /// supervisor ever makes it; the service stops.
+    #[verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            r is None ==> admitted@.len() > MAX_HELPERS || old(self)@.registry.next_key > u64::MAX
+                - MAX_HELPERS,
+            r is None ==> final(self)@ == old(self)@,
+            r matches Some(moved) ==> {
+                &&& applied(old(self)@.registry, *reading, admitted@, now, final(self)@.registry)
+                &&& all_told(old(self)@, final(self)@)
+                &&& all_moved(old(self)@.bindings, final(self)@.bindings, moved@)
+            },
+    )]
+    pub fn apply(
+        &mut self,
+        reading: &Reading,
+        admitted: &Vec<u32>,
+        now: u64,
+    ) -> Option<Vec<Moved>>;
+
+    /// Session `id` has signed out, and its helper has exited: its entry ends.
+    #[verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            removed(old(self)@.registry, id, final(self)@.registry),
+            all_told(old(self)@, final(self)@),
+            all_moved(old(self)@.bindings, final(self)@.bindings, r@),
+    )]
+    pub fn signed_out(&mut self, id: u32) -> Vec<Moved>;
+
+    /// A client of a listener has connected. `false`: there is no such
+    /// listener, or its count is full, and nothing changed.
+    #[verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            r <==> listener < old(self)@.bindings.len() && old(self)@.bindings[listener as int].clients
+                < usize::MAX,
+            !r ==> final(self)@ == old(self)@,
+            r ==> {
+                let after = final(self)@.bindings[listener as int];
+                &&& only(old(self)@, listener as int, after, final(self)@)
+                &&& after_open(old(self)@.bindings[listener as int], old(self)@.registry, after)
+            },
+    )]
+    pub fn opened(&mut self, listener: usize) -> bool;
+
+    /// A client of a listener has left. `false`: it had none, and nothing
+    /// changed.
+    #[verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            r <==> listener < old(self)@.bindings.len() && old(self)@.bindings[listener as int].clients
+                > 0,
+            !r ==> final(self)@ == old(self)@,
+            r ==> {
+                let after = final(self)@.bindings[listener as int];
+                &&& only(old(self)@, listener as int, after, final(self)@)
+                &&& after_close(old(self)@.bindings[listener as int], after)
+            },
+    )]
+    pub fn closed(&mut self, listener: usize) -> bool;
+}
+```
+
+- **The first rule of the comment in `bindings.rs`** (the registry changes only in `install`) is no longer needed: `apply` changes the registry itself, under the lock. Today a copy is changed outside the lock and put back.
+- **`arrivals`** is there because the thread of a new session's frame hub is started before the lock is taken. The service starts them for these sessions, then calls `apply`.
+- **The second rule** (a binding counts exactly the connections) keeps no `requires` any more: a client too many or too few cannot break S-3. That each connection is counted once stays with `Counted` in `net/server.rs`, which does it by its `Drop`.
+
+### 10.4 L-10: why nothing was collected
+
+*The result tells an abandoned mutex from a failed wait.*
+
+`utsushi-os/src/service/section.rs`, and `shown.rs`, approved with stage 6, through which it reaches the service:
+
+```diff
+--- a/crates/utsushi-os/src/service/section.rs
++++ b/crates/utsushi-os/src/service/section.rs
+@@ -161,6 +161,16 @@ pub trait SectionMutex {
+ } // verus!
+ 
+-/// One collection under the mutex. `None`: the mutex was abandoned or the wait
+-/// failed. Then nothing was read, and the frame is as before (L-10).
++/// Why nothing was collected.
++#[verus_verify]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NotCollected {
++    /// The thread of the helper that owned the mutex has ended.
++    Abandoned,
++    /// The wait failed. It says nothing about the helper, which may live.
++    WaitFailed,
++}
++
++/// One collection under the mutex. `Err`: nothing was read, and the frame is as
++/// before (L-10).
+ #[verus_spec(r =>
+     requires
+@@ -178,19 +188,23 @@ pub trait SectionMutex {
+             match r {
+                 // Every access lies between the wait and the release.
+-                Some(_) => final(mutex).calls() == calls.push(
++                Ok(_) => final(mutex).calls() == calls.push(
+                     LockCall::Wait { result: Wait::Owned, at: before.len() },
+                 ).push(LockCall::Release { at: after.len() }),
+-                None => {
++                Err(why) => {
+                     &&& after == before
+                     &&& final(reader).frame_view() == old(reader).frame_view()
+-                    &&& final(mutex).calls() == calls.push(
+-                        LockCall::Wait { result: Wait::Abandoned, at: before.len() },
+-                    ).push(LockCall::Release { at: before.len() }) || final(mutex).calls()
+-                        == calls.push(LockCall::Wait { result: Wait::Failed, at: before.len() })
++                    &&& final(mutex).calls() == match why {
++                        NotCollected::Abandoned => calls.push(
++                            LockCall::Wait { result: Wait::Abandoned, at: before.len() },
++                        ).push(LockCall::Release { at: before.len() }),
++                        NotCollected::WaitFailed => calls.push(
++                            LockCall::Wait { result: Wait::Failed, at: before.len() },
++                        ),
++                    }
+                 },
+             }
+         }),
+-        // *Added*: `Some` is a whole collection (I-4, step 3).
+-        r is Some && old(section).exact() && in_sync(
++        // *Added*: `Ok` is a whole collection (I-4, step 3).
++        r is Ok && old(section).exact() && in_sync(
+             old(reader).layout_spec().size_spec(),
+             old(reader).frame_view(),
+@@ -206,16 +220,16 @@ pub fn collect_locked<L: SectionMutex, M: SectionMemory>(
+     section: &mut M,
+     reader: &mut SectionReader,
+-) -> Option<Collection> {
++) -> Result<Collection, NotCollected> {
+     match mutex.wait(section) {
+         Wait::Owned => {
+             let c = reader.collect(section);
+             mutex.release(section);
+-            Some(c)
++            Ok(c)
+         }
+         Wait::Abandoned => {
+             mutex.release(section);
+-            None
++            Err(NotCollected::Abandoned)
+         }
+-        Wait::Failed => None,
++        Wait::Failed => Err(NotCollected::WaitFailed),
+     }
+ }
+```
+
+```diff
+--- a/crates/utsushi-os/src/service/shown.rs
++++ b/crates/utsushi-os/src/service/shown.rs
+@@ -2,4 +2,5 @@
+ //! is cut.
+ 
++use super::section::NotCollected;
+ use utsushi_fb::rect::*;
+ use utsushi_ipc::reader::{CollectedDamage, Collection};
+@@ -14,7 +15,6 @@ pub trait ArrangedSection {
+     spec fn made_for(&self) -> (u32, FrameSize);
+ 
+-    /// Collects under the mutex (L-10). `None`: the mutex was abandoned or the
+-    /// wait failed.
+-    fn collect(&mut self) -> (r: Option<Collection>)
++    /// Collects under the mutex (L-10).
++    fn collect(&mut self) -> (r: Result<Collection, NotCollected>)
+         ensures
+             final(self).made_for() == old(self).made_for(),
+@@ -77,6 +77,6 @@ pub enum Signal {
+     /// These have.
+     Rects(Vec<Rect>),
+-    /// The section could not be collected from.
+-    Lost,
++    /// The section could not be collected from, for this reason (L-10).
++    Lost(NotCollected),
+ }
+ 
+@@ -273,5 +273,5 @@ impl<S: ArrangedSection> Sections<S> {
+                     Signal::Full | Signal::Rects(_) => after == before && before.next is None
+                         && before.shown is Some,
+-                    Signal::Lost => after.next is None && after.shown == detached(before.shown),
++                    Signal::Lost(_) => after.next is None && after.shown == detached(before.shown),
+                 }
+             }),
+```
+
+M-2 does not change. **Both cases still end the helper** with `Fault::NoSection`; only the line in the log tells them apart. An abandoned mutex means that the thread that owned it has ended, not that the process has.
+
+### 10.5 Folded names
+
+No property. A name of a user or a domain gets a type of its own, `Folded`, with private contents. `Folded::new` is the only function that makes one from a text, so the configuration (`Selector::RdpUser`) and the reading of the session list (`User`) both have to use it. It replaces `fold_name`.
+
+```rust
+/// A name in the form in which names are compared, without regard to case. Only
+/// [`Folded::new`] makes one from a text (`fold.rs`), so the configuration and
+/// the reading of the session list cannot fold differently, or not at all.
+pub struct Folded {
+    /* private to the crate */ chars: Vec<char>,
+}
+
+impl View for Folded { type V = Seq<char>; /* closed */ }
+
+// fold.rs, not verified
+impl Folded {
+    /// `str::to_lowercase`.
+    pub fn new(name: &str) -> Self;
+
+    pub fn is_empty(&self) -> bool;
+}
+```
+
+In `User`, `Selector::RdpUser` and `user_matches`, `Vec<char>` becomes `Folded`. The bodies of the `open spec fn`s stay word for word.
+
+Verus does not know `str::to_lowercase`. `Folded::new` therefore stands in a file of its own, `utsushi-session/src/fold.rs`, with an entry in `verus-coverage-allowlist.txt`. That is no proof escape: no proof uses anything about it. The comparison stays that of `str::to_lowercase`: `ß` and `SS`, for example, differ. A test covers every character there is: folding twice changes nothing, ASCII is folded as expected, and only `Σ` is folded according to the characters around it.
+
+### 10.6 What `Exited` says (comments of `service/os.rs`)
+
+The instruction asks for "everything the helper sent has been read". That is not always so, also apart from the 5 s: the reader stops at a message that is invalid, or that finds its queue full, and leaves the rest. What the service relies on is that nothing of the helper is read *after* its exit was reported, and that its `Hello`, the first message, has been read if it came. The comments now say:
+
+```rust
+/// Helper `id`'s process has exited. The thread that reads its pipe has ended
+/// before this comes, so nothing that the helper sent is read afterwards. It
+/// has read everything, unless it stopped at a message that was invalid or found
+/// its queue full, or a read failed.
+///
+/// The one exception: a reader that has not ended 5 s after the exit is not
+/// waited for any longer (another process has a handle to the pipe). It may then
+/// still read. This is logged as an error.
+Event::Exited { id: u64, code: u32 }
+
+/// Helper `id` has exited: input for its session goes nowhere until the next
+/// one. What has been read of it is as [`Event::Exited`] says.
+News::Exited { id: u64, session: u32, code: u32 }
+```
+
+If the exception hides a `Hello`, the next helper gets the `ReleaseAll` that this one had carried out (`helper/sink.rs`): some releases are sent twice.

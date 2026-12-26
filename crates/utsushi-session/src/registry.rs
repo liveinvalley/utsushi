@@ -595,6 +595,12 @@ impl Registry {
         self.entries.as_slice()
     }
 
+    /// Whether session `id` has an entry.
+    #[verus_spec(r => ensures r == has_id(self@, id))]
+    pub(crate) fn holds_id(&self, id: u32) -> bool {
+        self.find(id).is_some()
+    }
+
     /// The session attached to the physical console, in the last reading.
     #[verus_spec(r => ensures r == self@.console)]
     pub(crate) fn console(&self) -> Option<u32> {

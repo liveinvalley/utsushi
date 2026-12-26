@@ -4,36 +4,26 @@
 
 use std::io::{self, Read, Write};
 
-use utsushi_ipc::control::decode::{
-    Decoded, InvalidReason, decode_helper_message, decode_service_message,
-};
-use utsushi_ipc::control::{FRAME_HEADER, HelperMessage, MAX_CONTROL_MESSAGE, ServiceMessage};
+use utsushi_ipc::control::decode::InvalidReason;
+use utsushi_ipc::control::stream::{Deliver, Incoming, MAX_PIPE_READ, PipeMessage, Stop};
+use utsushi_ipc::control::{HelperMessage, ServiceMessage};
 
 use super::queue::Outbox;
 
-/// The messages of one direction of the pipe.
+/// The messages of one direction of the pipe, for the writer thread.
 pub trait Wire: Sized + Send + 'static {
     fn encode(&self, out: &mut Vec<u8>);
-    fn decode(buf: &[u8]) -> Decoded<Self>;
 }
 
 impl Wire for HelperMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         HelperMessage::encode(self, out);
     }
-
-    fn decode(buf: &[u8]) -> Decoded<Self> {
-        decode_helper_message(buf)
-    }
 }
 
 impl Wire for ServiceMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         ServiceMessage::encode(self, out);
-    }
-
-    fn decode(buf: &[u8]) -> Decoded<Self> {
-        decode_service_message(buf)
     }
 }
 
@@ -52,47 +42,32 @@ pub enum ReaderEnd {
     Flooded,
 }
 
-/// Bytes asked of the pipe per read.
-const READ_CHUNK: usize = 64 * 1024;
+/// A closure as the place where the messages go.
+struct To<F>(F);
 
-/// The reader thread's loop: decodes messages from `r` and hands each to
-/// `deliver`, which must not wait (rule 1). A `deliver` that returns `false`
-/// ends the loop with [`ReaderEnd::Flooded`].
-pub fn run_reader<M: Wire, R: Read>(mut r: R, mut deliver: impl FnMut(M) -> bool) -> ReaderEnd {
-    let mut buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
-    let mut start = 0;
-    let mut need = FRAME_HEADER;
+impl<M, F: FnMut(M) -> bool> Deliver<M> for To<F> {
+    fn deliver(&mut self, message: M) -> bool {
+        (self.0)(message)
+    }
+}
+
+/// The reader thread's loop: gives each read from `r` to the verified
+/// [`Incoming`] (C-4), which hands every message to `deliver`. That must not
+/// wait (rule 1). A `deliver` that returns `false` ends the loop with
+/// [`ReaderEnd::Flooded`].
+pub fn run_reader<M: PipeMessage, R: Read>(mut r: R, deliver: impl FnMut(M) -> bool) -> ReaderEnd {
+    let mut incoming = Incoming::new();
+    let mut to = To(deliver);
+    let mut chunk = vec![0; MAX_PIPE_READ];
     loop {
-        // Decode every whole message that is there.
-        while buf.len() - start >= need {
-            match M::decode(&buf[start..]) {
-                Decoded::Message(m, n) => {
-                    start += n;
-                    need = FRAME_HEADER;
-                    if !deliver(m) {
-                        return ReaderEnd::Flooded;
-                    }
-                }
-                Decoded::NeedMore(k) => need = k,
-                Decoded::Invalid(reason) => return ReaderEnd::Invalid(reason),
-            }
-        }
-        if start > 0 {
-            buf.drain(..start);
-            start = 0;
-        }
-        // At most one message is held, so the buffer stays under
-        // MAX_CONTROL_MESSAGE + READ_CHUNK.
-        debug_assert!(need <= MAX_CONTROL_MESSAGE);
-        let have = buf.len();
-        buf.resize(have + READ_CHUNK, 0);
-        let read = r.read(&mut buf[have..]);
-        let n = *read.as_ref().unwrap_or(&0);
-        buf.truncate(have + n);
-        match read {
-            Ok(0) if buf.is_empty() => return ReaderEnd::Closed,
+        match r.read(&mut chunk) {
+            Ok(0) if incoming.at_a_boundary() => return ReaderEnd::Closed,
             Ok(0) => return ReaderEnd::Truncated,
-            Ok(_) => {}
+            Ok(n) => match incoming.receive(&chunk[..n], &mut to) {
+                None => {}
+                Some(Stop::Invalid(reason)) => return ReaderEnd::Invalid(reason),
+                Some(Stop::Refused) => return ReaderEnd::Flooded,
+            },
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return ReaderEnd::Failed(e),
         }
@@ -111,4 +86,85 @@ pub fn run_writer<M: Wire, W: Write>(outbox: &Outbox<M>, mut w: W) -> io::Result
         w.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    /// Gives one item per read; at the end, the pipe has closed.
+    struct Reads(VecDeque<io::Result<Vec<u8>>>);
+
+    impl Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(next) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            let data = next?;
+            buf[..data.len()].copy_from_slice(&data);
+            Ok(data.len())
+        }
+    }
+
+    /// Two messages.
+    fn two() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ServiceMessage::StartCapture.encode(&mut bytes);
+        ServiceMessage::Shutdown.encode(&mut bytes);
+        bytes
+    }
+
+    /// What `take` messages of the reads give, and how it ended.
+    fn run(
+        reads: impl IntoIterator<Item = io::Result<Vec<u8>>>,
+        take: usize,
+    ) -> (Vec<ServiceMessage>, ReaderEnd) {
+        let mut got = Vec::new();
+        let end = run_reader(Reads(reads.into_iter().collect()), |m| {
+            got.push(m);
+            got.len() < take
+        });
+        (got, end)
+    }
+
+    #[test]
+    fn a_pipe_that_closes_between_messages_is_closed() {
+        let interrupted = || Err(io::ErrorKind::Interrupted.into());
+        let bytes = two().into_iter().flat_map(|b| [interrupted(), Ok(vec![b])]);
+        let (got, end) = run(bytes, 9);
+        assert_eq!(
+            got,
+            [ServiceMessage::StartCapture, ServiceMessage::Shutdown]
+        );
+        assert!(matches!(end, ReaderEnd::Closed), "{end:?}");
+    }
+
+    #[test]
+    fn a_pipe_that_closes_in_a_message_is_truncated() {
+        let mut bytes = two();
+        bytes.pop();
+        let (got, end) = run([Ok(bytes)], 9);
+        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert!(matches!(end, ReaderEnd::Truncated), "{end:?}");
+    }
+
+    #[test]
+    fn nothing_is_read_after_a_refusal_or_an_invalid_message() {
+        let (got, end) = run([Ok(two()), Ok(two())], 1);
+        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert!(matches!(end, ReaderEnd::Flooded), "{end:?}");
+
+        let (got, end) = run([Ok(vec![0xff; 64]), Ok(two())], 9);
+        assert_eq!(got, []);
+        assert!(matches!(end, ReaderEnd::Invalid(_)), "{end:?}");
+    }
+
+    #[test]
+    fn a_failed_read_ends_the_loop() {
+        let (got, end) = run([Ok(two()), Err(io::ErrorKind::BrokenPipe.into())], 9);
+        assert_eq!(got.len(), 2);
+        assert!(matches!(end, ReaderEnd::Failed(_)), "{end:?}");
+    }
 }

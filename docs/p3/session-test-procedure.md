@@ -159,7 +159,7 @@ Log:
 
 Log: `helper process exited … code=0x1`, `helper exited … session=<m> … counts_toward_back_off=true`, then `helper started … session=<m>`. In that time no line `helper exited` or `helper started` with `session=<r>`.
 
-If the helper was ended just while it wrote a picture, `the section cannot be read`, `ending the helper … fault=NoSection` and `terminating the helper` come too. That is no failure.
+If the helper was ended just while it wrote a picture, `the section cannot be read: its mutex was abandoned`, `ending the helper … fault=NoSection` and `terminating the helper` come too. That is no failure.
 
 Then close both viewers. Sign `<second>` out **in the RDP window**, and sign in at B's own screen.
 

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use toml::{Table, Value};
 use utsushi_session::binding::Rebind;
+use utsushi_session::folded::Folded;
 use utsushi_session::select::Selector;
 
 use crate::cli;
@@ -253,8 +254,8 @@ fn parse_selector(text: &str) -> Option<Selector> {
         // Spaces inside a name are part of it; around it they are a mistake.
         let valid = |part: &str| !part.is_empty() && part.trim() == part;
         return (domain.is_none_or(valid) && valid(name)).then(|| Selector::RdpUser {
-            domain: domain.map(fold_name),
-            name: fold_name(name),
+            domain: domain.map(Folded::new),
+            name: Folded::new(name),
         });
     }
     let id = text.strip_prefix("session=")?;
@@ -264,13 +265,6 @@ fn parse_selector(text: &str) -> Option<Selector> {
     }
     let id = id.parse().ok()?;
     (id != 0 && id != u32::MAX).then_some(Selector::Session(id))
-}
-
-/// The form in which names of users and domains are compared: two names that
-/// differ only in case become equal. The reading of the session list must use
-/// this function too (P3 specifications §3.1).
-pub fn fold_name(name: &str) -> Vec<char> {
-    name.to_lowercase().chars().collect()
 }
 
 #[cfg(test)]
@@ -307,8 +301,8 @@ mod tests {
 
     fn user(domain: Option<&str>, name: &str) -> Selector {
         Selector::RdpUser {
-            domain: domain.map(|d| d.chars().collect()),
-            name: name.chars().collect(),
+            domain: domain.map(Folded::new),
+            name: Folded::new(name),
         }
     }
 

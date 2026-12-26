@@ -10,6 +10,7 @@
 
 pub mod decode;
 pub mod encode;
+pub mod stream;
 
 use utsushi_fb::cursor::PointerShapeInfo;
 // Used by the `spec fn`s only, which normal builds erase.

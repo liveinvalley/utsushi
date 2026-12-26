@@ -160,8 +160,18 @@ pub trait SectionMutex {
 
 } // verus!
 
-/// One collection under the mutex. `None`: the mutex was abandoned or the wait
-/// failed. Then nothing was read, and the frame is as before (L-10).
+/// Why nothing was collected.
+#[verus_verify]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotCollected {
+    /// The thread of the helper that owned the mutex has ended.
+    Abandoned,
+    /// The wait failed. It says nothing about the helper, which may live.
+    WaitFailed,
+}
+
+/// One collection under the mutex. `Err`: nothing was read, and the frame is as
+/// before (L-10).
 #[verus_spec(r =>
     requires
         old(reader).wf(),
@@ -177,21 +187,25 @@ pub trait SectionMutex {
             let calls = old(mutex).calls();
             match r {
                 // Every access lies between the wait and the release.
-                Some(_) => final(mutex).calls() == calls.push(
+                Ok(_) => final(mutex).calls() == calls.push(
                     LockCall::Wait { result: Wait::Owned, at: before.len() },
                 ).push(LockCall::Release { at: after.len() }),
-                None => {
+                Err(why) => {
                     &&& after == before
                     &&& final(reader).frame_view() == old(reader).frame_view()
-                    &&& final(mutex).calls() == calls.push(
-                        LockCall::Wait { result: Wait::Abandoned, at: before.len() },
-                    ).push(LockCall::Release { at: before.len() }) || final(mutex).calls()
-                        == calls.push(LockCall::Wait { result: Wait::Failed, at: before.len() })
+                    &&& final(mutex).calls() == match why {
+                        NotCollected::Abandoned => calls.push(
+                            LockCall::Wait { result: Wait::Abandoned, at: before.len() },
+                        ).push(LockCall::Release { at: before.len() }),
+                        NotCollected::WaitFailed => calls.push(
+                            LockCall::Wait { result: Wait::Failed, at: before.len() },
+                        ),
+                    }
                 },
             }
         }),
-        // *Added*: `Some` is a whole collection (I-4, step 3).
-        r is Some && old(section).exact() && in_sync(
+        // *Added*: `Ok` is a whole collection (I-4, step 3).
+        r is Ok && old(section).exact() && in_sync(
             old(reader).layout_spec().size_spec(),
             old(reader).frame_view(),
             old(section).view(),
@@ -205,17 +219,17 @@ pub fn collect_locked<L: SectionMutex, M: SectionMemory>(
     mutex: &mut L,
     section: &mut M,
     reader: &mut SectionReader,
-) -> Option<Collection> {
+) -> Result<Collection, NotCollected> {
     match mutex.wait(section) {
         Wait::Owned => {
             let c = reader.collect(section);
             mutex.release(section);
-            Some(c)
+            Ok(c)
         }
         Wait::Abandoned => {
             mutex.release(section);
-            None
+            Err(NotCollected::Abandoned)
         }
-        Wait::Failed => None,
+        Wait::Failed => Err(NotCollected::WaitFailed),
     }
 }

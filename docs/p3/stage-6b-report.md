@@ -6,12 +6,13 @@ Date: 2026-12-26. Role: Implementer. This is the work between stages 6 and 7 ([i
 
 | Part | Branch | State |
 |---|---|---|
-| Pull request 1: five fixes | `p3/stage-6b-fixes` | Done, pull request #65. CI is green, both Windows jobs too |
-| Pull request 2: proofs | — | Not started |
+| Pull request 1: five fixes | `p3/stage-6b-fixes` | Merged, pull request #65 |
+| Pull request 2: the five items that change running code, and the text of `Exited` | `p3/stage-6b-proofs` | Done, pull request #67 |
+| The stronger text of the supervisor | — | Not started. It changes no code that runs; its formal text comes to the Owner first |
 
-Stage 7 can start once pull request 1 is merged.
+Stage 7 can start once pull request 2 is merged (Owner, 2026-12-26). It does not wait for the supervisor's text.
 
-No approved text changed, and no proof escape was added.
+No proof escape was added. Pull request 1 changed no approved text. Pull request 2 adds to approved text, as the Owner approved on 2026-12-26 ([specifications](specifications.md) §10).
 
 ## Pull request 1: fixes
 
@@ -74,6 +75,62 @@ What changes is the log. A helper that dies while it writes a picture now also g
 
 - None of the five situations has been seen on a real machine.
 - Whether `WaitForSingleObject` can fail on a mutex that this service made and still has open: the page names no cause. Fix 1 does not depend on it.
+
+## Pull request 2: proofs
+
+One commit for each item. "Item" is the row in the table of the instruction.
+
+| Item | Property | Verified code | What runs it now |
+|---|---|---|---|
+| 1, `run_reader` | C-4 | `utsushi-ipc`, `control/stream.rs`: `Incoming` | `helper/wire.rs`, in the service and in the helper |
+| 2, the delay | D-4 | `utsushi-rfb`, `guess.rs`: `Guesses` | `net/server.rs`, `net/handshake.rs` |
+| 3, `Bindings` | S-4 | `utsushi-session`, `listeners.rs`: `Listeners` | `sessions/bindings.rs`, `sessions/supervised.rs` |
+| 5, `collect_locked` | L-10 | `utsushi-os`, `service/section.rs`, `service/shown.rs` | `helper/source.rs` |
+| 6, `Exited` | — | Comments only | — |
+| 7, `fold_name` | none | `utsushi-session`, `folded.rs`; `fold.rs` is not verified | `config.rs`, `sessions/list.rs` |
+
+### What changes when it runs
+
+- **Items 1, 2, 3 and 7**: nothing is meant to change for a client.
+- **Item 5**: the log says `its mutex was abandoned` or `the wait for its mutex failed`. Both still end the helper. The procedure's check 7 names the new line.
+
+### What the proofs do not cover
+
+The callers in `utsushi` are not verified. The new types ask nothing of them but `wf`, which every value has. What is left to the callers:
+
+- **Item 1**: that every read is given to `receive`, whole and in order.
+- **Item 2**: that no challenge is sent without a turn, and that the result is reported. A turn that is dropped is given back.
+- **Item 3**: that the screens belong to the entries of the registry, and that the moved clients are woken.
+- **Item 2, order**: the gates stay, so that the connections of one source get their turns as they came. The property does not need them.
+- **Item 7**: `Folded::new` is `str::to_lowercase`, which Verus does not know. A test covers every character there is, alone and between others.
+
+### Do the checks find mistakes?
+
+- **Proofs**: 12 wrong versions of the verified code all fail verification.
+- **Callers**: 18 single steps were changed in a copy. The tests found 12. Four of the other six showed missing tests: three about the reader loop (a pipe that closes in a message, a refused message, an interrupted read), one about a success after failures. These tests were added and find them now.
+- **Not found by any test, two**: without the gates only the order of connections is lost; a screen that is kept after its session has ended costs memory and is never shown.
+
+### Proofs near the limit
+
+The first run in CI failed where the container passed: `service_payload_decode` (`control/decode.rs`), not changed itself, went over the resource limit. Two of its branches are functions of their own now. All four crates were then checked with 40 % of the default limit. Two older lemmas of `decode.rs` do not pass there, nor at 80 %: `lemma_cursor_shape_payload` and `lemma_section_payload`. Each is a query of its own, so other code does not disturb it, but a new version of Verus may.
+
+### Functions with loops
+
+They stay in `verus!`, since the attribute form does not take them (ADR-018): `Incoming::receive`, `Listeners::tell`, `make` and `arrivals`, `holds`, and `Guesses::end` and `is_open`. `Incoming::new` has no loop; it is there for its ghost fields. The methods of the traits `PipeMessage` and `Deliver` stand with their `spec fn`s.
+
+### What CI showed for pull request 2
+
+Run 51894132242: all five jobs green. The service logs of both runners were read:
+
+- **The helper killed by the test and the frozen helper** gave the same lines as before: `code=0x1` and a new helper after about 1 s; one fault, `Stalled`, and a new helper after about 2 s.
+- **The end**: the last helper exits 104 to 125 ms after `stopping`, with code 0.
+- **`the section cannot be read`** appears in no log: the killed helper was again not writing a picture. So the new lines of item 5 have been seen only in the tests.
+- **Item 3**: only the console session exists there. No binding moved between two sessions in the service; the tests with a fake helper cover that.
+
+### Not verified
+
+- Nothing of pull request 2 has run on a real machine; stage 7 does that.
+- A failed wait for the mutex has only been seen in the tests.
 
 ## Dependencies
 

@@ -1,6 +1,7 @@
 //! M-2 (P3 specifications §9.5): which section is shown, and by which places it
 //! is cut.
 
+use super::section::NotCollected;
 use utsushi_fb::rect::*;
 use utsushi_ipc::reader::{CollectedDamage, Collection};
 use vstd::prelude::*;
@@ -13,9 +14,8 @@ pub trait ArrangedSection {
     /// frame changes only by [`Self::collect`], from this section.
     spec fn made_for(&self) -> (u32, FrameSize);
 
-    /// Collects under the mutex (L-10). `None`: the mutex was abandoned or the
-    /// wait failed.
-    fn collect(&mut self) -> (r: Option<Collection>)
+    /// Collects under the mutex (L-10).
+    fn collect(&mut self) -> (r: Result<Collection, NotCollected>)
         ensures
             final(self).made_for() == old(self).made_for(),
     ;
@@ -76,8 +76,8 @@ pub enum Signal {
     Full,
     /// These have.
     Rects(Vec<Rect>),
-    /// The section could not be collected from.
-    Lost,
+    /// The section could not be collected from, for this reason (L-10).
+    Lost(NotCollected),
 }
 
 verus! {
@@ -272,15 +272,18 @@ impl<S: ArrangedSection> Sections<S> {
                     // Of the section that is shown: there is no newer one.
                     Signal::Full | Signal::Rects(_) => after == before && before.next is None
                         && before.shown is Some,
-                    Signal::Lost => after.next is None && after.shown == detached(before.shown),
+                    Signal::Lost(_) => after.next is None && after.shown == detached(before.shown),
                 }
             }),
     )]
     pub fn signal(&mut self) -> Signal {
         if let Some(mut next) = self.next.take() {
-            let Some(collection) = next.section.collect() else {
-                self.ended();
-                return Signal::Lost;
+            let collection = match next.section.collect() {
+                Ok(c) => c,
+                Err(why) => {
+                    self.ended();
+                    return Signal::Lost(why);
+                }
             };
             // The service never writes the sequence number, and the section
             // starts at 0; the helper's publishes advance it. 0 means that the
@@ -306,11 +309,11 @@ impl<S: ArrangedSection> Sections<S> {
             None => return Signal::Nothing,
         };
         match collection {
-            None => {
+            Err(why) => {
                 self.ended();
-                Signal::Lost
+                Signal::Lost(why)
             }
-            Some(c) => match c.damage {
+            Ok(c) => match c.damage {
                 CollectedDamage::Full => Signal::Full,
                 CollectedDamage::Rects(rects) => {
                     if rects.len() == 0 {
