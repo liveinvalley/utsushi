@@ -134,6 +134,11 @@ impl Binding {
         self.bound
     }
 
+    #[verus_spec(r => ensures r == self@.clients)]
+    pub(crate) fn clients(&self) -> usize {
+        self.clients
+    }
+
     /// The registry has changed. `true`: the clients move.
     #[verus_spec(r =>
         requires
