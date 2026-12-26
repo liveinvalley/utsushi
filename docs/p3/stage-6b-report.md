@@ -118,6 +118,15 @@ The first run in CI failed where the container passed: `service_payload_decode` 
 
 They stay in `verus!`, since the attribute form does not take them (ADR-018): `Incoming::receive`, `Listeners::tell`, `make` and `arrivals`, `holds`, and `Guesses::end` and `is_open`. `Incoming::new` has no loop; it is there for its ghost fields. The methods of the traits `PipeMessage` and `Deliver` stand with their `spec fn`s.
 
+### What CI showed for pull request 2
+
+Run 51894132242: all five jobs green. The service logs of both runners were read:
+
+- **The helper killed by the test and the frozen helper** gave the same lines as before: `code=0x1` and a new helper after about 1 s; one fault, `Stalled`, and a new helper after about 2 s.
+- **The end**: the last helper exits 104 to 125 ms after `stopping`, with code 0.
+- **`the section cannot be read`** appears in no log: the killed helper was again not writing a picture. So the new lines of item 5 have been seen only in the tests.
+- **Item 3**: only the console session exists there. No binding moved between two sessions in the service; the tests with a fake helper cover that.
+
 ### Not verified
 
 - Nothing of pull request 2 has run on a real machine; stage 7 does that.
