@@ -65,8 +65,7 @@ pub struct Manager {
     arranged: Vec<Place>,
     /// Takes the place of `outputs` once the threads of those have ended.
     next: Option<Plan>,
-    /// Capture was failing before the present threads: the first of them that
-    /// captures says that it has recovered.
+    /// Capture was failing: the next threads say so when they have recovered.
     failing: bool,
     desktop: Attached,
     /// The last error of reading the outputs, logged once.
