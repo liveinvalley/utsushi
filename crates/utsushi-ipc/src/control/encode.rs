@@ -8,6 +8,7 @@
 use super::*;
 use crate::bytes::*;
 use utsushi_fb::cursor::PointerShapeType;
+use utsushi_fb::rect::Rect;
 use vstd::prelude::*;
 
 /// Appends the frame header of a message of type `t` with `len` bytes of
@@ -96,7 +97,6 @@ fn encode_arranged(m: &HelperMessage, out: &mut Vec<u8>) {
         arrangement,
         width,
         height,
-        primary,
         outputs,
     } = m
     {
@@ -109,7 +109,6 @@ fn encode_arranged(m: &HelperMessage, out: &mut Vec<u8>) {
         push_u32(out, *arrangement);
         push_u32(out, *width);
         push_u32(out, *height);
-        push_u32(out, *primary);
         push_output_places(out, outputs.as_slice());
         proof! { assert(out@ =~= before + helper_encoding(*m)); }
     }
@@ -362,7 +361,7 @@ fn encode_service_connection_closed(m: &ServiceMessage, out: &mut Vec<u8>) {
 verus! {
 
 /// Appends the outputs of an `Arranged`.
-fn push_output_places(out: &mut Vec<u8>, outputs: &[OutputPlace])
+fn push_output_places(out: &mut Vec<u8>, outputs: &[Rect])
     ensures
         final(out)@ == old(out)@ + output_places_bytes(outputs@),
 {
@@ -379,11 +378,10 @@ fn push_output_places(out: &mut Vec<u8>, outputs: &[OutputPlace])
     {
         let o = outputs[i];
         let ghost start = out@;
-        push_u32(out, o.number);
-        push_u32(out, o.at.x);
-        push_u32(out, o.at.y);
-        push_u32(out, o.at.w);
-        push_u32(out, o.at.h);
+        push_u32(out, o.x);
+        push_u32(out, o.y);
+        push_u32(out, o.w);
+        push_u32(out, o.h);
         proof {
             let done = outputs@.take(i as int + 1);
             assert(done.drop_last() =~= outputs@.take(i as int));

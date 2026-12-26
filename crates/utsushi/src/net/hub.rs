@@ -19,7 +19,8 @@ use tracing::{Span, debug, info, warn};
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::damage::{ConnectionDamage, Update};
 use utsushi_fb::frame::FrameRef;
-use utsushi_fb::rect::FrameSize;
+use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_os::service::monitor::{Monitor, part};
 
 use super::input::ConnectionId;
 use super::source::{CursorShape, FrameSource, MAX_FRAME_DIMENSION, SourceEvent};
@@ -51,6 +52,8 @@ pub(crate) enum CursorUpdate {
 /// What one connection takes in one critical section.
 pub(crate) struct Taken {
     pub(crate) frame: Arc<Frame>,
+    /// What the listener shows of it. `None`: it has no such output.
+    pub(crate) part: Option<Rect>,
     pub(crate) cursor: Option<CursorUpdate>,
     pub(crate) update: Update,
 }
@@ -63,6 +66,8 @@ struct Client {
 
 struct State {
     frame: Arc<Frame>,
+    /// The places of the outputs in `frame`: they change only together.
+    outputs: Vec<Rect>,
     /// The source has shown a picture: `frame` is not only what it starts
     /// with.
     picture: bool,
@@ -92,6 +97,7 @@ impl FrameHub {
     pub fn spawn(source: impl FrameSource) -> io::Result<Arc<Self>> {
         let hub = Arc::new(Self::new(
             Arc::new(copy_of(&source.frame())),
+            source.outputs(),
             source.has_picture(),
         ));
         let pump = Arc::clone(&hub);
@@ -104,13 +110,15 @@ impl FrameHub {
 
     /// A hub without a source: this frame, for good, and no cursor.
     pub(crate) fn still(frame: Arc<Frame>) -> Arc<Self> {
-        Arc::new(Self::new(frame, true))
+        let whole = vec![frame.size().full()];
+        Arc::new(Self::new(frame, whole, true))
     }
 
-    fn new(frame: Arc<Frame>, picture: bool) -> Self {
+    fn new(frame: Arc<Frame>, outputs: Vec<Rect>, picture: bool) -> Self {
         Self {
             state: Mutex::new(State {
                 frame,
+                outputs,
                 picture,
                 cursor: None,
                 cursor_visible: true,
@@ -128,14 +136,15 @@ impl FrameHub {
 
     fn run(&self, mut source: impl FrameSource) {
         while let Some(event) = source.next_event() {
-            self.apply(&source.frame(), event, source.has_picture());
+            let (outputs, picture) = (source.outputs(), source.has_picture());
+            self.apply(&source.frame(), outputs, event, picture);
         }
         info!("frame source ended; the last frame stays");
     }
 
-    /// Applies one event; `frame` is the source frame after it, and `picture`
-    /// says whether that is a picture.
-    fn apply(&self, frame: &FrameRef<'_>, event: SourceEvent, picture: bool) {
+    /// Applies one event; `frame` is the source frame after it, `outputs` are
+    /// the places in it, and `picture` says whether it is a picture.
+    fn apply(&self, frame: &FrameRef<'_>, outputs: Vec<Rect>, event: SourceEvent, picture: bool) {
         let mut state = self.lock();
         state.picture = picture;
         match event {
@@ -150,7 +159,7 @@ impl FrameHub {
                         height = frame.size().height,
                         "frame event with a new size; treated as a size change"
                     );
-                    Self::resize(&mut state, frame);
+                    Self::resize(&mut state, frame, outputs);
                     return;
                 }
                 debug!(moves = moves.len(), dirty = dirty.len(), "frame");
@@ -166,7 +175,7 @@ impl FrameHub {
                     client.notify.notify_one();
                 }
             }
-            SourceEvent::SizeChanged => Self::resize(&mut state, frame),
+            SourceEvent::SizeChanged => Self::resize(&mut state, frame, outputs),
             SourceEvent::CursorShape(shape) => {
                 debug!(
                     width = shape.info.width,
@@ -185,15 +194,17 @@ impl FrameHub {
         }
     }
 
-    fn resize(state: &mut State, frame: &FrameRef<'_>) {
+    fn resize(state: &mut State, frame: &FrameRef<'_>, outputs: Vec<Rect>) {
         let copy = copy_of(frame);
         let size = copy.size();
         info!(
             width = size.width,
             height = size.height,
+            outputs = outputs.len(),
             "frame size changed"
         );
         state.frame = Arc::new(copy);
+        state.outputs = outputs;
         for client in state.clients.values_mut() {
             client.damage.on_resize(size);
             client.notify.notify_one();
@@ -210,6 +221,13 @@ impl FrameHub {
     /// The current frame size.
     pub fn size(&self) -> FrameSize {
         self.lock().frame.size()
+    }
+
+    /// What a listener with this `monitor` shows of the frame. `None`: there is
+    /// no such output.
+    pub(crate) fn part(&self, monitor: Monitor) -> Option<Rect> {
+        let state = self.lock();
+        part(monitor, state.frame.size(), &state.outputs)
     }
 
     /// False until the source has shown its first picture.
@@ -261,10 +279,12 @@ impl FrameHub {
     }
 
     /// Takes everything pending for the connection, with the frame it refers
-    /// to. A cursor change is taken only if `cursor` is set.
-    pub(crate) fn take(&self, id: ConnectionId, cursor: bool) -> Option<Taken> {
+    /// to and the part of it that `monitor` names. A cursor change is taken only
+    /// if `cursor` is set.
+    pub(crate) fn take(&self, id: ConnectionId, monitor: Monitor, cursor: bool) -> Option<Taken> {
         let mut state = self.lock();
         let frame = Arc::clone(&state.frame);
+        let part = part(monitor, frame.size(), &state.outputs);
         let current = if state.cursor_visible {
             state.cursor.clone().map(CursorUpdate::Shape)
         } else {
@@ -279,6 +299,7 @@ impl FrameHub {
         };
         Some(Taken {
             frame,
+            part,
             cursor,
             update: client.damage.take_update(),
         })

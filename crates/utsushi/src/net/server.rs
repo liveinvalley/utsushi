@@ -15,6 +15,7 @@ use utsushi_rfb::failure::{FailureTracker, Source};
 use super::input::{ConnectionId, ConnectionIds};
 use super::seat::{Bound, Stills};
 use super::{connection, handshake};
+use crate::config::Monitor;
 
 /// `--max-clients` default.
 pub const DEFAULT_MAX_CLIENTS: usize = 8;
@@ -34,19 +35,22 @@ pub struct ServerConfig {
     pub max_clients: usize,
     /// Sources whose failed authentications are never recorded.
     pub trusted_sources: Vec<IpAddr>,
+    /// Which outputs of the session the clients see.
+    pub monitor: Monitor,
     /// Log every key event. The log then contains typed text.
     pub log_keys: bool,
 }
 
 impl ServerConfig {
     /// The defaults of the command line: name `utsushi`, 8 clients, no trusted
-    /// source, no key log.
+    /// source, all outputs, no key log.
     pub fn new(password: Vec<u8>) -> Self {
         Self {
             password,
             name: "utsushi".into(),
             max_clients: DEFAULT_MAX_CLIENTS,
             trusted_sources: Vec::new(),
+            monitor: Monitor::All,
             log_keys: false,
         }
     }

@@ -25,6 +25,7 @@ pub enum Input {
     Key(ConnectionId, u32, bool),
     ExtendedKey(ConnectionId, u32, u32, bool),
     Pointer(ConnectionId, u16, u16, u8),
+    Released(ConnectionId),
     Closed(ConnectionId),
 }
 
@@ -64,6 +65,10 @@ impl InputSink for RecordingSink {
 
     fn pointer(&self, conn: ConnectionId, x: u16, y: u16, buttons: u8) {
         self.push(Input::Pointer(conn, x, y, buttons));
+    }
+
+    fn release(&self, conn: ConnectionId) {
+        self.push(Input::Released(conn));
     }
 
     fn connection_closed(&self, conn: ConnectionId) {
@@ -139,10 +144,19 @@ pub async fn start_with(
 
 /// Starts a server on a loopback port with the given binding.
 pub async fn start_bound(config: ServerConfig, bound: Arc<dyn Bound>) -> SocketAddr {
+    start_sharing(config, bound, Arc::new(ConnectionIds::new())).await
+}
+
+/// The same for one of several listeners, which share the ids as those of the
+/// service do.
+pub async fn start_sharing(
+    config: ServerConfig,
+    bound: Arc<dyn Bound>,
+    ids: Arc<ConnectionIds>,
+) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let ids = Arc::new(ConnectionIds::new());
         serve(listener, config, ids, bound).await.unwrap();
     });
     addr

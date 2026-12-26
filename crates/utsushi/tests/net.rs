@@ -538,6 +538,7 @@ impl utsushi::net::InputSink for PanickingSink {
     }
     fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
     fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
+    fn release(&self, _: ConnectionId) {}
     fn connection_closed(&self, conn: ConnectionId) {
         self.0.lock().unwrap().push(conn);
     }
@@ -600,6 +601,7 @@ impl utsushi::net::InputSink for Logged {
     }
     fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
     fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
+    fn release(&self, _: ConnectionId) {}
     fn connection_closed(&self, _: ConnectionId) {
         self.log("closed");
     }

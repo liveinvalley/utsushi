@@ -71,6 +71,10 @@ for m in sorted(modules):
 ' "$1"
 }
 
+# Crates without the mark hold nothing to verify, and Verus must not build them
+# either: a trait of a marked crate may have a `spec fn`, which exists only in
+# the Verus build and which their implementations of it do not have.
+not_verus=()
 exclude=()
 partly=()
 kani_packages=()
@@ -78,6 +82,7 @@ pending=()
 pending_kani=()
 pending_verus=()
 while read -r name is_verus is_pending is_partly; do
+  if [ "$is_verus" = 0 ]; then not_verus+=(--exclude "$name"); fi
   if [ "$is_pending" = 1 ]; then
     pending+=("$name")
     exclude+=(--exclude "$name")
@@ -95,7 +100,7 @@ echo "== Verus"
 # proofs; `focus` verifies the packages named, but not vstd.
 command=verify
 if [ "$(( ${#pending[@]} + ${#partly[@]} ))" -gt 0 ]; then command=focus; fi
-verus_exclude=("${exclude[@]}")
+verus_exclude=("${exclude[@]}" "${not_verus[@]}")
 for name in "${partly[@]}"; do verus_exclude+=(--exclude "$name"); done
 cargo verus "$command" --workspace "${verus_exclude[@]}" --locked --check-toolchain --target-dir target/verus
 for name in "${partly[@]}"; do

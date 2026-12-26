@@ -16,6 +16,10 @@ pub struct Mapped {
     memory: RawSection,
 }
 
+// SAFETY: a view belongs to the process, not to the thread that mapped it, and
+// `Mapped` is the only owner of the two pointers.
+unsafe impl Send for Mapped {}
+
 impl Mapped {
     /// Maps `len` bytes of a section. The handle is closed on return: the
     /// view keeps the section.

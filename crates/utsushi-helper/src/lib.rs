@@ -4,20 +4,21 @@
 //!
 //! [`process`] is the helper's main; [`capture`] and [`input`] are P1's
 //! modules, adapted. Windows only: what they decide is in the verified
-//! `utsushi-os`, which builds and is tested on every platform. [`pending`], what
-//! is still to be published, builds everywhere too.
+//! `utsushi-os`, which builds and is tested on every platform. What several
+//! outputs need builds everywhere too: [`outputs`] and [`crew`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(windows)]
 pub mod capture;
+pub mod crew;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
 pub mod input;
-pub mod pending;
+pub mod outputs;
 #[cfg(windows)]
 pub mod process;
 

@@ -64,7 +64,7 @@ Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes o
 |---:|---|---|---|---:|
 | 1 | `Hello` | codec version `u32` (3), session id `u32`, process id `u32` | fixed | 12 |
 | 2 | `Pong` | heartbeat counter `u64` | fixed | 8 |
-| 3 | `Arranged` | arrangement, width, height, primary (`u32` each), then the outputs, 20 bytes each: number, x, y, w, h (`u32` each) | 16 + 20 × *n*, *n* in 1..=16 | 336 |
+| 3 | `Arranged` | arrangement, width, height (`u32` each), then the outputs, the primary first, 16 bytes each: x, y, w, h (`u32` each) | 12 + 16 × *n*, *n* in 1..=16 | 268 |
 | 4 | `BackendChanged` | `u32`: 0 DXGI, 1 GDI | fixed | 4 |
 | 5 | `DesktopSwitched` | `u32`: 0 default, 1 Winlogon, 2 other | fixed | 4 |
 | 6 | `CursorShape` | shape type `u32` (DXGI value 1, 2 or 4), width, height, pitch, hot x, hot y (`u32` each), then the shape buffer | 24 + buffer | 24 + 262 144 |

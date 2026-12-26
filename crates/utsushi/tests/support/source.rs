@@ -45,6 +45,19 @@ impl Model {
         }
     }
 
+    /// The part of the picture in `r`, by itself.
+    pub fn part(&self, r: Rect) -> Self {
+        let mut pixels = Vec::new();
+        for y in r.y..r.y + r.h {
+            pixels.extend(&self.pixels[self.offset(r.x, y)..][..r.w as usize * 4]);
+        }
+        Self {
+            width: r.w,
+            height: r.h,
+            pixels,
+        }
+    }
+
     /// Copies `src` to `(dx, dy)` as if through a temporary buffer.
     pub fn copy(&mut self, src: Rect, dx: u32, dy: u32) {
         let old = self.pixels.clone();
@@ -78,6 +91,10 @@ impl FrameSource for SyntheticSource {
             self.model.width as usize * 4,
         )
         .expect("valid model")
+    }
+
+    fn outputs(&self) -> Vec<Rect> {
+        vec![self.size().full()]
     }
 
     fn next_event(&mut self) -> Option<SourceEvent> {

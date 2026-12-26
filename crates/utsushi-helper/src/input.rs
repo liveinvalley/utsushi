@@ -28,7 +28,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::capture::{Geometry, Place};
+use crate::capture::{Geometry, Place, gdi};
 use crate::desktop::Attached;
 
 /// Commands the queue holds: some seconds of a client's input (P2
@@ -179,15 +179,7 @@ impl InputOs for WinInput {
     }
 
     fn virtual_desktop(&self) -> Place {
-        // SAFETY: no preconditions.
-        let metric = |index| unsafe { GetSystemMetrics(index) };
-        let size = |index| u32::try_from(metric(index)).unwrap_or(0);
-        Place {
-            left: metric(SM_XVIRTUALSCREEN),
-            top: metric(SM_YVIRTUALSCREEN),
-            width: size(SM_CXVIRTUALSCREEN),
-            height: size(SM_CYVIRTUALSCREEN),
-        }
+        gdi::virtual_screen()
     }
 }
 

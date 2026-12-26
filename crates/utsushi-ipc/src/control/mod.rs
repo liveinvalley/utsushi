@@ -56,11 +56,11 @@ pub const MAX_OUTPUTS: usize = 16;
 
 /// Bytes of an `Arranged` payload before the outputs.
 #[verus_verify]
-pub const ARRANGED_FIXED: usize = 16;
+pub const ARRANGED_FIXED: usize = 12;
 
 /// Bytes of one output of an `Arranged`.
 #[verus_verify]
-pub const OUTPUT_PLACE_LEN: usize = 20;
+pub const OUTPUT_PLACE_LEN: usize = 16;
 
 /// The longest message of either direction: a `CursorShape` with the longest
 /// buffer.
@@ -120,16 +120,6 @@ pub struct HeldKey {
     pub shortcut: bool,
 }
 
-/// An output in the frame.
-#[verus_verify]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutputPlace {
-    /// What `monitor = <index>` of a listener names (P3 specifications §9.2).
-    pub number: u32,
-    /// Its place in the frame, upright.
-    pub at: Rect,
-}
-
 verus! {
 
 /// Helper to service. Type numbers in brackets.
@@ -141,16 +131,17 @@ pub enum HelperMessage {
     Pong { counter: u64 },
     /// \[3\] The frame is made anew: its size, and the place of each output
     /// in it. Sent before the first picture, and at every change of the size
-    /// or of a place. The helper then publishes nothing until it has the
+    /// or of the list. The helper then publishes nothing until it has the
     /// section made for it: the `Section` with the same `arrangement`.
     Arranged {
         /// The helper's own count of its `Arranged` messages.
         arrangement: u32,
         width: u32,
         height: u32,
-        /// The primary output: its index in `outputs`, not its number.
-        primary: u32,
-        outputs: Vec<OutputPlace>,
+        /// The place of each output, upright. The index is what `monitor` of a
+        /// listener names; the primary output is the first (P3 specifications
+        /// §9.2).
+        outputs: Vec<Rect>,
     },
     /// \[4\]
     BackendChanged(Backend),
@@ -259,14 +250,13 @@ pub open spec fn helper_type(m: HelperMessage) -> int {
 }
 
 /// One output of `Arranged`: `OUTPUT_PLACE_LEN` bytes.
-pub open spec fn output_place_bytes(o: OutputPlace) -> Seq<u8> {
-    crate::bytes::le32(o.number as int) + crate::bytes::le32(o.at.x as int) + crate::bytes::le32(
-        o.at.y as int,
-    ) + crate::bytes::le32(o.at.w as int) + crate::bytes::le32(o.at.h as int)
+pub open spec fn output_place_bytes(o: Rect) -> Seq<u8> {
+    crate::bytes::le32(o.x as int) + crate::bytes::le32(o.y as int) + crate::bytes::le32(o.w as int)
+        + crate::bytes::le32(o.h as int)
 }
 
 /// The outputs of `Arranged`, one after another.
-pub open spec fn output_places_bytes(outputs: Seq<OutputPlace>) -> Seq<u8>
+pub open spec fn output_places_bytes(outputs: Seq<Rect>) -> Seq<u8>
     decreases outputs.len(),
 {
     if outputs.len() == 0 {
@@ -282,10 +272,9 @@ pub open spec fn helper_payload(m: HelperMessage) -> Seq<u8> {
             codec_version as int,
         ) + crate::bytes::le32(session_id as int) + crate::bytes::le32(process_id as int),
         HelperMessage::Pong { counter } => crate::bytes::le64(counter as int),
-        HelperMessage::Arranged { arrangement, width, height, primary, outputs } =>
+        HelperMessage::Arranged { arrangement, width, height, outputs } =>
             crate::bytes::le32(arrangement as int) + crate::bytes::le32(width as int)
-            + crate::bytes::le32(height as int) + crate::bytes::le32(primary as int)
-            + output_places_bytes(outputs@),
+            + crate::bytes::le32(height as int) + output_places_bytes(outputs@),
         HelperMessage::BackendChanged(b) => crate::bytes::le32(backend_code(b)),
         HelperMessage::DesktopSwitched(d) => crate::bytes::le32(desktop_code(d)),
         HelperMessage::CursorShape { info, buffer } => crate::bytes::le32(
@@ -423,34 +412,21 @@ pub open spec fn service_limit(t: int) -> int {
 
 /// What an `Arranged` may say. So whoever has decoded one can cut its frame by
 /// any place in it without a further check.
-pub open spec fn arranged_valid(
-    size: FrameSize,
-    primary: int,
-    outputs: Seq<OutputPlace>,
-) -> bool {
+pub open spec fn arranged_valid(size: FrameSize, outputs: Seq<Rect>) -> bool {
     // A size that a section can have.
     &&& crate::layout::valid_side(size.width as int)
     &&& crate::layout::valid_side(size.height as int)
-    &&& outputs.len() <= MAX_OUTPUTS
-    // So there is an output.
-    &&& 0 <= primary < outputs.len()
+    // The primary output is always there.
+    &&& 1 <= outputs.len() <= MAX_OUTPUTS
     &&& forall|i: int|
-        0 <= i < outputs.len() ==> !empty((#[trigger] outputs[i]).at) && inside_frame(
-            outputs[i].at,
-            size,
-        )
-    // The numbers rise, so none comes twice.
-    &&& forall|i: int, j: int|
-        0 <= i < j < outputs.len() ==> (#[trigger] outputs[i]).number < (
-        #[trigger] outputs[j]).number
+        0 <= i < outputs.len() ==> !empty(#[trigger] outputs[i]) && inside_frame(outputs[i], size)
 }
 
 /// `m` is within the limits, so that it can be sent.
 pub open spec fn helper_valid(m: HelperMessage) -> bool {
     match m {
-        HelperMessage::Arranged { width, height, primary, outputs, .. } => arranged_valid(
+        HelperMessage::Arranged { width, height, outputs, .. } => arranged_valid(
             FrameSize { width, height },
-            primary as int,
             outputs@,
         ),
         HelperMessage::CursorShape { buffer, .. } => buffer@.len() <= MAX_CURSOR_BUFFER,
@@ -477,17 +453,15 @@ pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool
                 arrangement: a1,
                 width: w1,
                 height: h1,
-                primary: p1,
                 outputs: o1,
             },
             HelperMessage::Arranged {
                 arrangement: a2,
                 width: w2,
                 height: h2,
-                primary: p2,
                 outputs: o2,
             },
-        ) => a1 == a2 && w1 == w2 && h1 == h2 && p1 == p2 && o1@ == o2@,
+        ) => a1 == a2 && w1 == w2 && h1 == h2 && o1@ == o2@,
         (
             HelperMessage::CursorShape { info: i1, buffer: b1 },
             HelperMessage::CursorShape { info: i2, buffer: b2 },

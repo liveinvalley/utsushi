@@ -12,11 +12,11 @@ publish.workspace = true
 tracing = "0.1"
 utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
+utsushi-os = { path = "../utsushi-os" }
 
 [target.'cfg(windows)'.dependencies]
 utsushi = { path = "../utsushi" }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
-utsushi-os = { path = "../utsushi-os" }
 windows = { version = "=0.101.0", features = [
     "Wdk_Foundation",
     "Win32_Graphics_Direct3D",
@@ -35,5 +35,4 @@ windows = { version = "=0.101.0", features = [
 
 [dev-dependencies]
 utsushi = { path = "../utsushi" }
-utsushi-os = { path = "../utsushi-os" }
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -1,51 +1,43 @@
-//! The capture thread's output in the helper process: it keeps the captured
-//! picture, publishes what changed into the section through `utsushi-ipc`'s
-//! writer, and advances the heartbeat (P2 instruction §3.1 and §3.3).
+//! What the capture threads share in the helper process: the frame of all
+//! outputs, and the section it is published into (P2 instruction §3.1, P3
+//! specifications §6 and §9). What may be published, where to, and when, is
+//! decided by the verified `utsushi_os::helper::pending` (M-1, N-1 to N-3).
 //!
-//! It waits on nothing but the section's mutex. Messages to the service go
-//! into the outbound queue, which never blocks; if it is full, the service
-//! has stopped reading and the helper exits (specifications §4 reading 18).
+//! A capture thread waits on nothing but the lock of this state, whose holder
+//! waits on nothing but the section's mutex. Messages to the service go into
+//! the outbound queue, which never blocks; if it is full, the service has
+//! stopped reading and the helper exits (P2 specifications §4 reading 18).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 use utsushi::helper::{Outbox, Sent};
-use utsushi_fb::damage::Move;
-use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{Backend, Desktop, HelperMessage, MAX_CURSOR_BUFFER, OutputPlace};
+use utsushi::net::CursorShape;
+use utsushi_fb::frame::FrameRef;
+use utsushi_ipc::control::{Backend, Desktop, HelperMessage, MAX_CURSOR_BUFFER, MAX_LOG_TEXT};
 use utsushi_ipc::layout::{
     GENERATION_OFFSET, HEIGHT_OFFSET, LAYOUT_VERSION, Layout, MAGIC, MAGIC_OFFSET, VERSION_OFFSET,
     WIDTH_OFFSET,
 };
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::writer::SectionWriter;
+use utsushi_os::helper::capture::Picture;
+use utsushi_os::helper::pending::{NoArrangement, Pending, Shot};
+use utsushi_os::service::os::Millis;
 
 use super::handles::{self, Event, Mutex};
 use super::section::Mapped;
-use super::{EXIT_QUEUE_FULL, exit};
-use crate::capture::{self, Halt, Msg, Output, TICK_INTERVAL};
+use super::{EXIT_NUMBERS, EXIT_QUEUE_FULL, exit};
+use crate::capture::{self, Geometry, Halt, Place, Sink, TICK_INTERVAL};
+use crate::crew::{Beats, Pointer};
 use crate::input::InputCounts;
-use crate::pending::{Pending, Publish};
+use crate::outputs::Plan;
 
 /// How often the summary line is logged.
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(10);
-
-/// What the reader thread passes to the capture thread.
-pub enum Command {
-    Section {
-        handle: u64,
-        generation: u32,
-        width: u32,
-        height: u32,
-    },
-    StartCapture,
-    StopCapture,
-    RequestFull,
-    Shutdown,
-}
 
 /// Queues a message to the service; exits if the queue is full.
 pub fn push(outbox: &Outbox<HelperMessage>, message: HelperMessage) {
@@ -54,11 +46,21 @@ pub fn push(outbox: &Outbox<HelperMessage>, message: HelperMessage) {
     }
 }
 
+/// A section as the service's message describes it.
+pub struct NewSection {
+    pub handle: u64,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub arrangement: u32,
+}
+
 /// The section the helper publishes into.
 struct Target {
     mapped: Mapped,
     writer: SectionWriter,
-    layout: Layout,
+    /// The `Arranged` it was made for.
+    arrangement: u32,
 }
 
 /// Counts for the summary line.
@@ -69,110 +71,170 @@ struct Counts {
     moves: u64,
 }
 
-pub struct Publisher {
-    commands: Receiver<Command>,
+/// What the threads read without the lock.
+#[derive(Default)]
+pub struct Flags {
+    /// Capture is wanted.
+    wanted: AtomicBool,
+    /// A capture thread asks for the outputs to be read again.
+    look: AtomicBool,
+}
+
+impl Flags {
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::Acquire)
+    }
+
+    /// Whether a thread has asked since the last call.
+    pub fn take_look(&self) -> bool {
+        self.look.swap(false, Ordering::AcqRel)
+    }
+}
+
+pub struct State {
     outbox: Arc<Outbox<HelperMessage>>,
-    heartbeat: Arc<AtomicU64>,
+    flags: Arc<Flags>,
     mutex: Mutex,
     event: Event,
     pending: Pending,
+    /// None after an `Arranged`, until the section for it comes.
     target: Option<Target>,
-    /// The size last reported with `Arranged`.
-    reported: Option<FrameSize>,
-    /// How many `Arranged` were sent.
+    /// The number of the last `Arranged`.
     arrangement: u32,
+    /// The frame's place on the virtual desktop by the last `Arranged`. The
+    /// pointer goes by it from the first publish on.
+    place: Option<Place>,
+    geometry: Geometry,
     /// Between `StartCapture` and `StopCapture`.
     capturing: bool,
-    /// No picture has been published yet: capture runs until one has, so
-    /// that the service knows the screen before the first client connects.
+    /// Not every output has had a picture published yet: capture runs until
+    /// then, so that the service knows the screen before the first client
+    /// connects.
     first: bool,
-    closed: bool,
+    /// Each output's.
+    backends: Vec<Option<capture::Backend>>,
+    pointer: Pointer,
+    // What the service was told last. Every capture thread sees the same
+    // desktop and the same pointer shape.
+    backend: Option<capture::Backend>,
+    desktop: Option<Desktop>,
+    shape: Option<CursorShape>,
     counts: Counts,
     /// The injection thread's, for the summary line.
     input: Arc<InputCounts>,
     summary_at: Instant,
+    start: Instant,
 }
 
-impl Publisher {
+impl State {
     pub fn new(
-        commands: Receiver<Command>,
         outbox: Arc<Outbox<HelperMessage>>,
-        heartbeat: Arc<AtomicU64>,
+        flags: Arc<Flags>,
         mutex: Mutex,
         event: Event,
+        geometry: Geometry,
         input: Arc<InputCounts>,
     ) -> Self {
-        Self {
-            commands,
+        let state = Self {
             outbox,
-            heartbeat,
+            flags,
             mutex,
             event,
-            pending: Pending::default(),
+            pending: Pending::new(),
             target: None,
-            reported: None,
             arrangement: 0,
+            place: None,
+            geometry,
             capturing: false,
             first: true,
-            closed: false,
+            backends: Vec::new(),
+            pointer: Pointer::default(),
+            backend: None,
+            desktop: None,
+            shape: None,
             counts: Counts::default(),
             input,
             summary_at: Instant::now() + SUMMARY_INTERVAL,
-        }
+            start: Instant::now(),
+        };
+        state.set_wanted();
+        state
     }
 
     fn push(&self, message: HelperMessage) {
         push(&self.outbox, message);
     }
 
-    fn wanted(&self) -> bool {
-        self.capturing || self.first
+    fn now(&self) -> Millis {
+        self.start.elapsed().as_millis() as Millis
     }
 
-    fn beat(&self) {
-        self.heartbeat.fetch_add(1, Ordering::Release);
+    fn set_wanted(&self) {
+        let wanted = self.capturing || self.first;
+        self.flags.wanted.store(wanted, Ordering::Release);
     }
 
-    fn command(&mut self, command: Command) {
-        match command {
-            Command::Section {
-                handle,
-                generation,
-                width,
-                height,
-            } => self.open(handle, generation, width, height),
-            Command::StartCapture => {
-                debug!("start capture");
-                self.capturing = true;
-            }
-            Command::StopCapture => {
-                debug!("stop capture");
-                self.capturing = false;
-            }
-            Command::RequestFull => self.pending.everything(),
-            Command::Shutdown => self.closed = true,
-        }
+    pub fn capture(&mut self, on: bool) {
+        self.capturing = on;
+        self.set_wanted();
     }
 
-    /// Takes the commands that have arrived, without waiting.
-    fn commands(&mut self) {
-        loop {
-            match self.commands.try_recv() {
-                Ok(c) => self.command(c),
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    return;
-                }
+    pub fn everything(&mut self) {
+        self.pending.everything();
+    }
+
+    /// The outputs have new places: tells the service, which makes a section
+    /// for them. At once, so that the section is there when the pictures are.
+    pub fn arrange(&mut self, plan: &Plan) {
+        let places: Vec<Place> = plan.outputs.iter().map(|o| o.place).collect();
+        let now = self.now();
+        let arrangement = match self.pending.arrange(&places, now) {
+            Ok(n) => n,
+            // `plan` has arranged the same places.
+            Err(NoArrangement::NoFrame) => {
+                warn!("the outputs do not fit in one frame");
+                return;
             }
-        }
+            Err(NoArrangement::NumbersUsedUp) => {
+                warn!("the numbers of the arrangements are used up");
+                exit(EXIT_NUMBERS);
+            }
+        };
+        let size = plan.arrangement.size();
+        info!(
+            width = size.width,
+            height = size.height,
+            arrangement,
+            outputs = places.len(),
+            "screen size"
+        );
+        // It is for the places before.
+        self.target = None;
+        self.arrangement = arrangement;
+        self.place = Some(plan.place());
+        self.push(HelperMessage::Arranged {
+            arrangement,
+            width: size.width,
+            height: size.height,
+            outputs: plan.arrangement.at().to_vec(),
+        });
+    }
+
+    /// There are new capture threads.
+    pub fn new_crew(&mut self, outputs: usize) {
+        self.backends = vec![None; outputs];
+        self.pointer.arrange(outputs);
     }
 
     /// Maps a section the service handed over, and checks its header.
-    fn open(&mut self, handle: u64, generation: u32, width: u32, height: u32) {
-        // A section for an older size is of no use, and neither is the
-        // previous section once this one is here.
-        self.target = None;
+    pub fn open(&mut self, new: &NewSection) {
+        let &NewSection {
+            handle,
+            generation,
+            width,
+            height,
+            arrangement,
+        } = new;
         // Owned from here on, so that every path closes it.
         let section = match handles::section(handle) {
             Ok(h) => h,
@@ -181,11 +243,16 @@ impl Publisher {
                 return;
             }
         };
-        let Some(layout) = Layout::new(width, height) else {
-            self.error(
-                0,
-                format!("section of a size out of range: {width}x{height}"),
-            );
+        if arrangement != self.arrangement {
+            debug!(generation, arrangement, "section for older places");
+            return;
+        }
+        // The previous section is of no use once this one is here.
+        self.target = None;
+        let size = self.pending.frame().map(|f| f.arrangement().size());
+        let layout = Layout::new(width, height).filter(|l| Some(l.size()) == size);
+        let Some(layout) = layout else {
+            self.error(0, format!("section of another size: {width}x{height}"));
             return;
         };
         let mut mapped = match Mapped::open(section, layout.section_size()) {
@@ -213,11 +280,11 @@ impl Publisher {
             );
             return;
         }
-        info!(generation, width, height, "section mapped");
+        info!(generation, width, height, arrangement, "section mapped");
         self.target = Some(Target {
             mapped,
             writer: SectionWriter::new(layout),
-            layout,
+            arrangement,
         });
         self.pending.everything();
         self.publish();
@@ -228,18 +295,26 @@ impl Publisher {
     fn error(&self, code: u32, text: String) {
         warn!("{text}");
         let mut text = text.into_bytes();
-        text.truncate(utsushi_ipc::control::MAX_LOG_TEXT);
+        text.truncate(MAX_LOG_TEXT);
         self.push(HelperMessage::Error { code, text });
     }
 
-    /// Publishes what is pending, if anything is and there is a section of the
-    /// picture's size. A black first picture stays pending for a while.
+    /// Publishes what is pending and may be published now.
     fn publish(&mut self) {
-        let section = self.target.as_ref().map(|t| t.layout.size());
-        let Some(Publish { frame, dirty }) = self.pending.take(section, Instant::now()) else {
+        let section = self.target.as_ref().map(|t| t.arrangement);
+        let now = self.now();
+        let dirty = self.pending.take(section, now);
+        self.log_released();
+        let Some(dirty) = dirty else {
             return;
         };
-        let Some(target) = &mut self.target else {
+        let (Some(target), Some(composed)) = (&mut self.target, self.pending.frame()) else {
+            return;
+        };
+        let size = composed.arrangement().size();
+        let stride = size.width as usize * 4;
+        // Always `Some`: the frame is packed, and not empty.
+        let Some(frame) = FrameRef::new(composed.pixels(), size, stride) else {
             return;
         };
         let mem = target.mapped.memory();
@@ -249,10 +324,51 @@ impl Publisher {
             return;
         }
         self.event.set();
-        self.first = false;
         self.counts.publishes += 1;
         self.counts.rects += dirty.len() as u64;
-        self.pending.published();
+        let Some(done) = self.pending.published() else {
+            return;
+        };
+        if done.first
+            && let Some(place) = self.place
+        {
+            self.geometry.set(place);
+        }
+        if done.complete && self.first {
+            self.first = false;
+            self.set_wanted();
+        }
+    }
+
+    /// Design §17 item 8.
+    fn log_released(&mut self) {
+        for r in self.pending.released() {
+            let ended_by = if r.by_time {
+                "the time limit"
+            } else {
+                "the next picture"
+            };
+            info!(
+                held_ms = r.held_ms,
+                ended_by = %ended_by,
+                number = r.output,
+                "black first picture was held back"
+            );
+        }
+    }
+
+    /// What needs no picture to happen: a publish that was not possible before,
+    /// the end of a hold, a pointer hidden on every output, the summary.
+    pub fn tick(&mut self) {
+        self.publish();
+        if self.pointer.tick() {
+            self.push(HelperMessage::CursorPos {
+                x: 0,
+                y: 0,
+                visible: false,
+            });
+        }
+        self.summary();
     }
 
     fn summary(&mut self) {
@@ -275,115 +391,67 @@ impl Publisher {
         }
     }
 
-    fn halt(&self) -> Result<(), Halt> {
-        if self.closed {
-            Err(Halt::Closed)
-        } else if !self.wanted() {
-            Err(Halt::Pause)
-        } else {
-            Ok(())
+    fn draw(&mut self, output: usize, shot: &Shot, first: bool) -> Result<bool, Halt> {
+        let now = self.now();
+        let held = self.pending.draw(output, shot, first, now);
+        let held = held.map_err(|_| Halt::Refused)?;
+        if let Picture::Partial { moves, .. } = &shot.picture {
+            // Moves become damage (ADR-007, amended 2026-12-21).
+            self.counts.moves += moves.len() as u64;
         }
-    }
-}
-
-impl Output for Publisher {
-    fn send(&mut self, msg: Msg) -> Result<(), Halt> {
-        match msg {
-            Msg::Picture {
-                size,
-                pixels,
-                black_first,
-            } => {
-                let now = Instant::now();
-                self.pending.picture(size, pixels, black_first, now);
-                // At once, also if the picture is held back: the section is
-                // then there when it is published.
-                if self.reported != Some(size) {
-                    info!(width = size.width, height = size.height, "screen size");
-                    self.reported = Some(size);
-                    self.arrangement = self.arrangement.wrapping_add(1);
-                    self.push(HelperMessage::Arranged {
-                        arrangement: self.arrangement,
-                        width: size.width,
-                        height: size.height,
-                        primary: 0,
-                        outputs: vec![OutputPlace {
-                            number: 0,
-                            at: size.full(),
-                        }],
-                    });
-                }
-                self.publish();
-            }
-            Msg::Frame {
-                moves,
-                dirty,
-                patches,
-            } => {
-                // Moves become damage (ADR-007, amended 2026-12-21).
-                self.counts.moves += moves.len() as u64;
-                let rects: Vec<Rect> = moves.iter().map(Move::dst).chain(dirty).collect();
-                self.pending.change(rects, &patches, Instant::now());
-                self.publish();
-            }
-            Msg::Cursor(shape) => {
-                if shape.buffer.len() <= MAX_CURSOR_BUFFER {
-                    self.push(HelperMessage::CursorShape {
-                        info: shape.info,
-                        buffer: shape.buffer,
-                    });
-                } else {
-                    // The cursor keeps its previous shape (§3.1).
-                    debug!(
-                        bytes = shape.buffer.len(),
-                        "cursor shape too large; not sent"
-                    );
-                }
-            }
-            Msg::Position { x, y, visible } => {
-                self.push(HelperMessage::CursorPos { x, y, visible });
-            }
-        }
-        self.tick()
-    }
-
-    fn tick(&mut self) -> Result<(), Halt> {
-        self.beat();
-        self.commands();
-        // What could not be published before, and a black first picture whose
-        // time is over.
         self.publish();
-        self.summary();
-        self.halt()
+        Ok(held)
     }
 
-    fn idle(&mut self) -> Result<(), Halt> {
-        loop {
-            self.beat();
-            if self.closed {
-                return Err(Halt::Closed);
-            }
-            if self.wanted() {
-                return Ok(());
-            }
-            match self.commands.recv_timeout(TICK_INTERVAL) {
-                Ok(c) => self.command(c),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => self.closed = true,
-            }
-            // A section can arrive while idle; it gets the last picture. And
-            // the time of a black first picture can end.
-            self.publish();
-            // The last client's releases may be refused after it has left.
-            self.summary();
+    fn cursor(&mut self, shape: CursorShape) {
+        if self.shape.as_ref() == Some(&shape) {
+            return;
         }
+        if shape.buffer.len() > MAX_CURSOR_BUFFER {
+            // The cursor keeps its previous shape (P2 instruction §3.1).
+            debug!(
+                bytes = shape.buffer.len(),
+                "cursor shape too large; not sent"
+            );
+            return;
+        }
+        self.push(HelperMessage::CursorShape {
+            info: shape.info,
+            buffer: shape.buffer.clone(),
+        });
+        self.shape = Some(shape);
     }
 
-    fn backend(&mut self, backend: capture::Backend) {
-        self.push(HelperMessage::BackendChanged(match backend {
-            capture::Backend::Dxgi => Backend::Dxgi,
-            capture::Backend::Gdi => Backend::Gdi,
-        }));
+    /// `x` and `y` are on the output.
+    fn position(&mut self, output: usize, x: i32, y: i32, visible: bool) {
+        if !self.pointer.says(output, visible) {
+            return;
+        }
+        let at = self.pending.frame().map(|f| f.arrangement().at());
+        let Some(&at) = at.and_then(|at| at.get(output)) else {
+            return;
+        };
+        self.push(HelperMessage::CursorPos {
+            // At most 16 384 each.
+            x: x.saturating_add(at.x as i32),
+            y: y.saturating_add(at.y as i32),
+            visible: self.pointer.is_visible(),
+        });
+    }
+
+    /// The service knows one back end: GDI if any output needs it.
+    fn backend(&mut self, output: usize, backend: capture::Backend) {
+        if let Some(b) = self.backends.get_mut(output) {
+            *b = Some(backend);
+        }
+        let gdi = self.backends.contains(&Some(capture::Backend::Gdi));
+        let all = if gdi { capture::Backend::Gdi } else { backend };
+        if self.backend.replace(all) != Some(all) {
+            self.push(HelperMessage::BackendChanged(match all {
+                capture::Backend::Dxgi => Backend::Dxgi,
+                capture::Backend::Gdi => Backend::Gdi,
+            }));
+        }
     }
 
     fn desktop(&mut self, name: &str) {
@@ -394,6 +462,86 @@ impl Output for Publisher {
         } else {
             Desktop::Other
         };
-        self.push(HelperMessage::DesktopSwitched(desktop));
+        if self.desktop.replace(desktop) != Some(desktop) {
+            self.push(HelperMessage::DesktopSwitched(desktop));
+        }
+    }
+}
+
+/// The state, and what is read without its lock.
+#[derive(Clone)]
+pub struct Shared {
+    state: Arc<std::sync::Mutex<State>>,
+    pub flags: Arc<Flags>,
+}
+
+impl Shared {
+    pub fn new(state: State) -> Self {
+        Self {
+            flags: Arc::clone(&state.flags),
+            state: Arc::new(std::sync::Mutex::new(state)),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic ends the process, so it is never poisoned.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The sink of one output's capture thread.
+pub struct Feed {
+    pub shared: Shared,
+    /// The output's number.
+    pub output: usize,
+    pub beats: Beats,
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Sink for Feed {
+    fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt> {
+        let held = self.shared.lock().draw(self.output, &shot, first)?;
+        self.tick()?;
+        Ok(held)
+    }
+
+    fn cursor(&mut self, shape: CursorShape) {
+        self.shared.lock().cursor(shape);
+    }
+
+    fn position(&mut self, x: i32, y: i32, visible: bool) {
+        self.shared.lock().position(self.output, x, y, visible);
+    }
+
+    fn tick(&mut self) -> Result<(), Halt> {
+        self.beats.fetch_add(1, Ordering::Release);
+        if self.stop.load(Ordering::Acquire) {
+            Err(Halt::Closed)
+        } else if !self.shared.flags.wanted() {
+            Err(Halt::Pause)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn idle(&mut self) -> Result<(), Halt> {
+        loop {
+            match self.tick() {
+                Err(Halt::Pause) => thread::park_timeout(TICK_INTERVAL),
+                other => return other,
+            }
+        }
+    }
+
+    fn look(&mut self) {
+        self.shared.flags.look.store(true, Ordering::Release);
+    }
+
+    fn backend(&mut self, backend: capture::Backend) {
+        self.shared.lock().backend(self.output, backend);
+    }
+
+    fn desktop(&mut self, name: &str) {
+        self.shared.lock().desktop(name);
     }
 }

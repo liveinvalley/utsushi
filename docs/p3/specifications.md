@@ -2,7 +2,7 @@
 
 Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 changed four places of the supervisor's text, with the Owner's approval (§5.5), and moved the new text of `utsushi-os` to its final place.
 
-Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs. For approval by the Owner. The rest is unchanged.
+Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). For approval by the Owner. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -246,13 +246,13 @@ The control message that P3 instruction §3.7 asks for. The formal text is in `u
 
 | Message | Change |
 |---|---|
-| `Arranged` (helper → service, type 3) | Takes the place of `Resized`. The size of the frame, the place of each output in it, and which one is the primary. `arrangement` is the helper's own count of these messages. |
+| `Arranged` (helper → service, type 3) | Takes the place of `Resized`. The size of the frame, and the place of each output in it, the primary output first. `arrangement` is the helper's own count of these messages. |
 | `Section` (service → helper, type 1) | *Added* `arrangement`: the `Arranged` that the section was made for |
 | `CODEC_VERSION` | 3. A helper with another version is ended, as before. Service and helper are installed together. |
 
 **One generation, one arrangement:**
 
-1. The helper sends `Arranged` before its first picture and whenever the size or any place changes, also if the size of the box stays the same. From then on it publishes nothing until it has the section for it.
+1. The helper sends `Arranged` before its first picture and whenever the size or the list of the outputs changes, also if the size of the box stays the same, or if only another output became the primary. From then on it publishes nothing until it has the section for it.
 2. The service makes a new section with a new generation for every `Arranged`. It keeps the places together with that section, and cuts the frame of a section only by them.
 3. The helper publishes into a section only if its `arrangement` is that of the last `Arranged` it sent. It closes any other.
 
@@ -272,23 +272,21 @@ The size told such sections apart until now; here it does not. Counting the sect
 
 - a width or height outside 1..=16384;
 - no output, or more than `MAX_OUTPUTS` = 16;
-- an output that is empty or not inside the frame;
-- a primary that is not in the list;
-- numbers that do not rise from one output to the next.
+- an output that is empty or not inside the frame.
 
 So the service can cut by any place it has received without a further check. Not refused: outputs that overlap, and a frame larger than its outputs need. Neither can harm the service. `arranged` (H-2) says that the helper's frame is no larger than needed.
 
-**C-1 to C-3** keep their words and their `ensures`. They are proved for the new messages. Rules 1 to 3 are not formal text: they join two processes and code outside Verus. Stage 6 tests them.
+**C-1 to C-3** keep their words and their `ensures`. They are proved for the new messages. Rules 1 to 3 become properties of their own, M-1 to M-4 (§9.5): each side's rule is proved over the code that keeps it, and a lemma joins the two sides.
 
 ### 9.2 Readings
 
 Continues §8.
 
-36. **What a number means**: the outputs are numbered from 0, from left to right by their left edge, and from top to bottom where the left edges are equal. The number does not depend on which output is the primary.
-37. **A number is part of the message**, and not the index in the list. When only the primary output is sent (readings 34 and 38), it keeps its number. Otherwise `monitor = 0` would then show another monitor than before.
+36. **What a number means**: 0 is the primary output. The others follow from 1, from left to right by their left edge, and from top to bottom where the left edges are equal. So another primary output changes the numbers, and with three or more outputs a removed one moves those after it. The helper logs the numbers and the places at every arrangement.
+37. **A number is the index in the list** of `Arranged`; the message has no field for it. When only the primary output is sent (readings 34 and 38), it is still number 0.
 38. **At most 16 outputs.** With more, the helper does as in reading 34: the primary output only, and a line in the log. One capture thread runs for each output, so there has to be some limit.
-39. **The primary output** is the one whose top left corner is the origin of the virtual desktop; if none is, the first in the list. This is P1's rule. There is always one, so `monitor = "primary"` always shows something.
-40. **A listener whose number no output has** shows the placeholder, and input to it is dropped, as for a listener bound to no session (instruction §3.3). The binding stays. The output is shown when an arrangement has the number again. The log names the listener, once for each time.
+39. **The primary output** is the one whose top left corner is the origin of the virtual desktop; if none is, the first that DXGI lists. This is P1's rule. It is the first in the message, which has no field for it either. There is always one, so `monitor = "primary"` always shows something.
+40. **A listener whose number no output has** shows the placeholder, and input to it is dropped, as for a listener bound to no session (instruction §3.3). What the connection holds in the session is released at the change. The binding stays, and the connection still counts, so that capture goes on and the output is shown when an arrangement has the number again. The log says so once for each connection and time, without the value of `monitor`.
 41. **No output at all** (an RDP session without a client) is not an arrangement: the helper sends nothing and the last picture stays (instruction §3.4).
 42. **Rotation is not in the message.** The places are upright, and only the helper turns pictures.
 43. **A pointer event during a change** can be computed from the old places and carried out by the new ones, for as long as the new section takes. A change of resolution has the same gap today.
@@ -297,12 +295,87 @@ Continues §8.
 
 | Question | Proposed | Instead | Why not |
 |---|---|---|---|
-| What a number means | position | the order in which DXGI lists the outputs | "EnumOutputs first returns the output on which the desktop primary is displayed […] then returns other outputs" ([EnumOutputs](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiadapter-enumoutputs)). So 0 would always be the primary, which has a name already, and no page gives the order of the others. The price of position: a monitor added on the left moves the numbers. |
+| What a number means | 0 is the primary, then by position | the order in which DXGI lists the outputs | "EnumOutputs first returns the output on which the desktop primary is displayed […] then returns other outputs" ([EnumOutputs](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiadapter-enumoutputs)). So 0 is the primary there too, but no page gives the order of the others. |
+| | | position alone | A monitor added on the left of the primary would move every number, 0 too. |
 | A number that no output has | placeholder | the primary output | The listener would show a screen that its configuration does not name. |
 | | | refuse at the start | The outputs are not known then, and they change. |
-| Number of outputs | 16 | 64 | Nothing in the format prevents it: `Arranged` would have at most 1296 bytes. For RDP it cannot be needed: "the maximum allowed is 16" ([TS_UD_CS_MONITOR](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/a8029f8e-01e1-4f19-af67-bcad5bdef624)). For a console session, no page read gives a limit. |
+| Number of outputs | 16 | 64 | Nothing in the format prevents it: `Arranged` would have at most 1036 bytes. For RDP it cannot be needed: "the maximum allowed is 16" ([TS_UD_CS_MONITOR](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/a8029f8e-01e1-4f19-af67-bcad5bdef624)). For a console session, no page read gives a limit. |
+| Rules 1 to 3 | proved, each side by itself, and joined by a lemma (§9.5) | tests only | The rules matter when two changes fall together, which a test meets only if somebody has thought of that order. |
+| | | a model of both processes beside the code | Nothing ties a model to the code that runs (ADR-019). Here only the joining lemma is a model, over the contracts of the code. |
 | The message | `Arranged` in the place of `Resized` | `Resized` stays, and a second message has the places | Between the two, the service would have a size without places. |
 
 ### 9.4 Added to `helper/outputs.rs`
 
 The approved text gives no way to read the size and the places out of an `Arrangement`, so the helper could not fill the message. Added: `Arrangement::size`, `Arrangement::at` and `Composed::arrangement`. Each returns the field of the view of the same name. The approved text there does not change.
+
+### 9.5 Properties of stage 6
+
+**The words were approved by the Owner on 2026-12-25**, after an adversarial review that changed N-1 to N-3. The formal text is in the code named below and is approved before the proofs (ADR-015). Tool: Verus, since both groups are about sequences of operations on state (design §14.3).
+
+#### One generation, one arrangement
+
+| Id | Side | Property |
+|---|---|---|
+| M-1 | Helper | A picture is published into a section only if the section's `arrangement` is that of the last `Arranged` sent, and the picture was drawn by the places of that `Arranged`. After an `Arranged` is sent, nothing is published until such a section is there. No two `Arranged` of one helper have the same number. |
+| M-2 | Service | The places kept with a section are those of the `Arranged` it was made for, and `Section` names that `Arranged`. The frame shown and the places shown belong to the same section after every event; they change only together. |
+| M-3 | Service | The part of the frame that a listener shows is the whole frame, or the place of the output that its `monitor` names; if there is no such output, there is no part. A part is not empty and lies inside the frame. A pointer position inside the part is moved by the part's corner; one beyond it goes to the part's edge. The result lies inside the part, and nothing overflows. |
+| M-4 | Both | From M-1, M-2 and the order of the messages: whatever changes of the outputs fall together, a frame that the service shows from a section was drawn by the places it is cut by. |
+
+- **M-4 is a lemma** over a history of messages. It takes from the pipe that messages arrive in order and unchanged (C-3), and that `Section` may be replaced in its slot by a newer one. It does not take that every `Section` arrives.
+- **M-1 needs numbers that do not repeat.** A count that wraps would name an old section again. When the numbers are used up, the helper ends, as the service does when its helper ids are (P2 specifications §7.2, reading 26).
+- **A helper that lies** breaks M-4, and nothing else: the service cuts by places that the codec has checked, so M-3 holds for any helper that sends valid messages.
+
+#### Nothing captured is lost before it is published
+
+This is the gap between H-2, which ends with the damage of the frame, and I-4, which begins with what the writer is given. "The service has a pixel" means: the last successful publish into the present section wrote its present value.
+
+| Id | Property |
+|---|---|
+| N-1 | After every call, each pixel of the helper's frame that the service does not have is in the damage to be published, or everything is to be published. A new arrangement, and with it a new section, makes it everything. A request for everything makes it the place of every output: between them the frame is black since the first publish. |
+| N-2 | What is given out for a publish is the present frame with all of that damage, but for the outputs of N-3. It **is** given out whenever the section is that of the last `Arranged`, there is such damage, and the arrangement has been published before or is ready. An arrangement is ready when every output has a picture that is not held, or when at least one has and 1 s has passed since the first arrangement that has not been published. The damage is dropped only when the publish is reported as done; after one that failed it is still there. So with the writer's contract, the section equals the frame after each publish, but for that damage which N-3 keeps back. |
+| N-3 | A black first picture holds back its own output, and no other. While it does, no damage of that output is given out, by no call; it stays in the damage to be published. The hold ends with the next picture of that output, or with the first call at least 1 s after it began; a second black picture does not prolong it, nor does a new arrangement. The first publish of an arrangement has the whole frame, so an output that is held then is black in it: there is no earlier picture of it at that place. |
+
+- **What does not fit is refused**, by a check when it runs, and not by a `requires`: the callers are outside Verus, and the pictures of GDI do not come from the capture that H-2 covers, so nobody would notice a broken `requires`. A picture is refused exactly if it is not `picture_ok`, is not of the size of the output's place, or is a change of an output that has no whole picture. What is refused is lost, so from then on changes of that output are refused until a whole picture comes. The caller then reads the outputs again and starts a new duplication.
+- **Time** is a number of milliseconds that the caller passes, as in `service/os.rs`. The hold ends at a call, so real time stays outside.
+
+#### Where the code goes
+
+| Code | Before | Place |
+|---|---|---|
+| What the helper may publish, and into which section (M-1) | `Publisher`, `utsushi-helper/src/process/publish.rs` | `utsushi-os/src/helper/`, beside `outputs.rs` |
+| What is not published yet, and the hold (N-1 to N-3) | `Pending`, `utsushi-helper/src/pending.rs` | the same place, over `Composed` |
+| Which section is shown, with which places (M-2) | `SectionSource`, `utsushi/src/helper/source.rs` | `utsushi-os/src/service/` |
+| The part of a listener, and the pointer in it (M-3) | `utsushi/src/net/part.rs` | the same place as M-2 |
+
+It is the code that runs, as ADR-019 asks. No proof escape is added.
+
+M-1 and N-1 to N-3 are one type, since both are about the number of the arrangement. The type of `monitor` moves to `utsushi-os` with M-3, because that crate cannot use `utsushi`.
+
+**The formal text** (for approval; the proofs follow):
+
+| Id | File in `utsushi-os/src` | Text |
+|---|---|---|
+| M-1 | `helper/pending.rs` | `Pending::arrange` (a new number each time, frame by these places), `due` (first two lines), `shown_at` (the places stay) |
+| M-2 | `service/shown.rs` | `sections_ok`, and the `ensures` of `Sections::arranged`, `signal` and `ended` |
+| M-3 | `service/monitor.rs` | `named`, `moved`, and the `ensures` of `part` and `on_frame` |
+| M-4 | `arranged.rs` | `Step`, `allowed`, `after`, `lemma_cut_as_drawn` |
+| N-1 | `helper/pending.rs` | `pending_ok`, with `nothing_lost` and `written`; `accepted` for what is refused |
+| N-2 | `helper/pending.rs` | `due`, `ready`, `given`, and the `ensures` of `take` and `published` |
+| N-3 | `helper/pending.rs` | `held`, `held_since`, `carries`, and `given` |
+
+How it expresses the words:
+
+- **The section's pixels** are a record for the proofs (`PendingView::has`). `published` sets it to what the writer writes by its contract. That the writer ran is the caller's word.
+- **A picture that comes between `take` and `published`** is not taken for published: only the damage that `take` gave out is dropped, and `written` uses the frame as it was then.
+- **More than 256 rectangles** of one output become its whole place, so that the list stays short while nothing can be published. N-1 allows damage that is too large, never too small.
+- **Whether a picture is black** is decided inside (`black`). The caller only says that it is the first one of a duplication.
+- The contracts of private functions are not part of the approval.
+
+**What stays outside, and is tested:**
+
+- the calls between these parts: that the writer is given what N-2 gives out, under the mutex; that a publish is reported as done only if the writer ran; that every `Arranged` and `Section` goes through the code of M-1 and M-2;
+- the hub: that it takes the frame and the places of one event under one lock, and each connection its part and its frame in one step;
+- which index an output gets, and that the heartbeat stands still if any capture thread does (§6);
+- that the helper maps pointer positions by the new places only from the first publish of an arrangement on. Until then the client sees the frame before. What is under way at that moment is reading 43.
+
+**If the proofs hold up stage 6**, M and N may follow it, with the Owner's approval. The structure above is made in stage 6 in any case, so that no code is written twice.

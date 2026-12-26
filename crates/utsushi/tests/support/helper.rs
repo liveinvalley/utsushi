@@ -16,7 +16,7 @@ use utsushi::helper::{
 use utsushi::net::{FrameHub, FrameSource, SourceEvent};
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, OutputPlace, ServiceMessage};
+use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
 use utsushi_ipc::layout::{COUNT_OFFSET, DAMAGE_OFFSET, Layout, PIXELS_OFFSET};
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::reader::{Collection, SectionReader};
@@ -194,6 +194,10 @@ impl<S: FrameSource> FrameSource for Observed<S> {
         self.inner.frame()
     }
 
+    fn outputs(&self) -> Vec<Rect> {
+        self.inner.outputs()
+    }
+
     fn has_picture(&self) -> bool {
         self.inner.has_picture()
     }
@@ -264,11 +268,7 @@ pub fn arranged(width: u32, height: u32) -> HelperMessage {
         arrangement: 1,
         width,
         height,
-        primary: 0,
-        outputs: vec![OutputPlace {
-            number: 0,
-            at: Rect::new(0, 0, width, height),
-        }],
+        outputs: vec![Rect::new(0, 0, width, height)],
     }
 }
 
@@ -505,6 +505,54 @@ impl FakeHelper {
         let generation = self.take_section();
         self.publish(&[]);
         generation
+    }
+
+    /// The outputs change: a new model of the box of `outputs`, with its gaps
+    /// black, and `Arranged` number `arrangement`. Nothing is published yet.
+    pub fn arrange(&mut self, arrangement: u32, outputs: &[Rect]) {
+        self.t += 1;
+        let width = outputs.iter().map(|r| r.x + r.w).max().unwrap();
+        let height = outputs.iter().map(|r| r.y + r.h).max().unwrap();
+        self.model = Model::new(width, height, 0);
+        self.model.pixels.fill(0);
+        for r in outputs {
+            self.t += 1;
+            self.model.paint(*r, self.t);
+        }
+        self.say(HelperMessage::Arranged {
+            arrangement,
+            width,
+            height,
+            outputs: outputs.to_vec(),
+        });
+    }
+
+    /// Receives until the `Section` for this arrangement, and opens it.
+    pub fn wait_for_section(&mut self, wanted: u32) {
+        loop {
+            // Others may be of another size.
+            if let ServiceMessage::Section {
+                handle,
+                generation,
+                width,
+                height,
+                arrangement,
+            } = self.recv()
+                && arrangement == wanted
+            {
+                let mem = Arc::clone(&self.registry.lock().unwrap()[&handle]);
+                let layout = Layout::new(width, height).unwrap();
+                self.section = Some((mem, SectionWriter::new(layout), generation));
+                return;
+            }
+        }
+    }
+
+    /// Repaints `r` and publishes it.
+    pub fn paint(&mut self, r: Rect) {
+        self.t += 1;
+        self.model.paint(r, self.t);
+        self.publish(&[r]);
     }
 
     /// Dies in the middle of a write: under the lock it writes garbage into

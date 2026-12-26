@@ -5,10 +5,13 @@
 //! - **main**, the pipe's reader: decodes the service's messages and hands
 //!   them on without waiting (rule 1): `Ping` puts a `Pong` into the
 //!   outbound slot (rule 4), input goes to the injection queue, the rest to
-//!   the capture thread's command queue. A full queue ends the helper.
+//!   the manager's command queue. A full queue ends the helper.
 //! - **writer**: sends the outbound queue, the slot first.
-//! - **capture**: captures into the section and advances the heartbeat
-//!   (§3.3); it never writes a pipe.
+//! - **manager**: carries out the commands, runs the capture threads and
+//!   advances the heartbeat (§3.3).
+//! - **capture 0**, **capture 1**, …: one for each output (P3 instruction
+//!   §3.7); they capture into the one frame and the section, and never write a
+//!   pipe.
 //! - **input**: injects (§3.5).
 //!
 //! The helper exits on `Shutdown`, when its input pipe closes, and on any
@@ -16,6 +19,7 @@
 
 mod handles;
 mod log;
+mod manage;
 mod publish;
 mod section;
 
@@ -32,13 +36,14 @@ use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
-use crate::capture::{self, Geometry};
+use crate::capture::Geometry;
 use crate::input::{Command as InputCommand, InputCounts, InputThread};
-use publish::{Command, Publisher, push};
+use manage::{Command, Manager};
+use publish::{Flags, NewSection, Shared, State, push};
 
 /// A bad command line, or a handle of the wrong kind.
 pub const EXIT_USAGE: u8 = 2;
-/// A queue to the service, to the capture thread or to the injection thread
+/// A queue to the service, to the manager or to the injection thread
 /// was full: the other side is stuck or flooding (§3.4 rule 1).
 pub const EXIT_QUEUE_FULL: u8 = 3;
 /// The service sent bytes that are not a message.
@@ -47,8 +52,10 @@ pub const EXIT_INVALID: u8 = 4;
 pub const EXIT_PIPE: u8 = 5;
 /// A thread could not be started.
 pub const EXIT_THREAD: u8 = 6;
+/// The numbers of the arrangements are used up (P3 specifications §9.5, M-1).
+pub const EXIT_NUMBERS: u8 = 7;
 
-/// Messages the capture thread may have waiting: the service sends a few at
+/// Messages the manager may have waiting: the service sends a few at
 /// a time.
 const COMMAND_QUEUE: usize = 64;
 
@@ -133,10 +140,13 @@ pub fn main() -> ExitCode {
     };
     let heartbeat = Arc::new(AtomicU64::new(0));
     let (commands, received) = sync_channel(COMMAND_QUEUE);
-    let (out, beat) = (Arc::clone(&outbox), Arc::clone(&heartbeat));
-    spawn("capture", move || {
-        let mut publisher = Publisher::new(received, out, beat, mutex, event, input_counts);
-        capture::run(None, geometry, &mut publisher);
+    let flags = Arc::new(Flags::default());
+    let out = Arc::clone(&outbox);
+    let state = State::new(out, flags, mutex, event, geometry, input_counts);
+    let (shared, beat) = (Shared::new(state), Arc::clone(&heartbeat));
+    // Made on its own thread, which it attaches to desktops.
+    spawn("manager", move || {
+        Manager::new(shared, received, beat).run()
     });
 
     let mut shutdown = false;
@@ -180,11 +190,11 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn to_capture(commands: &SyncSender<Command>, c: Command) -> bool {
+fn to_manager(commands: &SyncSender<Command>, c: Command) -> bool {
     match commands.try_send(c) {
         Ok(()) => true,
         Err(TrySendError::Full(_)) => false,
-        // The capture thread has ended: the helper is ending.
+        // The manager has ended: the helper is ending.
         Err(TrySendError::Disconnected(_)) => true,
     }
 }
@@ -211,24 +221,23 @@ fn deliver(
             generation,
             width,
             height,
-            // The helper goes by it from P3 stage 6 on; the size is enough
-            // while there is one output.
-            arrangement: _,
-        } => to_capture(
+            arrangement,
+        } => to_manager(
             commands,
-            Command::Section {
+            Command::Section(NewSection {
                 handle,
                 generation,
                 width,
                 height,
-            },
+                arrangement,
+            }),
         ),
-        ServiceMessage::StartCapture => to_capture(commands, Command::StartCapture),
-        ServiceMessage::StopCapture => to_capture(commands, Command::StopCapture),
-        ServiceMessage::RequestFull => to_capture(commands, Command::RequestFull),
+        ServiceMessage::StartCapture => to_manager(commands, Command::StartCapture),
+        ServiceMessage::StopCapture => to_manager(commands, Command::StopCapture),
+        ServiceMessage::RequestFull => to_manager(commands, Command::RequestFull),
         ServiceMessage::Shutdown => {
             *shutdown = true;
-            let _ = to_capture(commands, Command::Shutdown);
+            let _ = to_manager(commands, Command::Shutdown);
             false
         }
         ServiceMessage::Key { .. }

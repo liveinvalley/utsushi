@@ -14,9 +14,7 @@ use utsushi::helper::{
 use utsushi::net::{ConnectionId, InputSink};
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::rect::Rect;
-use utsushi_ipc::control::{
-    CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, OutputPlace, ServiceMessage,
-};
+use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, ServiceMessage};
 use utsushi_ipc::layout::Layout;
 
 /// How long a thread may take to end once its peer has gone.
@@ -233,11 +231,7 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                         arrangement: resized,
                         width: 100 + resized,
                         height: 50,
-                        primary: 0,
-                        outputs: vec![OutputPlace {
-                            number: 0,
-                            at: Rect::new(0, 0, 100 + resized, 50),
-                        }],
+                        outputs: vec![Rect::new(0, 0, 100 + resized, 50)],
                     });
                 }
                 if shapes < SHAPES {

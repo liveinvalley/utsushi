@@ -9,26 +9,29 @@ use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_os::helper::capture::{
     Capture, CaptureError, DuplicationOs, FrameInfo, Picture, RawMove, RawRect,
 };
+use utsushi_os::helper::outputs::Rotation;
 use utsushi_os::service::os::OsError;
 use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90,
+    DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270,
 };
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{HRESULT, Interface};
 
 use super::Place;
 use crate::error::{Api, ApiError, Res};
+use crate::outputs;
 
 /// An output found by enumeration.
 pub struct Output {
     adapter: IDXGIAdapter1,
     output: IDXGIOutput,
     adapter_name: String,
-    name: String,
-    pub place: Place,
+    /// Its name and place.
+    pub is: outputs::Output,
 }
 
 fn text(wide: &[u16]) -> String {
@@ -45,6 +48,16 @@ fn place(r: &RECT) -> Place {
     }
 }
 
+/// `IDENTITY` and `UNSPECIFIED` are none.
+fn rotation(r: DXGI_MODE_ROTATION) -> Rotation {
+    match r {
+        DXGI_MODE_ROTATION_ROTATE90 => Rotation::Rotate90,
+        DXGI_MODE_ROTATION_ROTATE180 => Rotation::Rotate180,
+        DXGI_MODE_ROTATION_ROTATE270 => Rotation::Rotate270,
+        _ => Rotation::None,
+    }
+}
+
 /// `DXGI_ERROR_NOT_FOUND` ends an enumeration; anything else is an error.
 fn next<T>(result: windows::core::Result<T>, function: &'static str) -> Res<Option<T>> {
     match result {
@@ -57,49 +70,44 @@ fn next<T>(result: windows::core::Result<T>, function: &'static str) -> Res<Opti
     }
 }
 
-/// Output `index`, counting the outputs of every adapter in order; without an
-/// index, the primary output (the one whose top left corner is the origin of
-/// the virtual desktop), else the first. Enumerated from a new factory (an old
-/// one can be stale after a mode change). `DXGI_ERROR_NOT_FOUND` if there is no
-/// such output: design §7.1 treats that as "the session has no output".
-pub fn find(index: Option<u32>) -> Res<Output> {
-    let mut found: Option<Output> = None;
-    let mut seen = 0;
+/// The outputs that are part of the desktop, of every adapter, in the order of
+/// the enumeration. From a new factory: an old one can be stale after a mode
+/// change. None: design §7.1 treats that as "the session has no output".
+pub fn outputs() -> Res<Vec<Output>> {
+    let mut found = Vec::new();
     // SAFETY: COM calls on live objects.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().api("CreateDXGIFactory1")?;
         let mut a = 0;
         while let Some(adapter) = next(factory.EnumAdapters1(a), "IDXGIFactory1::EnumAdapters1")? {
+            let adapter_desc = adapter.GetDesc1().api("IDXGIAdapter1::GetDesc1")?;
             let mut o = 0;
             while let Some(output) = next(adapter.EnumOutputs(o), "IDXGIAdapter::EnumOutputs")? {
                 let desc = output.GetDesc().api("IDXGIOutput::GetDesc")?;
-                let place = place(&desc.DesktopCoordinates);
-                let wanted = match index {
-                    Some(i) => seen == i,
-                    None => found.is_none() || (place.left, place.top) == (0, 0),
-                };
-                if wanted {
-                    let adapter_desc = adapter.GetDesc1().api("IDXGIAdapter1::GetDesc1")?;
-                    let primary = (place.left, place.top) == (0, 0);
-                    found = Some(Output {
+                if desc.AttachedToDesktop.as_bool() {
+                    found.push(Output {
                         adapter: adapter.clone(),
                         output,
                         adapter_name: text(&adapter_desc.Description),
-                        name: text(&desc.DeviceName),
-                        place,
+                        is: outputs::Output {
+                            name: text(&desc.DeviceName),
+                            place: place(&desc.DesktopCoordinates),
+                        },
                     });
-                    if index.is_some() || primary {
-                        return Ok(found.take().expect("just set"));
-                    }
                 }
-                seen += 1;
                 o += 1;
             }
             a += 1;
         }
     }
+    Ok(found)
+}
+
+/// This output, if it is still at its place.
+pub fn find(wanted: &outputs::Output) -> Res<Output> {
+    let found = outputs()?.into_iter().find(|o| o.is == *wanted);
     found.ok_or(ApiError {
-        function: "(output not present)",
+        function: "(output not at its place)",
         code: DXGI_ERROR_NOT_FOUND,
     })
 }
@@ -116,6 +124,8 @@ pub struct Captured {
 /// and read, is decided by the verified [`Capture`] of `utsushi-os` (ADR-019).
 pub struct Duplication {
     capture: Capture<WinDuplication>,
+    /// How its pictures have to be turned.
+    pub rotation: Rotation,
 }
 
 impl Duplication {
@@ -173,22 +183,16 @@ impl Duplication {
         info!(
             method,
             adapter = %output.adapter_name,
-            output = %output.name,
-            left = output.place.left,
-            top = output.place.top,
+            output = %output.is.name,
+            left = output.is.place.left,
+            top = output.is.place.top,
             width = desc.ModeDesc.Width,
             height = desc.ModeDesc.Height,
+            rotation = desc.Rotation.0,
             "desktop duplication created"
         );
-        if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
-            && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
-        {
-            warn!(
-                rotation = desc.Rotation.0,
-                "the output is rotated; P1 sends the picture unrotated"
-            );
-        }
         Ok(Self {
+            rotation: rotation(desc.Rotation),
             capture: Capture::new(WinDuplication {
                 device,
                 context,

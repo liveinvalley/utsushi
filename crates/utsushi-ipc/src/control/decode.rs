@@ -184,21 +184,18 @@ spec fn helper_length_ok(t: int, len: int) -> bool {
 }
 
 /// Output `i` of the payload `p` of an `Arranged`.
-spec fn output_at(p: Seq<u8>, i: int) -> OutputPlace {
+spec fn output_at(p: Seq<u8>, i: int) -> Rect {
     let at = ARRANGED_FIXED + OUTPUT_PLACE_LEN * i;
-    OutputPlace {
-        number: le_u32(p, at) as u32,
-        at: Rect {
-            x: le_u32(p, at + 4) as u32,
-            y: le_u32(p, at + 8) as u32,
-            w: le_u32(p, at + 12) as u32,
-            h: le_u32(p, at + 16) as u32,
-        },
+    Rect {
+        x: le_u32(p, at) as u32,
+        y: le_u32(p, at + 4) as u32,
+        w: le_u32(p, at + 8) as u32,
+        h: le_u32(p, at + 12) as u32,
     }
 }
 
 /// The outputs of the payload `p` of an `Arranged`.
-spec fn outputs_of(p: Seq<u8>) -> Seq<OutputPlace> {
+spec fn outputs_of(p: Seq<u8>) -> Seq<Rect> {
     Seq::new(
         ((p.len() - ARRANGED_FIXED) / (OUTPUT_PLACE_LEN as int)) as nat,
         |i: int| output_at(p, i),
@@ -209,7 +206,6 @@ spec fn outputs_of(p: Seq<u8>) -> Seq<OutputPlace> {
 spec fn arranged_refused(p: Seq<u8>) -> bool {
     !arranged_valid(
         FrameSize { width: le_u32(p, 4) as u32, height: le_u32(p, 8) as u32 },
-        le_u32(p, 12),
         outputs_of(p),
     )
 }
@@ -451,11 +447,10 @@ spec fn helper_payload_reads(m: HelperMessage) -> bool {
             &&& le_u32(p, 8) == process_id
         },
         HelperMessage::Pong { counter } => le_u64(p, 0) == counter,
-        HelperMessage::Arranged { arrangement, width, height, primary, outputs } => {
+        HelperMessage::Arranged { arrangement, width, height, outputs } => {
             &&& le_u32(p, 0) == arrangement
             &&& le_u32(p, 4) == width
             &&& le_u32(p, 8) == height
-            &&& le_u32(p, 12) == primary
             &&& outputs_of(p) == outputs@
         },
         HelperMessage::BackendChanged(b) => le_u32(p, 0) == backend_code(b),
@@ -512,7 +507,7 @@ proof fn lemma_pong_payload(m: HelperMessage)
 }
 
 /// Each output of an `Arranged` takes `OUTPUT_PLACE_LEN` bytes.
-pub(super) proof fn lemma_output_places_len(outputs: Seq<OutputPlace>)
+pub(super) proof fn lemma_output_places_len(outputs: Seq<Rect>)
     ensures
         output_places_bytes(outputs).len() == OUTPUT_PLACE_LEN * outputs.len(),
     decreases outputs.len(),
@@ -524,7 +519,7 @@ pub(super) proof fn lemma_output_places_len(outputs: Seq<OutputPlace>)
 
 /// Output `i` of an `Arranged` lies at its place.
 #[verifier::spinoff_prover]
-proof fn lemma_output_place_at(outputs: Seq<OutputPlace>, i: int)
+proof fn lemma_output_place_at(outputs: Seq<Rect>, i: int)
     requires
         0 <= i < outputs.len(),
     ensures
@@ -551,7 +546,7 @@ proof fn lemma_output_place_at(outputs: Seq<OutputPlace>, i: int)
 
 /// What the bytes of an output read back as.
 #[verifier::spinoff_prover]
-proof fn lemma_output_place_reads(p: Seq<u8>, i: int, o: OutputPlace)
+proof fn lemma_output_place_reads(p: Seq<u8>, i: int, o: Rect)
     requires
         0 <= i,
         ARRANGED_FIXED + OUTPUT_PLACE_LEN * i + OUTPUT_PLACE_LEN <= p.len(),
@@ -564,11 +559,11 @@ proof fn lemma_output_place_reads(p: Seq<u8>, i: int, o: OutputPlace)
 {
     let at = ARRANGED_FIXED + OUTPUT_PLACE_LEN * i;
     let b = output_place_bytes(o);
-    let f = seq![o.number, o.at.x, o.at.y, o.at.w, o.at.h];
+    let f = seq![o.x, o.y, o.w, o.h];
     assert forall|j: int| 0 <= j < OUTPUT_PLACE_LEN implies #[trigger] p[at + j] == b[j] by {
         assert(p.subrange(at, at + OUTPUT_PLACE_LEN)[j] == p[at + j]);
     }
-    assert forall|k: int| 0 <= k < 5 implies le_u32(p, at + 4 * k) == #[trigger] f[k] by {
+    assert forall|k: int| 0 <= k < 4 implies le_u32(p, at + 4 * k) == #[trigger] f[k] by {
         let field = le32(f[k] as int);
         lemma_le32(f[k] as int);
         assert forall|j: int| 0 <= j < 4 implies #[trigger] p[at + 4 * k + j] == field[j] by {
@@ -576,8 +571,7 @@ proof fn lemma_output_place_reads(p: Seq<u8>, i: int, o: OutputPlace)
         }
         lemma_fields_at(p, at + 4 * k, field);
     }
-    assert(f[0] == o.number && f[1] == o.at.x && f[2] == o.at.y && f[3] == o.at.w && f[4]
-        == o.at.h);
+    assert(f[0] == o.x && f[1] == o.y && f[2] == o.w && f[3] == o.h);
 }
 
 #[verifier::spinoff_prover]
@@ -589,21 +583,19 @@ proof fn lemma_arranged_payload(m: HelperMessage)
         helper_payload_ok(m),
         helper_payload_reads(m),
 {
-    if let HelperMessage::Arranged { arrangement, width, height, primary, outputs } = m {
+    if let HelperMessage::Arranged { arrangement, width, height, outputs } = m {
         let p = helper_payload(m);
         let (a, b) = (le32(arrangement as int), le32(width as int));
-        let (c, d) = (le32(height as int), le32(primary as int));
+        let c = le32(height as int);
         let all = output_places_bytes(outputs@);
         lemma_le32(arrangement as int);
         lemma_le32(width as int);
         lemma_le32(height as int);
-        lemma_le32(primary as int);
         lemma_output_places_len(outputs@);
-        assert(p == a + b + c + d + all);
+        assert(p == a + b + c + all);
         lemma_fields_at(p, 0, a);
         lemma_fields_at(p, 4, b);
         lemma_fields_at(p, 8, c);
-        lemma_fields_at(p, 12, d);
         assert forall|i: int| 0 <= i < outputs@.len() implies #[trigger] output_at(p, i)
             == outputs@[i] by {
             let from = OUTPUT_PLACE_LEN * i;
@@ -1142,13 +1134,10 @@ fn decode_pong(p: &[u8]) -> Option<HelperMessage> {
 )]
 fn decode_arranged(p: &[u8]) -> Option<HelperMessage> {
     let (width, height) = (read_u32(p, 4), read_u32(p, 8));
-    let primary = read_u32(p, 12);
-    let n = (p.len() - ARRANGED_FIXED) / OUTPUT_PLACE_LEN;
     if width == 0
         || width > crate::layout::MAX_SECTION_SIDE
         || height == 0
         || height > crate::layout::MAX_SECTION_SIDE
-        || primary as usize >= n
     {
         return None;
     }
@@ -1157,7 +1146,6 @@ fn decode_arranged(p: &[u8]) -> Option<HelperMessage> {
         arrangement: read_u32(p, 0),
         width,
         height,
-        primary,
         outputs,
     };
     proof! { lemma_arranged_of(p@, m); }
@@ -1185,12 +1173,11 @@ proof fn lemma_output_place_of(p: Seq<u8>, i: int)
     lemma_le32_of(p, at + 4);
     lemma_le32_of(p, at + 8);
     lemma_le32_of(p, at + 12);
-    lemma_le32_of(p, at + 16);
     let o = output_at(p, i);
     assert(output_place_bytes(o) == p.subrange(at, at + 4) + p.subrange(at + 4, at + 8)
-        + p.subrange(at + 8, at + 12) + p.subrange(at + 12, at + 16) + p.subrange(at + 16, at + 20));
+        + p.subrange(at + 8, at + 12) + p.subrange(at + 12, at + 16));
     assert(p.subrange(at, at + 4) + p.subrange(at + 4, at + 8) + p.subrange(at + 8, at + 12)
-        + p.subrange(at + 12, at + 16) + p.subrange(at + 16, at + 20) =~= p.subrange(at, at + 20));
+        + p.subrange(at + 12, at + 16) =~= p.subrange(at, at + 16));
 }
 
 /// The payload `p` of an `Arranged` is the encoding of what is read there.
@@ -1198,11 +1185,10 @@ proof fn lemma_output_place_of(p: Seq<u8>, i: int)
 proof fn lemma_arranged_of(p: Seq<u8>, m: HelperMessage)
     requires
         p.len() >= ARRANGED_FIXED,
-        m matches HelperMessage::Arranged { arrangement, width, height, primary, outputs } && {
+        m matches HelperMessage::Arranged { arrangement, width, height, outputs } && {
             &&& arrangement == le_u32(p, 0)
             &&& width == le_u32(p, 4)
             &&& height == le_u32(p, 8)
-            &&& primary == le_u32(p, 12)
             &&& output_places_bytes(outputs@) == p.subrange(ARRANGED_FIXED as int, p.len() as int)
         },
     ensures
@@ -1214,17 +1200,15 @@ proof fn lemma_arranged_of(p: Seq<u8>, m: HelperMessage)
     lemma_le32_of(p, 0);
     lemma_le32_of(p, 4);
     lemma_le32_of(p, 8);
-    lemma_le32_of(p, 12);
-    let rest = p.subrange(16, p.len() as int);
-    assert(helper_payload(m) == p.subrange(0, 4) + p.subrange(4, 8) + p.subrange(8, 12)
-        + p.subrange(12, 16) + rest);
-    assert(p.subrange(0, 4) + p.subrange(4, 8) + p.subrange(8, 12) + p.subrange(12, 16) + rest
+    let rest = p.subrange(12, p.len() as int);
+    assert(helper_payload(m) == p.subrange(0, 4) + p.subrange(4, 8) + p.subrange(8, 12) + rest);
+    assert(p.subrange(0, 4) + p.subrange(4, 8) + p.subrange(8, 12) + rest
         =~= p);
 }
 
 /// One output more.
 #[verifier::spinoff_prover]
-proof fn lemma_output_places_push(outputs: Seq<OutputPlace>, p: Seq<u8>)
+proof fn lemma_output_places_push(outputs: Seq<Rect>, p: Seq<u8>)
     requires
         ARRANGED_FIXED + OUTPUT_PLACE_LEN * outputs.len() + OUTPUT_PLACE_LEN <= p.len(),
         output_places_bytes(outputs) == p.subrange(
@@ -1251,7 +1235,7 @@ proof fn lemma_output_places_push(outputs: Seq<OutputPlace>, p: Seq<u8>)
 }
 
 /// Output `i` of the payload `p` of an `Arranged`.
-fn read_output(p: &[u8], i: usize) -> (o: OutputPlace)
+fn read_output(p: &[u8], i: usize) -> (o: Rect)
     requires
         i < MAX_OUTPUTS,
         ARRANGED_FIXED + OUTPUT_PLACE_LEN * i + OUTPUT_PLACE_LEN <= p.len(),
@@ -1260,28 +1244,24 @@ fn read_output(p: &[u8], i: usize) -> (o: OutputPlace)
 {
     hide(le_u32);
     let at = ARRANGED_FIXED + OUTPUT_PLACE_LEN * i;
-    OutputPlace {
-        number: read_u32(p, at),
-        at: Rect {
-            x: read_u32(p, at + 4),
-            y: read_u32(p, at + 8),
-            w: read_u32(p, at + 12),
-            h: read_u32(p, at + 16),
-        },
+    Rect {
+        x: read_u32(p, at),
+        y: read_u32(p, at + 4),
+        w: read_u32(p, at + 8),
+        h: read_u32(p, at + 12),
     }
 }
 
 /// The outputs of the payload `p` of an `Arranged` with a frame of `size`;
-/// `None` if one is empty or not inside the frame, or the numbers do not rise.
+/// `None` if one is empty or not inside the frame.
 #[verifier::spinoff_prover]
-fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<OutputPlace>>)
+fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<Rect>>)
     requires
         helper_length_ok(3, p.len() as int),
         crate::layout::valid_side(size.width as int),
         crate::layout::valid_side(size.height as int),
         size.width == le_u32(p@, 4),
         size.height == le_u32(p@, 8),
-        0 <= le_u32(p@, 12) < outputs_of(p@).len(),
     ensures
         match r {
             Some(outputs) => {
@@ -1299,7 +1279,7 @@ fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<OutputPlace
     hide(output_places_bytes);
     hide(le_u32);
     let n = (p.len() - ARRANGED_FIXED) / OUTPUT_PLACE_LEN;
-    let mut outputs: Vec<OutputPlace> = Vec::new();
+    let mut outputs: Vec<Rect> = Vec::new();
     let mut i: usize = 0;
     let ghost all = outputs_of(p@);
     proof {
@@ -1319,9 +1299,7 @@ fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<OutputPlace
             outputs@.len() == i,
             forall|j: int| 0 <= j < i ==> #[trigger] outputs@[j] == all[j],
             forall|j: int|
-                0 <= j < i ==> !empty((#[trigger] all[j]).at) && inside_frame(all[j].at, size),
-            forall|j: int, k: int|
-                0 <= j < k < i ==> (#[trigger] all[j]).number < (#[trigger] all[k]).number,
+                0 <= j < i ==> !empty(#[trigger] all[j]) && inside_frame(all[j], size),
             output_places_bytes(outputs@) == p@.subrange(
                 ARRANGED_FIXED as int,
                 ARRANGED_FIXED + OUTPUT_PLACE_LEN * i,
@@ -1331,23 +1309,12 @@ fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<OutputPlace
         let o = read_output(p, i);
         assert(o == all[i as int]);
         // No sum can overflow: `x` and `y` are below the frame's sides first.
-        if o.at.w == 0 || o.at.h == 0 || o.at.x >= size.width || o.at.y >= size.height || o.at.w
-            > size.width - o.at.x || o.at.h > size.height - o.at.y {
-            return None;
-        }
-        if i > 0 && outputs[i - 1].number >= o.number {
-            assert(outputs@[i - 1] == all[i - 1]);
-            assert(!(all[i - 1].number < all[i as int].number));
+        if o.w == 0 || o.h == 0 || o.x >= size.width || o.y >= size.height || o.w
+            > size.width - o.x || o.h > size.height - o.y {
             return None;
         }
         proof {
             lemma_output_places_push(outputs@, p@);
-            assert forall|j: int, k: int| 0 <= j < k < i + 1 implies (
-            #[trigger] all[j]).number < (#[trigger] all[k]).number by {
-                if k == i && j < i - 1 {
-                    assert(all[j].number < all[i - 1].number);
-                }
-            }
         }
         outputs.push(o);
         i += 1;
@@ -1357,7 +1324,7 @@ fn decode_output_places(p: &[u8], size: FrameSize) -> (r: Option<Vec<OutputPlace
         assert(i == n);
         assert(ARRANGED_FIXED + OUTPUT_PLACE_LEN * i == p.len());
         assert(size == FrameSize { width: le_u32(p@, 4) as u32, height: le_u32(p@, 8) as u32 });
-        assert(arranged_valid(size, le_u32(p@, 12), outputs_of(p@)));
+        assert(arranged_valid(size, outputs_of(p@)));
     }
     Some(outputs)
 }

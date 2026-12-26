@@ -1,7 +1,7 @@
-//! The capture thread: desktop duplication with the error policy of design
-//! §7.1, GDI where that policy says so. Every wait outside a capture call is
+//! The capture thread of one output: desktop duplication with the error policy
+//! of design §7.1, GDI where that policy says so. Every wait outside a capture call is
 //! cut into steps of at most [`TICK_INTERVAL`], each followed by
-//! [`Output::tick`] (P2 instruction §3.3).
+//! [`Sink::tick`] (P2 instruction §3.3).
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -11,58 +11,79 @@ use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::tile::changed_tiles;
 use utsushi_os::helper::capture::Picture;
+use utsushi_os::helper::outputs::Rotation;
+use utsushi_os::helper::pending::Shot;
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::HRESULT;
 
 use super::dxgi::{self, Duplication};
-use super::{Backend, Geometry, Halt, Msg, Output, Place, TICK_INTERVAL, gdi};
+use super::{Backend, Halt, Sink, TICK_INTERVAL, gdi};
 use crate::desktop::Attached;
 use crate::error::{ApiError, name};
-use crate::pending::all_black;
+use crate::outputs;
 
 /// How long one `AcquireNextFrame` waits: under [`TICK_INTERVAL`], so that
 /// an idle screen still ticks.
 const ACQUIRE_TIMEOUT_MS: u32 = 200;
 /// GDI frame interval: 10 frames per second.
 const GDI_INTERVAL: Duration = Duration::from_millis(100);
-/// How often GDI looks for a mode change.
+/// How often GDI looks whether the output is still there.
 const GDI_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// How long GDI runs at most before duplication is tried again. Not every
 /// mode change that makes it possible again changes the output's place (P2
 /// stage 5, finding F14).
 const GDI_RETRY_AFTER: Duration = Duration::from_secs(5);
 
-/// Runs the capture thread until its output ends it. `output` is the output
-/// number in DXGI order (`None`: the primary output).
-pub fn run(output: Option<u32>, geometry: Geometry, out: &mut impl Output) {
+/// Runs the capture thread of output `number` until its sink ends it. `failing`:
+/// capture was failing before. Returns whether it is failing at the end.
+pub fn run(number: usize, output: outputs::Output, failing: bool, out: &mut impl Sink) -> bool {
     let mut worker = Worker {
+        number,
         output,
-        geometry,
         desktop: Attached::default(),
         backend: None,
         last_error: None,
+        failing,
         gdi_picture: None,
         out,
     };
+    let mut refused = false;
     loop {
         if worker.out.idle().is_err() {
-            return;
+            break;
         }
         match worker.run_until_halted() {
-            Halt::Pause => info!("capture paused"),
-            Halt::Closed => return,
+            Halt::Pause => info!(number, "capture paused"),
+            Halt::Refused => {
+                if !std::mem::replace(&mut refused, true) {
+                    info!(
+                        number,
+                        "the picture does not fit the output's place (logged once)"
+                    );
+                }
+                // The next one is a whole one.
+                worker.gdi_picture = None;
+                worker.out.look();
+                // With other places, this thread is told to end.
+                sleep(TICK_INTERVAL);
+            }
+            Halt::Closed => break,
         }
     }
+    worker.failing
 }
 
-struct Worker<'a, O: Output> {
-    output: Option<u32>,
-    geometry: Geometry,
+struct Worker<'a, O: Sink> {
+    /// The output's number, for the log.
+    number: usize,
+    output: outputs::Output,
     desktop: Attached,
     backend: Option<Backend>,
     /// The last error logged, so that a repeated error is logged once.
     last_error: Option<HRESULT>,
+    /// No picture has come from duplication since the last error.
+    failing: bool,
     /// The picture GDI last sent, while it is still the last one sent: the
     /// next GDI picture is sent as the changes from it, also after an attempt
     /// at duplication in between.
@@ -70,11 +91,7 @@ struct Worker<'a, O: Output> {
     out: &'a mut O,
 }
 
-impl<O: Output> Worker<'_, O> {
-    fn send(&mut self, msg: Msg) -> Result<(), Halt> {
-        self.out.send(msg)
-    }
-
+impl<O: Sink> Worker<'_, O> {
     /// Sleeps `d`, ticking.
     fn pause(&mut self, d: Duration) -> Result<(), Halt> {
         let end = Instant::now() + d;
@@ -93,6 +110,7 @@ impl<O: Output> Worker<'_, O> {
             info!(
                 backend = backend.name(),
                 previous = self.backend.map(Backend::name),
+                number = self.number,
                 "capture back end"
             );
             self.backend = Some(backend);
@@ -102,9 +120,10 @@ impl<O: Output> Worker<'_, O> {
 
     fn error(&mut self, e: &ApiError) {
         if self.last_error != Some(e.code) {
-            tracing::warn!(function = e.function, error = %name(e.code), "capture error");
+            tracing::warn!(function = e.function, error = %name(e.code), number = self.number, "capture error");
             self.last_error = Some(e.code);
         }
+        self.failing = true;
     }
 
     fn attach(&mut self, always: bool) {
@@ -134,16 +153,13 @@ impl<O: Output> Worker<'_, O> {
             // logon screen never succeeds (P0).
             self.attach(true);
             let mut pictures = 0u64;
-            let error = match dxgi::find(self.output).and_then(|o| {
-                let d = Duplication::new(&o)?;
-                Ok((o, d))
-            }) {
-                Ok((output, mut duplication)) => {
-                    self.geometry.set(output.place);
-                    self.duplicate(&mut duplication, &mut pictures)?
-                }
+            let error = match dxgi::find(&self.output).and_then(|o| Duplication::new(&o)) {
+                Ok(mut duplication) => self.duplicate(&mut duplication, &mut pictures)?,
                 Err(e) => e,
             };
+            // Most errors come with a change of the outputs, and it is cheap to
+            // look.
+            self.out.look();
             self.error(&error);
             if pictures > 0 {
                 denied_since = None;
@@ -164,8 +180,8 @@ impl<O: Output> Worker<'_, O> {
             } else if code == DXGI_ERROR_UNSUPPORTED || code == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE {
                 self.gdi()?;
             } else {
-                // DXGI_ERROR_NOT_FOUND (no output: keep the last picture, no
-                // GDI) and anything not in the table.
+                // DXGI_ERROR_NOT_FOUND (the output is gone: keep the last
+                // picture, no GDI) and anything not in the table.
                 self.pause(Duration::from_secs(1))?;
             }
         }
@@ -178,6 +194,7 @@ impl<O: Output> Worker<'_, O> {
         duplication: &mut Duplication,
         pictures: &mut u64,
     ) -> Result<ApiError, Halt> {
+        let mut surface = FrameSize::new(0, 0);
         loop {
             self.out.tick()?;
             let captured = match duplication.next(ACQUIRE_TIMEOUT_MS) {
@@ -186,70 +203,52 @@ impl<O: Output> Worker<'_, O> {
             };
             if let Some(picture) = captured.picture {
                 self.gdi_picture = None;
-                let mut black_first = false;
-                if *pictures == 0 {
+                let first = *pictures == 0;
+                if first {
                     self.switch(Backend::Dxgi);
-                    if self.last_error.take().is_some() {
-                        info!(desktop = %self.desktop.name, "capture recovered");
-                    }
-                    if let Picture::Full { pixels, .. } = &picture {
-                        // Design §17 item 8. If it is black, the output holds
-                        // it back, and logs for how long.
-                        black_first = all_black(pixels);
-                        info!(
-                            desktop = %self.desktop.name,
-                            black = black_first,
-                            "first picture after creating the duplication"
-                        );
+                    self.last_error = None;
+                    if std::mem::take(&mut self.failing) {
+                        info!(desktop = %self.desktop.name, number = self.number, "capture recovered");
                     }
                 }
                 *pictures += 1;
-                let msg = match picture {
-                    Picture::Full { size, pixels } => Msg::Picture {
-                        size,
-                        pixels,
-                        black_first,
-                    },
-                    Picture::Partial {
-                        moves,
-                        damage,
-                        patches,
-                    } => Msg::Frame {
-                        moves,
-                        dirty: damage,
-                        patches,
-                    },
+                if let Picture::Full { size, .. } = &picture {
+                    surface = *size;
+                }
+                let shot = Shot {
+                    surface,
+                    rotation: duplication.rotation,
+                    picture,
                 };
-                self.send(msg)?;
+                let black = self.out.draw(shot, first)?;
+                if first {
+                    // Design §17 item 8. If it is black, it is held back, and
+                    // the log says for how long.
+                    info!(
+                        desktop = %self.desktop.name,
+                        black,
+                        number = self.number,
+                        "first picture after creating the duplication"
+                    );
+                }
             }
             if let Some(shape) = captured.shape {
-                self.send(Msg::Cursor(shape))?;
+                self.out.cursor(shape);
             }
             if let Some((x, y, visible)) = captured.position {
-                self.send(Msg::Position { x, y, visible })?;
-            }
-        }
-    }
-
-    /// The output's place for GDI: from enumeration, else the primary monitor.
-    fn gdi_place(&mut self) -> Place {
-        match dxgi::find(self.output) {
-            Ok(output) => output.place,
-            Err(e) => {
-                self.error(&e);
-                gdi::primary()
+                self.out.position(x, y, visible);
             }
         }
     }
 
     /// Captures with GDI until duplication is worth another try: when the
-    /// input desktop or the output's place changes, and in any case after
-    /// [`GDI_RETRY_AFTER`]. The first picture is sent whole, then the 64×64
-    /// tiles that changed.
+    /// input desktop changes or the output is no longer at its place, and in
+    /// any case after [`GDI_RETRY_AFTER`]. The first picture is sent whole,
+    /// then the 64×64 tiles that changed. GDI's pictures are upright.
     fn gdi(&mut self) -> Result<(), Halt> {
         let end = Instant::now() + GDI_RETRY_AFTER;
-        let mut place = self.gdi_place();
-        self.geometry.set(place);
+        let place = self.output.place;
+        let size = FrameSize::new(place.width, place.height);
         let desktop = self.desktop.name.clone();
         let mut next_check = Instant::now() + GDI_CHECK_INTERVAL;
         loop {
@@ -260,7 +259,9 @@ impl<O: Output> Worker<'_, O> {
             }
             if start >= next_check {
                 next_check = start + GDI_CHECK_INTERVAL;
-                if self.gdi_place() != place {
+                if let Err(e) = dxgi::find(&self.output)
+                    && e.code == DXGI_ERROR_NOT_FOUND
+                {
                     info!("output changed; trying desktop duplication again");
                     return Ok(());
                 }
@@ -273,25 +274,27 @@ impl<O: Output> Worker<'_, O> {
             match gdi::grab(place) {
                 Ok(pixels) => {
                     self.switch(Backend::Gdi);
-                    let size = FrameSize::new(place.width, place.height);
-                    let msg = match &self.gdi_picture {
+                    let picture = match &self.gdi_picture {
                         Some((s, old)) if *s == size => changed(size, old, &pixels),
-                        _ => Some(Msg::Picture {
+                        _ => Some(Picture::Full {
                             size,
                             pixels: pixels.clone(),
-                            black_first: false,
                         }),
                     };
-                    if let Some(msg) = msg {
-                        self.send(msg)?;
+                    if let Some(picture) = picture {
+                        let shot = Shot {
+                            surface: size,
+                            rotation: Rotation::None,
+                            picture,
+                        };
+                        self.out.draw(shot, false)?;
                     }
                     self.gdi_picture = Some((size, pixels));
                 }
                 Err(e) => {
                     self.error(&e);
-                    // The screen may have changed size.
-                    place = self.gdi_place();
-                    self.geometry.set(place);
+                    // The screen may have changed.
+                    self.out.look();
                 }
             }
             sleep(GDI_INTERVAL.saturating_sub(start.elapsed()));
@@ -299,9 +302,9 @@ impl<O: Output> Worker<'_, O> {
     }
 }
 
-/// The tiles in which `new` differs from `old`, as a frame message; `None` if
+/// The tiles in which `new` differs from `old`, as a change; `None` if
 /// nothing changed.
-fn changed(size: FrameSize, old: &[u8], new: &[u8]) -> Option<Msg> {
+fn changed(size: FrameSize, old: &[u8], new: &[u8]) -> Option<Picture> {
     let stride = size.width as usize * 4;
     let (a, b) = (
         FrameRef::new(old, size, stride)?,
@@ -323,9 +326,9 @@ fn changed(size: FrameSize, old: &[u8], new: &[u8]) -> Option<Msg> {
             patch
         })
         .collect();
-    Some(Msg::Frame {
+    Some(Picture::Partial {
         moves: Vec::new(),
-        dirty: tiles,
+        damage: tiles,
         patches,
     })
 }

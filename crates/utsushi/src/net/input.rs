@@ -44,9 +44,13 @@ pub trait InputSink: Send + Sync + 'static {
     /// QEMU Extended Key Event: the keysym and the scancode the client sent.
     fn extended_key(&self, conn: ConnectionId, keysym: u32, scancode: u32, down: bool);
 
-    /// RFB PointerEvent, in frame coordinates. Bit `n` of `buttons` is button
+    /// RFB PointerEvent, in the coordinates of the session's whole frame. Bit `n` of `buttons` is button
     /// `n + 1`.
     fn pointer(&self, conn: ConnectionId, x: u16, y: u16, buttons: u8);
+
+    /// The connection stays bound to this session, but no longer sees any of it:
+    /// release every key and button it holds here. It may press others later.
+    fn release(&self, conn: ConnectionId);
 
     /// The connection has closed or moves to another session: release every key
     /// and button it holds here. Called once for each
