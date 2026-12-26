@@ -6,7 +6,7 @@ Date: 2026-12-26. Role: Implementer. This is the work between stages 6 and 7 ([i
 
 | Part | Branch | State |
 |---|---|---|
-| Pull request 1: five fixes | `p3/stage-6b-fixes` | Done. The results of CI are below |
+| Pull request 1: five fixes | `p3/stage-6b-fixes` | Done, pull request #65. CI is green, both Windows jobs too |
 | Pull request 2: proofs | — | Not started |
 
 Stage 7 can start once pull request 1 is merged.
@@ -62,7 +62,13 @@ What changes is the log. A helper that dies while it writes a picture now also g
 
 ### What CI showed
 
-Pending.
+**The fixes** (run 51885412509): all five jobs green. The service logs of both runners were read:
+
+- **The end of the helper** takes as long as before: it exits 104 to 124 ms after `stopping`, with code 0, and Shift, held when the service stopped, goes up. `ending without the releases` did not appear.
+- **The helper killed by the test** was not writing a picture: no `the section cannot be read` in any log. So fix 1 has run in the tests on Linux and Windows, but not in the service.
+- **The frozen helper** gave one fault, `Stalled`, as before.
+
+**Without fixes 2 and 5** (run 51885425549, on a branch that is deleted now): both tests fail, on x64 and on Arm64, for the reason they are meant to: no failure is reported, and the pipe to the helper is still open after 5 s.
 
 ### Not verified
 
