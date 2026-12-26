@@ -345,6 +345,13 @@ pub open spec fn follower_step(
         == a.provisional
 }
 
+/// L-8: a pending start is not made before its time, whatever the input, unless
+/// the console goes to another session.
+pub open spec fn on_time(a: FollowerView, now: Millis, b: FollowerView) -> bool {
+    a.state matches State::Waiting { until } ==> b.state is Running && b.console == a.console
+        ==> until <= now
+}
+
 /// L-8, "a sign-out exit is not counted", whichever of the exits and the
 /// notification comes first: over any run of inputs that ends with a sign-out,
 /// in which every exit came at most 3 s before the end, the delay does not
@@ -477,6 +484,7 @@ impl Follower {
         ensures
             follower_ok(final(self)@, now),
             follower_step(old(self)@, now, input, final(self)@, r@),
+            on_time(old(self)@, now, final(self)@),
     )]
     pub fn handle(&mut self, now: Millis, input: Input) -> Vec<Action> {
         proof! { lemma_recent(self@, now);

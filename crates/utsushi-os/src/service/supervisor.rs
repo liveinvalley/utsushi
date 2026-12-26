@@ -324,6 +324,314 @@ pub open spec fn told(
     }
 }
 
+// ---- A slot is kept -----------------------------------------------------------
+/// What a follower was told from one moment to a later one. `states[i]` is the
+/// state before `inputs[i]`, which it was told at `times[i]`.
+pub struct Run {
+    pub states: Seq<FollowerView>,
+    pub times: Seq<Millis>,
+    pub inputs: Seq<Input>,
+    pub actions: Seq<Seq<Action>>,
+}
+
+/// The input says that something happened in the session or to its helper. The
+/// others come from the session list, the clock and the supervisor's own starts.
+pub open spec fn is_report(input: Input) -> bool {
+    input is Logon || input is Logoff || input is Exited || input is Fault
+}
+
+/// Input `i` had the effect that [`Follower::handle`] ensures.
+pub open spec fn handled(r: Run, i: int) -> bool {
+    &&& follower_ok(r.states[i + 1], r.times[i])
+    &&& follower_step(r.states[i], r.times[i], r.inputs[i], r.states[i + 1], r.actions[i])
+    &&& on_time(r.states[i], r.times[i], r.states[i + 1])
+}
+
+/// How many of the first `n` inputs said that a start had failed, while the
+/// session was not signing out. In one that is, no start is allowed.
+pub open spec fn failures(r: Run, n: int) -> int
+    decreases n,
+{
+    if n <= 0 {
+        0
+    } else {
+        failures(r, n - 1) + if r.inputs[n - 1] is StartFailed && !marked(
+            r.states[n - 1],
+            r.times[n - 1],
+        ) {
+            1int
+        } else {
+            0
+        }
+    }
+}
+
+/// `r` is a run of the follower of `session`, between `from` and `to`, while the
+/// list has the session. It was told of the events `reports`, and of no other,
+/// and of `refused` failed starts at most.
+pub open spec fn run_of(
+    r: Run,
+    session: u32,
+    from: Millis,
+    to: Millis,
+    reports: Seq<Input>,
+    refused: int,
+) -> bool {
+    &&& r.states.len() == r.inputs.len() + 1
+    &&& r.times.len() == r.inputs.len()
+    &&& r.actions.len() == r.inputs.len()
+    &&& from <= to
+    &&& forall|i: int| 0 <= i < r.times.len() ==> from <= #[trigger] r.times[i] <= to
+    &&& forall|i: int, j: int|
+        0 <= i < j < r.times.len() ==> #[trigger] r.times[i] <= #[trigger] r.times[j]
+    &&& forall|i: int| 0 <= i < r.inputs.len() ==> #[trigger] handled(r, i)
+    &&& forall|i: int|
+        0 <= i < r.inputs.len() ==> (#[trigger] r.inputs[i] matches Input::Console(c) ==> c == Some(
+            session,
+        ))
+    &&& r.inputs.filter(|i: Input| is_report(i)) == reports
+    &&& failures(r, r.inputs.len() as int) <= refused
+}
+
+/// The follower of `session` came from `a` to `b` by such a run.
+pub open spec fn reached(
+    session: u32,
+    a: FollowerView,
+    from: Millis,
+    b: FollowerView,
+    to: Millis,
+    reports: Seq<Input>,
+    refused: int,
+) -> bool {
+    exists|r: Run| #[trigger]
+        run_of(r, session, from, to, reports, refused) && r.states[0] == a && r.states.last() == b
+}
+
+/// Helper `id` ran in `session`.
+pub open spec fn ran_in(w: World, id: u64, session: u32) -> bool {
+    &&& w.processes.dom().contains(id)
+    &&& w.processes[id].session == session
+    &&& w.processes[id].resumed
+}
+
+/// What the follower of `session` is told of an event beside the list: a logon
+/// or logoff of the session, the exit of its helper, and a fault of its helper
+/// unless that has exited before. `w` is the world after the event.
+pub open spec fn reports(w: World, event: Event, session: u32) -> Seq<Input> {
+    match event {
+        Event::Session { kind, session: named } => if named != session {
+            seq![]
+        } else if kind == WTS_SESSION_LOGON {
+            seq![Input::Logon(session)]
+        } else if kind == WTS_SESSION_LOGOFF {
+            seq![Input::Logoff(session)]
+        } else {
+            seq![]
+        },
+        Event::Exited { id, .. } => if ran_in(w, id, session) {
+            seq![Input::Exited]
+        } else {
+            seq![]
+        },
+        Event::Fault { id, fault } => if ran_in(w, id, session) && !w.processes[id].exited {
+            seq![Input::Fault(fault)]
+        } else {
+            seq![]
+        },
+        Event::Stop => seq![],
+    }
+}
+
+/// From `v` to `w`, the session was in the list all the time: in the one in use
+/// at `v`, and in every reading since.
+pub open spec fn stays(v: World, w: World, session: u32) -> bool {
+    &&& interactive(v.sessions, session)
+    &&& forall|k: int|
+        v.readings.len() <= k < w.readings.len() ==> interactive(#[trigger] w.readings[k], session)
+}
+
+/// L-8: one turn, from `a` to `b`, received one event at most. Every session
+/// that was in the list all the time still has its slot, and its restart state
+/// is the one it had, changed only by what the follower was told since: of the
+/// event, if that was about it, and of nothing else that happened. It was told
+/// of no more failed starts than calls failed in this turn.
+pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: World) -> bool {
+    &&& w.events == v.events || w.events == v.events.push(w.events.last())
+    &&& forall|i: int|
+        0 <= i < a.slots.len() && stays(v, w, (#[trigger] a.slots[i]).session) ==> exists|j: int|
+            0 <= j < b.slots.len() && (#[trigger] b.slots[j]).session == a.slots[i].session
+                && reached(
+                a.slots[i].session,
+                a.slots[i].follower,
+                v.now,
+                b.slots[j].follower,
+                w.now,
+                if w.events == v.events {
+                    seq![]
+                } else {
+                    reports(w, w.events.last(), a.slots[i].session)
+                },
+                w.refused - v.refused,
+            )
+}
+
+/// L-8, the back-off: in any run, however many turns it takes, a helper that is
+/// to start at `until` does not start before.
+pub proof fn l8_no_start_before_its_time(
+    r: Run,
+    session: u32,
+    from: Millis,
+    to: Millis,
+    reports: Seq<Input>,
+    refused: int,
+    k: int,
+    j: int,
+)
+    requires
+        run_of(r, session, from, to, reports, refused),
+        0 <= k < j < r.states.len(),
+        r.states[k].state is Waiting,
+        r.states[k].console == Some(session),
+        r.states[j].state is Running,
+    ensures
+        r.states[k].state matches State::Waiting { until } && until <= r.times[j - 1],
+    decreases j - k,
+{
+    let a = r.states[k];
+    let b = r.states[k + 1];
+    assert(handled(r, k));
+    assert(b.console == Some(session));
+    if b.state is Waiting {
+        if k + 1 < j {
+            l8_no_start_before_its_time(r, session, from, to, reports, refused, k + 1, j);
+        }
+    } else {
+        assert(b.state is Running);
+        if k < j - 1 {
+            assert(r.times[k] <= r.times[j - 1]);
+        }
+    }
+}
+
+/// Two runs, one after the other, are one. So [`slots_kept`] holds over any
+/// number of turns.
+pub proof fn l8_runs_join(
+    session: u32,
+    a: FollowerView,
+    t0: Millis,
+    b: FollowerView,
+    t1: Millis,
+    c: FollowerView,
+    t2: Millis,
+    first: Seq<Input>,
+    second: Seq<Input>,
+    m: int,
+    n: int,
+)
+    requires
+        reached(session, a, t0, b, t1, first, m),
+        reached(session, b, t1, c, t2, second, n),
+    ensures
+        reached(session, a, t0, c, t2, first + second, m + n),
+{
+    let p = choose|r: Run| #[trigger]
+        run_of(r, session, t0, t1, first, m) && r.states[0] == a && r.states.last() == b;
+    let q = choose|r: Run| #[trigger]
+        run_of(r, session, t1, t2, second, n) && r.states[0] == b && r.states.last() == c;
+    let len = p.inputs.len() as int;
+    let r = Run {
+        states: p.states.drop_last() + q.states,
+        times: p.times + q.times,
+        inputs: p.inputs + q.inputs,
+        actions: p.actions + q.actions,
+    };
+    assert forall|i: int| 0 <= i < r.inputs.len() implies #[trigger] handled(r, i) by {
+        if i < len {
+            assert(handled(p, i));
+            assert(r.states[i] == p.states[i]);
+            assert(r.states[i + 1] == p.states[i + 1]);
+        } else {
+            assert(handled(q, i - len));
+            assert(r.states[i] == q.states[i - len]);
+            assert(r.states[i + 1] == q.states[i - len + 1]);
+        }
+    }
+    assert forall|i: int| 0 <= i < r.inputs.len() implies (#[trigger] r.inputs[i] matches Input::Console(
+        c,
+    ) ==> c == Some(session)) by {
+        if i < len {
+            assert(r.inputs[i] == p.inputs[i]);
+        } else {
+            assert(r.inputs[i] == q.inputs[i - len]);
+        }
+    }
+    assert forall|i: int| 0 <= i < r.times.len() implies t0 <= #[trigger] r.times[i] <= t2 by {
+        if i < len {
+            assert(r.times[i] == p.times[i]);
+        } else {
+            assert(r.times[i] == q.times[i - len]);
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < r.times.len() implies #[trigger] r.times[i]
+        <= #[trigger] r.times[j] by {
+        if j < len {
+            assert(p.times[i] <= p.times[j]);
+        } else if i >= len {
+            assert(q.times[i - len] <= q.times[j - len]);
+        } else {
+            assert(p.times[i] <= t1 <= q.times[j - len]);
+        }
+    }
+    assert(r.states[0] == p.states[0]);
+    assert(r.states.last() == q.states.last());
+    Seq::filter_distributes_over_add(p.inputs, q.inputs, |i: Input| is_report(i));
+    assert(r.inputs.filter(|i: Input| is_report(i)) =~= first + second);
+    assert(r.states.len() == r.inputs.len() + 1);
+    lemma_failures_joined(p, q, r, q.inputs.len() as int);
+    assert(run_of(r, session, t0, t2, first + second, m + n));
+}
+
+proof fn lemma_failures_same(p: Run, r: Run, n: int)
+    requires
+        forall|i: int|
+            0 <= i < n ==> #[trigger] r.inputs[i] == p.inputs[i] && r.states[i] == p.states[i]
+                && r.times[i] == p.times[i],
+    ensures
+        failures(r, n) == failures(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_failures_same(p, r, n - 1);
+        assert(r.inputs[n - 1] == p.inputs[n - 1]);
+    }
+}
+
+/// The failures of `p` and of the first `n` inputs of `q`, which `r` joins.
+proof fn lemma_failures_joined(p: Run, q: Run, r: Run, n: int)
+    requires
+        0 <= n <= q.inputs.len(),
+        p.states.len() == p.inputs.len() + 1,
+        p.times.len() == p.inputs.len(),
+        q.states.len() == q.inputs.len() + 1,
+        q.times.len() == q.inputs.len(),
+        r.states == p.states.drop_last() + q.states,
+        r.times == p.times + q.times,
+        r.inputs == p.inputs + q.inputs,
+    ensures
+        failures(r, p.inputs.len() + n) == failures(p, p.inputs.len() as int) + failures(q, n),
+    decreases n,
+{
+    let len = p.inputs.len() as int;
+    if n > 0 {
+        lemma_failures_joined(p, q, r, n - 1);
+        assert(r.inputs[len + n - 1] == q.inputs[n - 1]);
+        assert(r.states[len + n - 1] == q.states[n - 1]);
+        assert(r.times[len + n - 1] == q.times[n - 1]);
+    } else {
+        lemma_failures_same(p, r, len);
+    }
+}
+
 /// The event is about this session or its helper.
 pub open spec fn about(event: Event, session: u32, own: Option<u64>) -> bool {
     match event {
@@ -496,6 +804,8 @@ impl<O: ServiceOs> Supervisor<O> {
             agrees(final(self).view(), final(os).world()),
             final(self).view().slots.len() == old(self).view().slots.len(),
             r <==> final(self).view().slots[i as int].current is Some,
+            old(os).world().refused <= final(os).world().refused,
+            !r ==> old(os).world().refused < final(os).world().refused,
             // The helpers there were stay as they were.
             forall|id: u64| #[trigger]
                 old(os).world().processes.dom().contains(id) ==> {
@@ -520,6 +830,7 @@ impl<O: ServiceOs> Supervisor<O> {
                 processes: final(os).world().processes,
                 jobs: final(os).world().jobs,
                 handles: final(os).world().handles,
+                refused: final(os).world().refused,
                 ..old(os).world()
             }),
     )]
@@ -560,6 +871,17 @@ impl<O: ServiceOs> Supervisor<O> {
                 &&& following(final(self).view(), final(os).world())
                 &&& nothing_overdue(final(self).view(), final(os).world())
                 &&& final(self).now == final(os).world().now
+                &&& final(os).world().events == old(os).world().events
+                &&& carried(
+                    old(self).view(),
+                    old(os).world(),
+                    final(self).view(),
+                    final(os).world(),
+                    none(),
+                    final(os).world().refused - old(os).world().refused,
+                    true,
+                    true,
+                )
             },
             !r ==> ending(final(self).view(), final(os).world()) || over(
                 final(self).view(),
@@ -569,12 +891,37 @@ impl<O: ServiceOs> Supervisor<O> {
     fn due(&mut self, os: &mut O) -> bool {
         proof_decl! { let ghost (before, w) = (self.view(), os.world()); }
         self.now = os.now();
-        proof! { lemma_unheard(before, w, self.view(), os.world(), None); }
+        proof! {
+            lemma_unheard(before, w, self.view(), os.world(), None);
+            lemma_carried_heard(before, w, os.world(), None, true);
+        }
         if self.now < self.read_at && !self.wake_due() {
             return true;
         }
+        proof_decl! { let ghost v = os.world(); }
         // Before a wake-up too, since that may start a helper.
-        self.settle(os, None, true)
+        let on = self.settle(os, None, true);
+        proof! {
+            if on {
+                lemma_carried(
+                    before,
+                    w,
+                    before,
+                    v,
+                    self.view(),
+                    os.world(),
+                    none(),
+                    reports_of(os.world(), None),
+                    none(),
+                    0,
+                    os.world().refused - v.refused,
+                    true,
+                    true,
+                    true,
+                );
+            }
+        }
+        on
     }
 
     /// Waits for the next event, until the next thing is due and no longer.
@@ -611,6 +958,15 @@ impl<O: ServiceOs> Supervisor<O> {
                 final(os).world(),
             ),
             !r ==> all_ended(final(os).world()),
+            following(old(self).view(), old(os).world()) && following(
+                final(self).view(),
+                final(os).world(),
+            ) ==> slots_kept(
+                old(self).view(),
+                old(os).world(),
+                final(self).view(),
+                final(os).world(),
+            ),
             // Once it is to stop, it does not go back, and it waits for the
             // helpers no longer than the 2 s, all together.
             old(os).world().stopping ==> {
@@ -623,16 +979,23 @@ impl<O: ServiceOs> Supervisor<O> {
         if let Some(stop_at) = self.stop_at {
             return self.end(os, stop_at);
         }
+        proof_decl! { let ghost (first, v0) = (self.view(), os.world()); }
         if !self.due(os) {
             proof! { lemma_over(self.view(), os.world()); }
             return self.has_current();
         }
         proof_decl! { let ghost (before, w) = (self.view(), os.world()); }
         let Some(event) = self.wait(os) else {
-            proof! { lemma_unheard(before, w, self.view(), os.world(), None); }
+            proof! {
+                lemma_unheard(before, w, self.view(), os.world(), None);
+                lemma_carried_heard(before, w, os.world(), None, true);
+                lemma_turn(first, v0, before, w, before, os.world(), self.view(), os.world(), None);
+            }
             return true;
         };
         self.now = os.now();
+        proof_decl! { let ghost u = os.world(); }
+        proof! { lemma_carried_heard(before, w, u, Some(event), false); }
         match event {
             Event::Stop => {
                 proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
@@ -643,25 +1006,61 @@ impl<O: ServiceOs> Supervisor<O> {
             Event::Session { .. } => {
                 proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
                 let on = self.settle(os, Some(event), false);
-                proof! { lemma_over(self.view(), os.world()); }
+                proof! {
+                    lemma_over(self.view(), os.world());
+                    if on { lemma_turn(first, v0, before, w, before, u, self.view(), os.world(), Some(event)); }
+                }
                 on || self.has_current()
             }
             Event::Exited { id, code } => {
                 let Some(i) = self.find_helper(id) else {
                     // A late report of an earlier helper.
-                    proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                    proof! {
+                        lemma_unheard(before, w, self.view(), os.world(), Some(event));
+                        lemma_late(before, w, u, id, event);
+                        lemma_nothing(before, u, Some(event));
+                        lemma_turn(first, v0, before, w, before, u, before, u, Some(event));
+                    }
                     return true;
                 };
-                proof! { lemma_exit(before, w, self.view(), os.world(), i as int, event); }
+                proof! {
+                    lemma_exit(before, w, self.view(), os.world(), i as int, event);
+                    lemma_exit_known(
+                        before,
+                        w,
+                        u,
+                        i as int,
+                        event,
+                        job_closed(u, (before.slots[i as int].current->0).1),
+                    );
+                }
                 let session = self.slots[i].session;
                 self.close(os, i);
                 os.tell(News::Exited { id, session, code });
+                proof_decl! { let ghost (closed, cw) = (self.view(), os.world()); }
                 let on = self.settle(os, Some(event), false);
-                proof! { lemma_over(self.view(), os.world()); }
+                proof! {
+                    lemma_over(self.view(), os.world());
+                    if on {
+                        lemma_carried_closed(before, w, u, i as int, event, cw);
+                        lemma_turn(
+                            first,
+                            v0,
+                            before,
+                            w,
+                            closed,
+                            cw,
+                            self.view(),
+                            os.world(),
+                            Some(event),
+                        );
+                    }
+                }
                 on || self.has_current()
             }
             Event::Fault { id, .. } => {
                 proof! { lemma_unheard(before, w, self.view(), os.world(), Some(event)); }
+                proof_decl! { let ghost mut at: Option<int> = None; let ghost mut act: Option<Action> = None; }
                 if let Some(i) = self.find_helper(id) {
                     let session = self.slots[i].session;
                     let list = inputs(event, true, session, Some(id), None);
@@ -671,7 +1070,25 @@ impl<O: ServiceOs> Supervisor<O> {
                         assert(list@[0] is Fault);
                     }
                     let r = self.tell(os, i, list[0]);
-                    proof! { lemma_fault(was, v, self.view(), os.world(), i as int, list@[0], r); }
+                    proof! {
+                        lemma_fault(was, v, self.view(), os.world(), i as int, list@[0], r);
+                        at = Some(i as int);
+                        act = r;
+                    }
+                }
+                proof! {
+                    lemma_carried_fault(before, u, self.view(), os.world(), at, event, act);
+                    lemma_turn(
+                        first,
+                        v0,
+                        before,
+                        w,
+                        before,
+                        u,
+                        self.view(),
+                        os.world(),
+                        Some(event),
+                    );
                 }
                 true
             }
