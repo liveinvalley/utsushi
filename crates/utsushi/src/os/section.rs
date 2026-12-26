@@ -9,7 +9,7 @@ use tracing::warn;
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::raw::RawSection;
 use utsushi_ipc::reader::{Collection, SectionReader};
-use utsushi_os::service::section::{SectionMutex, Wait, collect_locked};
+use utsushi_os::service::section::{NotCollected, SectionMutex, Wait, collect_locked};
 use windows::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -100,7 +100,7 @@ impl WinSection {
 impl SectionHandle for WinSection {
     type Memory = RawSection;
 
-    fn collect(&mut self, reader: &mut SectionReader) -> Option<Collection> {
+    fn collect(&mut self, reader: &mut SectionReader) -> Result<Collection, NotCollected> {
         collect_locked(&mut self.mutex, &mut self.memory, reader)
     }
 
