@@ -74,6 +74,12 @@ pub enum Decoded<M> {
                     == helper_encoding(m).len(),
                 _ => false,
             },
+        // *Added* for C-4: refused only if no message within the limits begins
+        // with these bytes.
+        r is Invalid ==> forall|m: HelperMessage|
+            helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len() ==> helper_encoding(
+                m,
+            ).subrange(0, buf.len() as int) != buf@,
 )]
 pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
     let r = decode_helper(buf);
@@ -89,6 +95,19 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
             lemma_helper_encoded(buf@, m);
             if let Decoded::Message(m2, n2) = r {
                 lemma_helper_unique(m, m2);
+            }
+        }
+        if r is Invalid {
+            assert forall|m: HelperMessage|
+                helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len()
+                    implies helper_encoding(m).subrange(0, buf.len() as int) != buf@ by {
+                let e = helper_encoding(m);
+                if e.subrange(0, buf.len() as int) == buf@ {
+                    assert(e.subrange(0, e.len() as int) =~= e);
+                    lemma_helper_encoded(e, m);
+                    assert(forall|i: int| 0 <= i < buf.len() ==> #[trigger] buf@[i] == e[i]);
+                    if buf.len() == e.len() { assert(buf@ =~= e); }
+                }
             }
         }
     }
@@ -125,6 +144,12 @@ pub fn decode_helper_message(buf: &[u8]) -> Decoded<HelperMessage> {
                     == service_encoding(m).len(),
                 _ => false,
             },
+        // *Added* for C-4: refused only if no message within the limits begins
+        // with these bytes.
+        r is Invalid ==> forall|m: ServiceMessage|
+            service_valid(m) && buf.len() <= (#[trigger] service_encoding(m)).len() ==> service_encoding(
+                m,
+            ).subrange(0, buf.len() as int) != buf@,
 )]
 pub fn decode_service_message(buf: &[u8]) -> Decoded<ServiceMessage> {
     let r = decode_service(buf);
@@ -140,6 +165,19 @@ pub fn decode_service_message(buf: &[u8]) -> Decoded<ServiceMessage> {
             lemma_service_encoded(buf@, m);
             if let Decoded::Message(m2, n2) = r {
                 lemma_service_unique(m, m2);
+            }
+        }
+        if r is Invalid {
+            assert forall|m: ServiceMessage|
+                service_valid(m) && buf.len() <= (#[trigger] service_encoding(m)).len()
+                    implies service_encoding(m).subrange(0, buf.len() as int) != buf@ by {
+                let e = service_encoding(m);
+                if e.subrange(0, buf.len() as int) == buf@ {
+                    assert(e.subrange(0, e.len() as int) =~= e);
+                    lemma_service_encoded(e, m);
+                    assert(forall|i: int| 0 <= i < buf.len() ==> #[trigger] buf@[i] == e[i]);
+                    if buf.len() == e.len() { assert(buf@ =~= e); }
+                }
             }
         }
     }

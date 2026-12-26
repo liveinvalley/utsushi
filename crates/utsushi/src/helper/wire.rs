@@ -4,36 +4,26 @@
 
 use std::io::{self, Read, Write};
 
-use utsushi_ipc::control::decode::{
-    Decoded, InvalidReason, decode_helper_message, decode_service_message,
-};
-use utsushi_ipc::control::{FRAME_HEADER, HelperMessage, MAX_CONTROL_MESSAGE, ServiceMessage};
+use utsushi_ipc::control::decode::InvalidReason;
+use utsushi_ipc::control::stream::{Deliver, Incoming, MAX_PIPE_READ, PipeMessage, Stop};
+use utsushi_ipc::control::{HelperMessage, ServiceMessage};
 
 use super::queue::Outbox;
 
-/// The messages of one direction of the pipe.
+/// The messages of one direction of the pipe, for the writer thread.
 pub trait Wire: Sized + Send + 'static {
     fn encode(&self, out: &mut Vec<u8>);
-    fn decode(buf: &[u8]) -> Decoded<Self>;
 }
 
 impl Wire for HelperMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         HelperMessage::encode(self, out);
     }
-
-    fn decode(buf: &[u8]) -> Decoded<Self> {
-        decode_helper_message(buf)
-    }
 }
 
 impl Wire for ServiceMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         ServiceMessage::encode(self, out);
-    }
-
-    fn decode(buf: &[u8]) -> Decoded<Self> {
-        decode_service_message(buf)
     }
 }
 
@@ -52,47 +42,32 @@ pub enum ReaderEnd {
     Flooded,
 }
 
-/// Bytes asked of the pipe per read.
-const READ_CHUNK: usize = 64 * 1024;
+/// A closure as the place where the messages go.
+struct To<F>(F);
 
-/// The reader thread's loop: decodes messages from `r` and hands each to
-/// `deliver`, which must not wait (rule 1). A `deliver` that returns `false`
-/// ends the loop with [`ReaderEnd::Flooded`].
-pub fn run_reader<M: Wire, R: Read>(mut r: R, mut deliver: impl FnMut(M) -> bool) -> ReaderEnd {
-    let mut buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
-    let mut start = 0;
-    let mut need = FRAME_HEADER;
+impl<M, F: FnMut(M) -> bool> Deliver<M> for To<F> {
+    fn deliver(&mut self, message: M) -> bool {
+        (self.0)(message)
+    }
+}
+
+/// The reader thread's loop: gives each read from `r` to the verified
+/// [`Incoming`] (C-4), which hands every message to `deliver`. That must not
+/// wait (rule 1). A `deliver` that returns `false` ends the loop with
+/// [`ReaderEnd::Flooded`].
+pub fn run_reader<M: PipeMessage, R: Read>(mut r: R, deliver: impl FnMut(M) -> bool) -> ReaderEnd {
+    let mut incoming = Incoming::new();
+    let mut to = To(deliver);
+    let mut chunk = vec![0; MAX_PIPE_READ];
     loop {
-        // Decode every whole message that is there.
-        while buf.len() - start >= need {
-            match M::decode(&buf[start..]) {
-                Decoded::Message(m, n) => {
-                    start += n;
-                    need = FRAME_HEADER;
-                    if !deliver(m) {
-                        return ReaderEnd::Flooded;
-                    }
-                }
-                Decoded::NeedMore(k) => need = k,
-                Decoded::Invalid(reason) => return ReaderEnd::Invalid(reason),
-            }
-        }
-        if start > 0 {
-            buf.drain(..start);
-            start = 0;
-        }
-        // At most one message is held, so the buffer stays under
-        // MAX_CONTROL_MESSAGE + READ_CHUNK.
-        debug_assert!(need <= MAX_CONTROL_MESSAGE);
-        let have = buf.len();
-        buf.resize(have + READ_CHUNK, 0);
-        let read = r.read(&mut buf[have..]);
-        let n = *read.as_ref().unwrap_or(&0);
-        buf.truncate(have + n);
-        match read {
-            Ok(0) if buf.is_empty() => return ReaderEnd::Closed,
+        match r.read(&mut chunk) {
+            Ok(0) if incoming.at_a_boundary() => return ReaderEnd::Closed,
             Ok(0) => return ReaderEnd::Truncated,
-            Ok(_) => {}
+            Ok(n) => match incoming.receive(&chunk[..n], &mut to) {
+                None => {}
+                Some(Stop::Invalid(reason)) => return ReaderEnd::Invalid(reason),
+                Some(Stop::Refused) => return ReaderEnd::Flooded,
+            },
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return ReaderEnd::Failed(e),
         }
