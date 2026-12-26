@@ -287,7 +287,6 @@ fn start_with(
         // report it here.
         error!(helper = id, "waiter thread: {e}");
         terminate.end();
-        sender.outbox().close();
         return Err(e);
     }
     Ok(Started {

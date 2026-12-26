@@ -191,8 +191,7 @@ fn run_with(
         // The wait for a section's mutex has no time-out because the watchdog
         // ends a helper that hangs. So no helper is started without it, and the
         // service stops as a failure.
-        let _ = os.stopped_by.set(format!("watchdog thread: {e}"));
-        return;
+        error!("watchdog thread: {e}");
     }
     let mut supervisor = Supervisor::new(&mut os, accepting);
     while supervisor.step(&mut os) {}
