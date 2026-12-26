@@ -2,9 +2,8 @@
 //! between two readings (P3 specifications §2.1, P3 instruction §3.9). The
 //! calls themselves are in `os/sessions.rs`.
 
+use utsushi_session::folded::Folded;
 use utsushi_session::reading::{ConnectState, Protocol, Reading, SessionInfo, User};
-
-use crate::config::fold_name;
 
 /// One session as `WTSEnumerateSessionsExW` lists it.
 #[derive(Clone, Debug, Default)]
@@ -56,8 +55,8 @@ pub fn reading(
             // "If no user is logged on to the session, the string contains
             // NULL": a null pointer or an empty string, the page does not say.
             let user = s.user.filter(|name| !name.is_empty()).map(|name| User {
-                domain: fold_name(&s.domain.unwrap_or_default()),
-                name: fold_name(&name),
+                domain: Folded::new(&s.domain.unwrap_or_default()),
+                name: Folded::new(&name),
             });
             SessionInfo {
                 id: s.id,
@@ -201,12 +200,12 @@ mod tests {
         assert_eq!(user(Some(""), Some("")), None);
         assert_eq!(user(None, Some("NORTH")), None);
         let bob = User {
-            domain: fold_name("north"),
-            name: fold_name("bob"),
+            domain: Folded::new("north"),
+            name: Folded::new("bob"),
         };
         assert_eq!(user(Some("Bob"), Some("NORTH")), Some(bob));
         let local = user(Some("ÉMILE"), None).unwrap();
-        assert_eq!(local.name, "émile".chars().collect::<Vec<_>>());
+        assert_eq!(local.name, Folded::new("émile"));
         assert!(local.domain.is_empty());
     }
 

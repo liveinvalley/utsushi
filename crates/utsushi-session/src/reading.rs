@@ -1,5 +1,6 @@
 //! One reading of the session list, and which of its sessions are interactive.
 
+use crate::folded::Folded;
 use vstd::prelude::*;
 
 /// `WTS_CONNECTSTATE_CLASS`, as far as it matters here.
@@ -32,14 +33,12 @@ pub enum Protocol {
     NotRead,
 }
 
-/// The user signed in to a session. Both names are folded: names that differ
-/// only in case are equal. The folding is done before, by one function for the
-/// reading and for the configuration.
+/// The user signed in to a session.
 #[verus_verify]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct User {
-    pub domain: Vec<char>,
-    pub name: Vec<char>,
+    pub domain: Folded,
+    pub name: Folded,
 }
 
 #[verus_verify]
@@ -234,19 +233,13 @@ pub(crate) fn is_connected(state: ConnectState) -> bool {
 }
 
 #[verus_spec(r => ensures same_user(r, *user))]
+#[allow(clippy::manual_map)] // Verus proves nothing of the closure of `map`.
 pub(crate) fn copy_user(user: &Option<User>) -> Option<User> {
     match user {
-        Some(u) => {
-            let copy = User {
-                domain: u.domain.clone(),
-                name: u.name.clone(),
-            };
-            proof! {
-                assert(copy.domain@ =~= u.domain@);
-                assert(copy.name@ =~= u.name@);
-            }
-            Some(copy)
-        }
+        Some(u) => Some(User {
+            domain: u.domain.copy(),
+            name: u.name.copy(),
+        }),
         None => None,
     }
 }

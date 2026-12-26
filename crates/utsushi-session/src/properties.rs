@@ -11,6 +11,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::binding::{Binding, Rebind};
+use crate::folded::Folded;
 use crate::reading::*;
 use crate::registry::{Entry, Kind, Registry};
 use crate::select::{Selected, Selector, choose_session};
@@ -141,12 +142,12 @@ fn any_id() -> impl Strategy<Value = u32> {
     prop_oneof![12 => 1u32..=5, 1 => Just(0), 1 => Just(u32::MAX)]
 }
 
-fn any_name() -> impl Strategy<Value = Vec<char>> {
-    prop_oneof![Just("ann"), Just("bob"), Just("bobby")].prop_map(|s| s.chars().collect())
+fn any_name() -> impl Strategy<Value = Folded> {
+    prop_oneof![Just("ann"), Just("bob"), Just("bobby")].prop_map(Folded::new)
 }
 
-fn any_domain() -> impl Strategy<Value = Vec<char>> {
-    prop_oneof![Just("north"), Just("south")].prop_map(|s| s.chars().collect())
+fn any_domain() -> impl Strategy<Value = Folded> {
+    prop_oneof![Just("north"), Just("south")].prop_map(Folded::new)
 }
 
 fn any_info() -> impl Strategy<Value = SessionInfo> {

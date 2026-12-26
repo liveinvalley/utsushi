@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 pub mod binding;
+mod fold;
+pub mod folded;
 pub mod reading;
 pub mod registry;
 pub mod select;
