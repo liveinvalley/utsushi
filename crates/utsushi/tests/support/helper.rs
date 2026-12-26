@@ -437,6 +437,11 @@ impl FakeHelper {
         self.inbox.signal_frame();
     }
 
+    /// Signals a frame, although nothing was published.
+    pub fn signal(&self) {
+        self.inbox.signal_frame();
+    }
+
     /// Sends a message as the helper.
     pub fn say(&self, m: HelperMessage) {
         assert!(self.inbox.push(m));

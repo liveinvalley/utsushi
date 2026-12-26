@@ -77,6 +77,8 @@ struct Message {
 }
 
 pub struct SyntheticSource {
+    /// The places of the outputs; empty: one, which is the whole frame.
+    pub places: Vec<Rect>,
     model: Model,
     events: Receiver<Message>,
     applied: Sender<()>,
@@ -94,7 +96,11 @@ impl FrameSource for SyntheticSource {
     }
 
     fn outputs(&self) -> Vec<Rect> {
-        vec![self.size().full()]
+        if self.places.is_empty() {
+            vec![self.size().full()]
+        } else {
+            self.places.clone()
+        }
     }
 
     fn next_event(&mut self) -> Option<SourceEvent> {
@@ -124,6 +130,7 @@ impl Controller {
         let (applied_tx, applied_rx) = channel();
         let model = Model::new(width, height, 0);
         let source = SyntheticSource {
+            places: Vec::new(),
             model: model.clone(),
             events: events_rx,
             applied: applied_tx,

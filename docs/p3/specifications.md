@@ -2,7 +2,7 @@
 
 Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 changed four places of the supervisor's text, with the Owner's approval (§5.5), and moved the new text of `utsushi-os` to its final place.
 
-Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). For approval by the Owner. The rest is unchanged.
+Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). Approved by the Owner: the message with pull request #64, the words of §9.5 on 2026-12-25, their formal text on 2026-12-26. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -310,7 +310,7 @@ The approved text gives no way to read the size and the places out of an `Arrang
 
 ### 9.5 Properties of stage 6
 
-**The words were approved by the Owner on 2026-12-25**, after an adversarial review that changed N-1 to N-3. The formal text is in the code named below and is approved before the proofs (ADR-015). Tool: Verus, since both groups are about sequences of operations on state (design §14.3).
+**The words were approved by the Owner on 2026-12-25**, after an adversarial review that changed N-1 to N-3. The formal text is in the code named below; it was approved on 2026-12-26, before the proofs (ADR-015), and is proved. Tool: Verus, since both groups are about sequences of operations on state (design §14.3).
 
 #### One generation, one arrangement
 
@@ -351,7 +351,7 @@ It is the code that runs, as ADR-019 asks. No proof escape is added.
 
 M-1 and N-1 to N-3 are one type, since both are about the number of the arrangement. The type of `monitor` moves to `utsushi-os` with M-3, because that crate cannot use `utsushi`.
 
-**The formal text** (for approval; the proofs follow):
+**The formal text** (approved, and proved without a change):
 
 | Id | File in `utsushi-os/src` | Text |
 |---|---|---|
@@ -375,6 +375,7 @@ How it expresses the words:
 
 - the calls between these parts: that the writer is given what N-2 gives out, under the mutex; that a publish is reported as done only if the writer ran; that every `Arranged` and `Section` goes through the code of M-1 and M-2;
 - the hub: that it takes the frame and the places of one event under one lock, and each connection its part and its frame in one step;
+- that the reader and the creation of a section (`source.rs`, in `utsushi`) keep the contracts of `ArrangedSection` and `MakeSection`: that crate is not checked by Verus, as with the traits of ADR-019;
 - which index an output gets, and that the heartbeat stands still if any capture thread does (§6);
 - that the helper maps pointer positions by the new places only from the first publish of an arrangement on. Until then the client sees the frame before. What is under way at that moment is reading 43.
 

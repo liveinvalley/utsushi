@@ -106,6 +106,10 @@ impl Manager {
     /// Runs until `Shutdown`, or until the reader is gone.
     pub fn run(mut self) {
         loop {
+            self.shared.lock().tick();
+            self.look();
+            self.relieve();
+            self.beat();
             let turn = if self.next.is_some() {
                 ENDING_TURN
             } else if self.shared.flags.wanted() {
@@ -122,10 +126,6 @@ impl Manager {
                 self.stop();
                 return;
             }
-            self.shared.lock().tick();
-            self.look();
-            self.relieve();
-            self.beat();
         }
     }
 

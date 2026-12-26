@@ -6,7 +6,7 @@ So far the service has run with one real session only, on the CI runners. Two se
 
 ## Test plan
 
-The checks have the numbers of stage 7. Checks 9 and 10 (several monitors, rotation) come with stage 6.
+The checks have the numbers of stage 7. Checks 9 and 10 (several monitors, rotation) are in section 5. They run on one machine only, A or B, whichever takes the second monitor.
 
 | # | Check | B | A | C | What it adds |
 |---|---|---|---|---|---|
@@ -22,6 +22,8 @@ The checks have the numbers of stage 7. Checks 9 and 10 (several monitors, rotat
 | 12 | Disconnect and reconnect | — | — | ✓ | The session that lives for about a second |
 | 13 | Microsoft client minimised | — | — | ✓ | The same against a server (design §17 item 10) |
 | 14 | Sign in through VNC, without NLA | — | — | ✓ | The sign-in screen of an RDP session |
+| 9 | Two monitors with different scaling | one of the two | | — | Places and pointer on real outputs, also left of the primary one; whether `GetSystemMetrics` gives physical pixels there (os-constraints A5) |
+| 10 | One monitor rotated by 90° | the same machine | | — | Which way Windows turns the picture (os-constraints A10), and the pointer's shape there |
 
 Do them in the order of this table, one platform after the other.
 
@@ -184,7 +186,7 @@ Log for check 3:
 - after step 8 `session changed session=<r> state=Active …` and `capture recovered`;
 - in between no `ending the helper` and no `helper exited … session=<r>`, and no `moved` for the connection of 5903.
 
-Go on with section 5 (hand over), then remove utsushi from B.
+If B has the second monitor, do section 5 now. Go on with section 6 (hand over), then remove utsushi from B.
 
 ## 3. Platform A
 
@@ -241,7 +243,7 @@ Log, with the time of each line:
 - `the session has signed out session=<n>`, `binding changed listener="rdp" from=Some(<n>) to=None selector="none"`, and `moved from=Some(<n>) to=None` for the same connection;
 - after the `logoff` line no `helper started … session=<n>`.
 
-Go on with section 5, then remove utsushi from A.
+If A has the second monitor, do section 5 now. Go on with section 6, then remove utsushi from A.
 
 ## 4. Platform C (EC2)
 
@@ -376,9 +378,81 @@ Log, with `<s>` for the new session:
 - in `session{id=<s>}` `helper desktop switched desktop=Winlogon`, and at the sign-in `desktop=Default`;
 - at the sign-in `session changed session=<s> state=Active signed_in=true …`, and **no** `moved` after it until you sign out.
 
-Go on with section 5. Then `./run.sh destroy`: it removes the instance, its accounts and the rules of the security group.
+Go on with section 6. Then `./run.sh destroy`: it removes the instance, its accounts and the rules of the security group.
 
-## 5. Hand over, and remove
+## 5. Several monitors
+
+On the machine that takes the second monitor, installed as in section 1, signed in at its own screen, with no RDP connection. For the two checks three listeners show `all`, `primary` and the output 1 at the same time.
+
+### 5.1 Prepare
+
+1. Connect the second monitor. Settings → System → Display → **Extend these displays**. Give the two monitors **different scaling**, for example 150 % and 100 %. Drag the second monitor to the **left** of the main one, with its top edge lower or higher, and press Apply.
+2. In a Command Prompt as administrator:
+
+   ```
+   sc.exe stop utsushi
+   timeout /t 5
+   > C:\ProgramData\utsushi\monitors.toml (
+   echo [[listener]]
+   echo name = 'all'
+   echo bind = '0.0.0.0:5900'
+   echo password_file = 'C:\ProgramData\utsushi\password.txt'
+   echo select = ['console']
+   echo monitor = 'all'
+   echo [[listener]]
+   echo name = 'primary'
+   echo bind = '0.0.0.0:5901'
+   echo password_file = 'C:\ProgramData\utsushi\password.txt'
+   echo select = ['console']
+   echo monitor = 'primary'
+   echo [[listener]]
+   echo name = 'second'
+   echo bind = '0.0.0.0:5902'
+   echo password_file = 'C:\ProgramData\utsushi\password.txt'
+   echo select = ['console']
+   echo monitor = 1
+   )
+   type C:\ProgramData\utsushi\monitors.toml
+   sc.exe config utsushi binPath= "\"C:\Program Files\utsushi\utsushi.exe\" service --config C:\ProgramData\utsushi\monitors.toml --log C:\ProgramData\utsushi\utsushi.log"
+   sc.exe start utsushi
+   ```
+
+3. Look at the log as in section 1, step 7. In `session{id=<n>}`:
+
+   - `output number=0 output=\\.\DISPLAY… left=0 top=0 width=… height=…`, the main monitor, and `output number=1 output=\\.\DISPLAY… left=-… top=… width=… height=…`, the second one. Width and height are the **full resolutions** that Settings shows, not divided by the scaling;
+   - `screen size width=… height=… arrangement=… outputs=2`: the box around both;
+   - `capture back end backend=dxgi number=0`, and the same with `number=1`.
+
+**Stop here and send the log if there is a line `the frame is not at the place of the virtual screen frame=… screen=…` that stays the last word** (one during a change of the settings, followed by a new `screen size`, does not count). It means that assumption A5 is wrong: the two values are what is needed.
+
+### Check 9: two monitors with different scaling
+
+1. Connect three viewers: `<ip>:5900` shows both monitors as they stand, and black where there is none; `<ip>:5901` shows the main monitor only; `<ip>:5902` shows the second one only.
+2. Open Notepad on each monitor and maximise it. In each viewer, on each monitor that it shows, open the **File** menu with a click (top left), and click the **minimise** button (top right); then bring the window back with a click on the taskbar. The click must land on the thing under the viewer's pointer. The buttons are small: an error in the scaling shows on the far side of the monitor first.
+3. In the viewer on 5900 drag a Notepad that is not maximised from one monitor to the other, and back. It arrives, and leaves nothing behind.
+4. Settings → System → Display → **Show only on** the main monitor. The viewer on 5902 shows the placeholder, 5901 goes on, and 5900 shows the main monitor alone. Then **Extend these displays** again: the viewer on 5902 shows the second monitor again, without a new connection.
+
+Log:
+
+- after each change in step 4 new `output number=…` lines and one `screen size …` with the number of outputs;
+- in the connection of 5902 ``the session has no such output as `monitor` names; showing the placeholder``, then ``the output that `monitor` names is there again``;
+- in between no `watchdog: the helper is stuck`, no `ending the helper`, no `helper exited`.
+
+### Check 10: one monitor rotated by 90°
+
+1. Settings → System → Display → the second monitor → Display orientation → **Portrait** → Keep changes.
+2. The viewers on 5902 and 5900 show the second monitor **upright**: text reads as on the monitor when you turn your head with it (or turn the monitor itself).
+3. In the viewer on 5902 repeat step 2 of check 9 on that monitor, then drag a window over it, and scroll a long text. Nothing is left behind, and nothing appears at a wrong place.
+4. In the viewer on 5902 move the pointer over text (an I-beam). Is it upright, or turned by 90°? Windows' documentation does not say. Note it.
+5. Set the orientation back to **Landscape**.
+
+If the picture is upside down, note that and try **Portrait (flipped)** too. Otherwise the other angles add nothing: the arithmetic for them is proved and tested, and only the direction was not known.
+
+Log, after step 1: `output number=1 …` with width and height exchanged; `desktop duplication created … rotation=2`; no `the picture does not fit the output's place`.
+
+Afterwards bring the monitors back to how they were.
+
+## 6. Hand over, and remove
 
 1. In a Command Prompt as administrator:
 
@@ -422,6 +496,8 @@ Sessions: own <n>, …
 | 11 | Two RDP sessions (C) | | 5901: · 5902: | | | |
 | 12 | Reconnect (C) | | | | | short session: state, signed_in, protocol, life |
 | 13 | Minimised (C) | | | | | viewer went on while minimised: yes/no |
+| 9 | Two monitors (A or B) | | 5900: · 5901: · 5902: | | | scaling …/…; clicks on the far side land: yes/no; placeholder and back: yes/no |
+| 10 | Rotated by 90° (A or B) | | 5902: | | | upright: yes/no; clicks land: yes/no; I-beam: upright/turned |
 | 14 | Sign in through VNC (C) | | | | | seconds until the sign-in screen: …; NLA on again: yes |
 
 Notes (anything unusual):

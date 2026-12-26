@@ -209,7 +209,7 @@ The helper implements a `Capture` trait with two back ends.
 
 ### 7.3 Multi-monitor
 
-The shared frame is the bounding box of all outputs in virtual-desktop coordinates. The service cuts out the part that a listener's `monitor` names (ADR-008), by the places of the outputs in the same generation of the section. Rotated outputs are un-rotated in the helper. Areas not covered by any output are black.
+The shared frame is the bounding box of all outputs in virtual-desktop coordinates. The service cuts out the part that a listener's `monitor` names (ADR-008), by the places of the outputs in the same generation of the section. Rotated outputs are un-rotated in the helper. Areas not covered by any output are black. One capture thread runs for each output. If the box does not fit in 16 384 × 16 384, or there are more than 16 outputs, only the primary one is shown. Numbers, a number without an output, and what is proved: [P3 specifications](p3/specifications.md) §9.
 
 ### 7.4 Limits that cannot be fixed on the server side
 
@@ -450,6 +450,6 @@ New open items from P0:
 New open items from P2:
 
 13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2).
-14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test.
+14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test (check 9); the helper logs a warning with both values if they are not those of DXGI.
 15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter.
 16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter.

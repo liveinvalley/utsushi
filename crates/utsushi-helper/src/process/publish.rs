@@ -500,9 +500,7 @@ pub struct Feed {
 
 impl Sink for Feed {
     fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt> {
-        let held = self.shared.lock().draw(self.output, &shot, first)?;
-        self.tick()?;
-        Ok(held)
+        self.shared.lock().draw(self.output, &shot, first)
     }
 
     fn cursor(&mut self, shape: CursorShape) {

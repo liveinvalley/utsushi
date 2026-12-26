@@ -6,7 +6,7 @@ Version 1.1 (2026-12-24), P2 stage 5, codec version 2: `ReleaseAll` carries what
 
 Version 1.2 (2026-12-25), P2 stage 5: §7, the Windows calls (ADR-019). Approved by the Owner on 2026-12-25. Nothing else changed.
 
-Version 1.3 (2026-12-25), P3 stage 6, codec version 3: `Arranged` takes the place of `Resized`, and `Section` names the `Arranged` it answers ([P3 specifications](../p3/specifications.md) §9). Changed: §2.2. For approval by the Owner with that stage.
+Version 1.3 (2026-12-25), P3 stage 6, codec version 3: `Arranged` takes the place of `Resized`, and `Section` names the `Arranged` it answers ([P3 specifications](../p3/specifications.md) §9). Changed: §2.2. Approved by the Owner with pull request #64.
 
 This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 

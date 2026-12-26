@@ -8,15 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use utsushi::config::Monitor;
-use utsushi::net::{ConnectionIds, SourceEvent};
+use utsushi::net::{ConnectionIds, FrameHub, SourceEvent};
+use utsushi_fb::damage::Move;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::ServiceMessage;
 
 use support::client::{Client, FORMATS};
 use support::helper::{FakeHelper, Harness};
-use support::source::Model;
-use support::{PASSWORD, Set, config, start_sharing};
+use support::source::{Controller, Model};
+use support::{PASSWORD, Set, config, start, start_sharing};
 
 const RAW: i32 = 0;
 const COPY_RECT: i32 = 1;
@@ -163,6 +164,35 @@ async fn the_other_output_sends_nothing() {
     c.check(&rig.helper.model.part(SIDE_BY_SIDE[0]));
 }
 
+/// A move can come from outside the part, so there it is sent as pixels.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn moves_reach_a_part_from_outside() {
+    let part = SIDE_BY_SIDE[0];
+    let (mut ctl, mut source) = Controller::new(100, 50, 5);
+    source.places = SIDE_BY_SIDE.to_vec();
+    let mut config = config();
+    config.monitor = Monitor::Primary;
+    let (addr, _) = start(config, FrameHub::spawn(source).unwrap()).await;
+    let mut c = Client::connect(addr, PASSWORD).await.expect("connected");
+    c.set_pixel_format(FORMATS[0]).await;
+    c.set_encodings(&[COPY_RECT, RAW]).await;
+    c.request(false).await;
+    c.read_update().await.unwrap();
+    for step in 0..10 {
+        // From the other output, and over the edge between the two.
+        for (src, dst_x) in [(SIDE_BY_SIDE[1], 50), (Rect::new(45, 10, 40, 30), 20)] {
+            let dst_y = 5 + step;
+            ctl.model.copy(src, dst_x, dst_y);
+            ctl.send(SourceEvent::Frame {
+                moves: vec![Move { src, dst_x, dst_y }],
+                dirty: Vec::new(),
+            });
+            c.update_and_check(&ctl.model.part(part)).await;
+        }
+    }
+    assert_eq!(c.copy_rects, 0);
+}
+
 /// The outputs change places, and the frame keeps its size: a section of its own
 /// all the same, and every listener follows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -201,6 +231,9 @@ async fn the_old_frame_keeps_the_old_places() {
     rig.helper.arrange(4, &old);
     rig.helper.arrange(5, &new);
     rig.helper.wait_for_section(5);
+    // Left over from the section before: the new one has no picture yet.
+    rig.helper.signal();
+    assert!(rig.harness.nothing_applied(Duration::from_millis(200)));
     c.request(false).await;
     c.read_update().await.unwrap();
     c.check(&before.part(old[0]));
