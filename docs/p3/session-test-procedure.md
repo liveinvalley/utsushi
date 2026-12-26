@@ -113,7 +113,9 @@ Do them in the order of this table, one platform after the other.
    If the service stops at once, the last `ERROR` line names the listener and the key that are wrong.
 8. `ipconfig` gives the machine's address, below `<ip>`.
 
-To read the log later without waiting for new lines, open it in Notepad as administrator. Note the time at the start of each check.
+To read the log later without waiting for new lines, open it in Notepad as administrator.
+
+**During the checks note only the time at the start of each check and what you see.** The session numbers and connection ids are in the log and can be read from it afterwards. Only check 7 needs a number while it runs, and says how to get it. The times in the log are UTC.
 
 ## 2. Platform B
 
@@ -133,7 +135,7 @@ Log, each in `session{id=<n>}`:
 ### Check 1: console and RDP at once
 
 1. Leave the viewer on 5900. Connect a second TigerVNC to `<ip>:5901`: it shows the placeholder.
-2. On the client device: `mstsc /v:<ip> /w:1280 /h:720`, as `<second>`. B asks on its own screen whether to let the other user in: allow it there.
+2. On the client device: `mstsc /v:<ip> /w:1280 /h:720`, as `<second>`. There are two questions, on two screens: the RDP window says that another user is signed in (answer **Yes**), then B asks **on its own screen** whether to let the other user in (allow it there; without an answer Windows goes on by itself after about 30 s).
 3. The viewer on 5901 shows the desktop of `<second>`. Open Notepad in it and type `rdp`: the text appears in the RDP window too.
 4. The viewer on 5900 shows the lock or logon screen. Press Space in it, type `abc` into the password field if there is one, and delete it. **Do not type a password.**
 5. Leave everything connected for check 7.
@@ -148,14 +150,22 @@ Log:
 
 ### Check 7: end one of the two helpers
 
-1. In the **RDP window**: Command Prompt as administrator (type the password of the UAC prompt there, not in a viewer). `<m>` is the console's session, from the last `console session` line:
+1. In the **RDP window**: Command Prompt as administrator. If `<second>` is a standard user, the UAC prompt wants the name and password of an administrator of B; type them there, not in a viewer.
+2. The window with the log is in your own session and cannot be seen now. Get the console's session here:
+
+   ```
+   query session
+   ```
+
+   `<m>` is the ID in the line `console`. It can change with every RDP connection.
+3. End its helper:
 
    ```
    taskkill /f /fi "SESSION eq <m>" /im utsushi-helper.exe
    ```
 
-2. At once type a few letters in the viewer on 5901. It goes on without a stop.
-3. The viewer on 5900 comes back after about a second.
+4. At once type a few letters in the viewer on 5901. It goes on without a stop.
+5. The viewer on 5900 comes back after about a second.
 
 Log: `helper process exited … code=0x1`, `helper exited … session=<m> … counts_toward_back_off=true`, then `helper started … session=<m>`. In that time no line `helper exited` or `helper started` with `session=<r>`.
 
