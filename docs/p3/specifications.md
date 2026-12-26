@@ -6,6 +6,8 @@ Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of th
 
 Version 1.4 (2026-12-26), approved by the Owner on 2026-12-26: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
 
+Version 1.5 (2026-12-26), **for approval by the Owner**: §11, the stronger text of the supervisor. It adds to approved text in `os.rs`, `follower.rs` and `supervisor.rs`. The rest is unchanged.
+
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -1228,3 +1230,288 @@ News::Exited { id: u64, session: u32, code: u32 }
 ```
 
 If the exception hides a `Hello`, the next helper gets the `ReleaseAll` that this one had carried out (`helper/sink.rs`): some releases are sent twice.
+
+## 11. The supervisor keeps its slots (stronger text)
+
+**For approval by the Owner.** The formal text for the last row of the work in the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2: *a slot is kept as long as its session is in the list*. No code that runs changes.
+
+A trial body of the whole crate is proved against this text: 509 items, without a proof escape, at 40 % of the default resource limit. The code did not have to change.
+
+### 11.1 In words
+
+*In one turn of the supervisor, a session that is in the list all the time keeps its slot. Its restart state afterwards is the one before, changed only by what its follower was told of what happened. A start that waits is not made before its time.*
+
+"All the time" means: in the list in use before the turn, and in every reading that the turn made. A reading that failed changes nothing.
+
+### 11.2 What it excludes
+
+| A supervisor that | Until now | With this text |
+|---|---|---|
+| forgets each slot without a helper, and so each back-off (§5.5) | passes | Fails: no run leads from the old state to a new one |
+| starts a helper before its back-off has passed | passes: `follower_step` does not forbid it | Fails: `on_time` |
+| tells a follower of a logoff that did not happen, which undoes the back-off of the last 3 s | passes | Fails: the inputs have to be the reports of the event |
+| does not pass on a logoff or a fault | passes | Fails, for the same reason |
+
+The second row was found while this text was written; the instruction does not name it. The first two were checked by proof. If no event was reported and less than 60 s passed, a session that waits with a delay of 8 s cannot have the first delay of 1 s afterwards. And no run, whatever was reported, leads to a helper that runs before the start was due.
+
+### 11.3 The text
+
+**Added to `World`** (`service/os.rs`). Both are ghost: they exist only in the proofs. They let the text speak of all readings and events of a turn, which `sessions` and `reading` do not, since a turn can read more than once.
+
+```diff
+@@ -148,6 +148,10 @@ pub struct World {
+     pub failed: bool,
+     /// What the last reading that did not fail gave.
+     pub sessions: Seq<Listed>,
++    /// Every reading so far that did not fail, oldest first.
++    pub readings: Seq<Seq<Listed>>,
++    /// Every event received so far, oldest first.
++    pub events: Seq<Event>,
+     /// Until when the last wait was to last.
+     pub waited_until: Millis,
+     /// [`Event::Stop`] has arrived, or the service has decided to stop.
+@@ -236,6 +240,10 @@ pub open spec fn received(w: World, event: Option<Event>, until: Millis) -> Worl
+     World {
+         reading: None,
+         waited_until: until,
++        events: match event {
++            Some(e) => w.events.push(e),
++            None => w.events,
++        },
+         stopping: w.stopping || event == Some(Event::Stop),
+         processes: match event {
+             Some(Event::Exited { id, .. }) => w.processes.insert(
+@@ -344,6 +352,7 @@ pub trait ServiceOs: Sized {
+                     last_reading: Some(old(self).world().now),
+                     failed: false,
+                     sessions: listed(reading.sessions@),
++                    readings: old(self).world().readings.push(listed(reading.sessions@)),
+                     ..old(self).world()
+                 }),
+                 Err(_) => final(self).world() == (World {
+```
+
+**Added to `Follower::handle`** (`service/follower.rs`, text of P2). Nothing is removed or changed.
+
+```diff
+@@ -345,6 +345,13 @@ pub open spec fn follower_step(
+         == a.provisional
+ }
+ 
++/// L-8: a pending start is not made before its time, whatever the input, unless
++/// the console goes to another session.
++pub open spec fn on_time(a: FollowerView, now: Millis, b: FollowerView) -> bool {
++    a.state matches State::Waiting { until } ==> b.state is Running && b.console == a.console
++        ==> until <= now
++}
++
+ /// L-8, "a sign-out exit is not counted", whichever of the exits and the
+ /// notification comes first: over any run of inputs that ends with a sign-out,
+ /// in which every exit came at most 3 s before the end, the delay does not
+@@ -477,6 +484,7 @@ impl Follower {
+         ensures
+             follower_ok(final(self)@, now),
+             follower_step(old(self)@, now, input, final(self)@, r@),
++            on_time(old(self)@, now, final(self)@),
+     )]
+     pub fn handle(&mut self, now: Millis, input: Input) -> Vec<Action> {
+         proof! { lemma_recent(self@, now);
+```
+
+**New in `service/supervisor.rs`**:
+
+```rust
+/// What a follower was told from one moment to a later one. `states[i]` is the
+/// state before `inputs[i]`, which it was told at `times[i]`.
+pub struct Run {
+    pub states: Seq<FollowerView>,
+    pub times: Seq<Millis>,
+    pub inputs: Seq<Input>,
+    pub actions: Seq<Seq<Action>>,
+}
+
+/// The input says that something happened in the session or to its helper. The
+/// others come from the session list, the clock and the supervisor's own starts.
+pub open spec fn is_report(input: Input) -> bool {
+    input is Logon || input is Logoff || input is Exited || input is Fault
+}
+
+/// Input `i` had the effect that [`Follower::handle`] ensures.
+pub open spec fn handled(r: Run, i: int) -> bool {
+    &&& follower_ok(r.states[i + 1], r.times[i])
+    &&& follower_step(r.states[i], r.times[i], r.inputs[i], r.states[i + 1], r.actions[i])
+    &&& on_time(r.states[i], r.times[i], r.states[i + 1])
+}
+
+/// `r` is a run of the follower of `session`, between `from` and `to`, while the
+/// list has the session. It was told of the events `reports`, and of no other.
+pub open spec fn run_of(
+    r: Run,
+    session: u32,
+    from: Millis,
+    to: Millis,
+    reports: Seq<Input>,
+) -> bool {
+    &&& r.states.len() == r.inputs.len() + 1
+    &&& r.times.len() == r.inputs.len()
+    &&& r.actions.len() == r.inputs.len()
+    &&& from <= to
+    &&& forall|i: int| 0 <= i < r.times.len() ==> from <= #[trigger] r.times[i] <= to
+    &&& forall|i: int, j: int|
+        0 <= i < j < r.times.len() ==> #[trigger] r.times[i] <= #[trigger] r.times[j]
+    &&& forall|i: int| 0 <= i < r.inputs.len() ==> #[trigger] handled(r, i)
+    &&& forall|i: int|
+        0 <= i < r.inputs.len() ==> (#[trigger] r.inputs[i] matches Input::Console(c) ==> c == Some(
+            session,
+        ))
+    &&& r.inputs.filter(|i: Input| is_report(i)) == reports
+}
+
+/// The follower of `session` came from `a` to `b` by such a run.
+pub open spec fn reached(
+    session: u32,
+    a: FollowerView,
+    from: Millis,
+    b: FollowerView,
+    to: Millis,
+    reports: Seq<Input>,
+) -> bool {
+    exists|r: Run| #[trigger]
+        run_of(r, session, from, to, reports) && r.states[0] == a && r.states.last() == b
+}
+
+/// Helper `id` ran in `session`.
+pub open spec fn ran_in(w: World, id: u64, session: u32) -> bool {
+    &&& w.processes.dom().contains(id)
+    &&& w.processes[id].session == session
+    &&& w.processes[id].resumed
+}
+
+/// What the follower of `session` is told of an event beside the list: a logon
+/// or logoff of the session, the exit of its helper, and a fault of its helper
+/// unless that has exited before. `w` is the world after the event.
+pub open spec fn reports(w: World, event: Event, session: u32) -> Seq<Input> {
+    match event {
+        Event::Session { kind, session: named } => if named != session {
+            seq![]
+        } else if kind == WTS_SESSION_LOGON {
+            seq![Input::Logon(session)]
+        } else if kind == WTS_SESSION_LOGOFF {
+            seq![Input::Logoff(session)]
+        } else {
+            seq![]
+        },
+        Event::Exited { id, .. } => if ran_in(w, id, session) {
+            seq![Input::Exited]
+        } else {
+            seq![]
+        },
+        Event::Fault { id, fault } => if ran_in(w, id, session) && !w.processes[id].exited {
+            seq![Input::Fault(fault)]
+        } else {
+            seq![]
+        },
+        Event::Stop => seq![],
+    }
+}
+
+/// From `v` to `w`, the session was in the list all the time: in the one in use
+/// at `v`, and in every reading since.
+pub open spec fn stays(v: World, w: World, session: u32) -> bool {
+    &&& interactive(v.sessions, session)
+    &&& forall|k: int|
+        v.readings.len() <= k < w.readings.len() ==> interactive(#[trigger] w.readings[k], session)
+}
+
+/// L-8: one turn, from `a` to `b`, received one event at most. Every session
+/// that was in the list all the time still has its slot, and its restart state
+/// is the one it had, changed only by what the follower was told since: of the
+/// event, if that was about it, and of nothing else that happened.
+pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: World) -> bool {
+    &&& w.events == v.events || w.events == v.events.push(w.events.last())
+    &&& forall|i: int|
+        0 <= i < a.slots.len() && stays(v, w, (#[trigger] a.slots[i]).session) ==> exists|j: int|
+            0 <= j < b.slots.len() && (#[trigger] b.slots[j]).session == a.slots[i].session
+                && reached(
+                a.slots[i].session,
+                a.slots[i].follower,
+                v.now,
+                b.slots[j].follower,
+                w.now,
+                if w.events == v.events {
+                    seq![]
+                } else {
+                    reports(w, w.events.last(), a.slots[i].session)
+                },
+            )
+}
+```
+
+**Added to `Supervisor::step`**:
+
+```diff
+             !r ==> all_ended(final(os).world()),
++            following(old(self).view(), old(os).world()) && following(
++                final(self).view(),
++                final(os).world(),
++            ) ==> slots_kept(
++                old(self).view(),
++                old(os).world(),
++                final(self).view(),
++                final(os).world(),
++            ),
+```
+
+**Two theorems**, so that the text also says something about more than one turn:
+
+```rust
+/// L-8, the back-off: in any run, however many turns it takes, a helper that is
+/// to start at `until` does not start before.
+pub proof fn l8_no_start_before_its_time(
+    r: Run,
+    session: u32,
+    from: Millis,
+    to: Millis,
+    reports: Seq<Input>,
+    k: int,
+    j: int,
+)
+    requires
+        run_of(r, session, from, to, reports),
+        0 <= k < j < r.states.len(),
+        r.states[k].state is Waiting,
+        r.states[k].console == Some(session),
+        r.states[j].state is Running,
+    ensures
+        r.states[k].state matches State::Waiting { until } && until <= r.times[j - 1],
+    decreases j - k,
+;
+
+/// Two runs, one after the other, are one. So [`slots_kept`] holds over any
+/// number of turns.
+pub proof fn l8_runs_join(
+    session: u32,
+    a: FollowerView,
+    t0: Millis,
+    b: FollowerView,
+    t1: Millis,
+    c: FollowerView,
+    t2: Millis,
+    first: Seq<Input>,
+    second: Seq<Input>,
+)
+    requires
+        reached(session, a, t0, b, t1, first),
+        reached(session, b, t1, c, t2, second),
+    ensures
+        reached(session, a, t0, c, t2, first + second),
+;
+```
+
+`l8_a_sign_out_does_not_raise_the_delay` (P2) speaks of such runs too, so it now holds for what the supervisor really tells its followers.
+
+### 11.4 What it still does not say
+
+- **A false `StartFailed`.** A supervisor that reports a failed start without having tried would pass, now as before: `World` does not record a start that failed. The property tests check that starts are made. Closing this would mean another record in `World` and is not part of the instruction's row.
+- **A session that leaves the list**, even for one reading. Its restart state may end then. That is meant (§5.1).
+- **A new slot.** The text does not say that its follower is new.
