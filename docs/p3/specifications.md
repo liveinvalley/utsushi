@@ -4,7 +4,7 @@ Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 chan
 
 Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). Approved by the Owner: the message with pull request #64, the words of §9.5 on 2026-12-25, their formal text on 2026-12-26. The rest is unchanged.
 
-Version 1.4 (2026-12-26), **for approval by the Owner**: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
+Version 1.4 (2026-12-26), **for approval by the Owner**: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -431,6 +431,12 @@ pub trait PipeMessage: Sized {
                     0,
                     m.encoding().len() as int,
                 ) != m.encoding(),
+            // Refused only if no message begins with these bytes.
+            r is Invalid ==> forall|m: Self|
+                m.valid() && buf.len() <= (#[trigger] m.encoding()).len() ==> m.encoding().subrange(
+                    0,
+                    buf.len() as int,
+                ) != buf@,
     ;
 }
 
@@ -467,6 +473,15 @@ pub open spec fn starts_with_message<M: PipeMessage>(bytes: Seq<u8>) -> bool {
         ) == m.encoding()
 }
 
+/// `bytes` are the first bytes of a message, and not all of it.
+pub open spec fn begins_message<M: PipeMessage>(bytes: Seq<u8>) -> bool {
+    exists|m: M|
+        m.valid() && bytes.len() <= (#[trigger] m.encoding()).len() && m.encoding().subrange(
+            0,
+            bytes.len() as int,
+        ) == bytes
+}
+
 /// The encodings of `messages`, one after another.
 pub open spec fn encodings<M: PipeMessage>(messages: Seq<M>) -> Seq<u8>
     decreases messages.len(),
@@ -497,6 +512,7 @@ pub open spec fn incoming_ok<M: PipeMessage>(s: IncomingView<M>) -> bool {
     // So during a read there is never more than one message and that read.
     &&& s.stopped is None ==> s.buffer.len() < MAX_CONTROL_MESSAGE && !starts_with_message::<M>(s.buffer)
     &&& s.stopped matches Some(Stop::Invalid(_)) ==> !starts_with_message::<M>(s.buffer)
+        && !begins_message::<M>(s.buffer)
 }
 
 impl<M: PipeMessage> Incoming<M> {
@@ -534,9 +550,21 @@ impl<M: PipeMessage> Incoming<M> {
 }
 ```
 
-`HelperMessage` and `ServiceMessage` implement `PipeMessage` with their present encodings, validity and decoders; C-1 to C-3 do not change.
+`HelperMessage` and `ServiceMessage` implement `PipeMessage` with their present encodings, validity and decoders.
+
+**Added to approved text** (`control/decode.rs`). C-1 to C-3 as they are allow a decoder to answer `Invalid` for the first half of a good message, which would end a healthy helper. The code does not do this. `decode_helper_message` gets, and `decode_service_message` likewise:
+
+```rust
+// *Added* for C-4: refused only if no message within the limits begins
+// with these bytes.
+r is Invalid ==> forall|m: HelperMessage|
+    helper_valid(m) && buf.len() <= (#[trigger] helper_encoding(m)).len() ==> helper_encoding(
+        m,
+    ).subrange(0, buf.len() as int) != buf@,
+```
 
 - **Stronger than P-6**: a complete message is never kept. Without this, a reader that hands over nothing until the buffer is full would pass. The messages are also handed over inside the verified code, so their order is part of the text.
+- **Not said**: that `receive` stops at the first byte that shows an invalid message. It could wait for more, but for less than one message. C-2 says it of the decoder for an undefined type and a length over the limit.
 - **Outside**: that the bytes given to `receive` are those that the pipe gave, and that the loop goes on. It need not end, so it cannot be verified (as with `Supervisor::step`).
 
 ### 10.2 D-4: one guess for each delay
@@ -642,7 +670,11 @@ impl Guesses {
                 Entered::NotBefore(t) => {
                     &&& !(old(self)@.trusted)(source) && !(old(self)@.open)(source)
                     &&& now < t
-                    &&& t <= not_before_spec((old(self)@.times)(source), now)
+                    &&& t == if not_before_spec((old(self)@.times)(source), now) <= u64::MAX {
+                        not_before_spec((old(self)@.times)(source), now)
+                    } else {
+                        u64::MAX as int
+                    }
                 },
                 Entered::Busy => !(old(self)@.trusted)(source) && (old(self)@.open)(source),
             },
@@ -655,6 +687,8 @@ impl Guesses {
             old(self).wf(),
         ensures
             final(self).wf(),
+            // D-3
+            final(self)@.sources <= MAX_SOURCES,
             guess_step(old(self)@, Call::Failed { source: turn.source(), now }, final(self)@),
     )]
     pub fn failed(&mut self, turn: Turn, now: u64);
@@ -826,7 +860,7 @@ pub fn trusts(&self, s: Source) -> bool;
 - **For one listener.** Each listener has its own `Guesses`, as it has its own tracker now. A source has one guess for each delay at each listener. One table for all would let a success at one listener clear the failures at another with a different password.
 - **"Remembered"**: a source is forgotten by a success of its own, or when 4096 other sources have failed later (D-3). Somebody with that many addresses has as many guesses without it.
 - **A connection that leaves without an answer** has made no guess, and is not delayed.
-- **What changes when it runs**: connections of one source that wait are no longer served in the order they came. All of them wait for the delay, and one gets the turn.
+- **The order stays.** The gates of `net/server.rs` stay too, but only for the order: connections of one source wait in turn, as now, and only the first of them calls `enter`. Without them, all would try at once, and somebody behind the same address could keep a user waiting. D-4 does not depend on them.
 - **Outside, and tested**: that `net/handshake.rs` sends no challenge without a `Turn`, calls `failed` when the handshake reports a failed authentication (H-4) and before it answers, and reads the clock under the lock of `Guesses`.
 
 ### 10.3 S-4: the registry and the bindings as one value
@@ -1147,8 +1181,7 @@ M-2 does not change. **Both cases still end the helper** with `Fault::NoSection`
 No property. A name of a user or a domain gets a type of its own, `Folded`, with private contents. `Folded::new` is the only function that makes one from a text, so the configuration (`Selector::RdpUser`) and the reading of the session list (`User`) both have to use it. It replaces `fold_name`.
 
 ```rust
-/// A name in the form in which names are compared: two names that differ only
-/// in case are equal. Only [`Folded::new`] makes one from a text (`fold.rs`), so
+/// A name in the form in which names are compared, without regard to case. Only [`Folded::new`] makes one from a text (`fold.rs`), so
 /// the configuration and the reading of the session list cannot fold
 /// differently, or not at all.
 pub struct Folded {
@@ -1168,7 +1201,7 @@ impl Folded {
 
 In `User`, `Selector::RdpUser` and `user_matches`, `Vec<char>` becomes `Folded`. The bodies of the `open spec fn`s stay word for word.
 
-Verus does not know `str::to_lowercase`. `Folded::new` therefore stands in a file of its own, `utsushi-session/src/fold.rs`, with an entry in `verus-coverage-allowlist.txt`. That is no proof escape: no proof uses anything about it.
+Verus does not know `str::to_lowercase`. `Folded::new` therefore stands in a file of its own, `utsushi-session/src/fold.rs`, with an entry in `verus-coverage-allowlist.txt`. That is no proof escape: no proof uses anything about it. The comparison stays that of `str::to_lowercase`: `ß` and `SS`, for example, differ.
 
 ### 10.6 What `Exited` says (comments of `service/os.rs`)
 
