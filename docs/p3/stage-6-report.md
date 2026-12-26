@@ -67,7 +67,15 @@ The exit criterion is met: `scripts/verify.sh` and the tests pass in the contain
 
 ### What CI showed
 
-CI_RESULTS
+Run 51871799617, all five jobs green. The logs of both runners (x64 and Arm64) say the same:
+
+- `output number=0 output=\\.\DISPLAY1 left=0 top=0 width=1024 height=768`, then `screen size … arrangement=1 outputs=1`, `section mapped … arrangement=1`, `capture back end backend=dxgi number=0`. The first picture reaches the hub about 25 ms after the helper's start line.
+- Each new helper counts its arrangements from 1 again, and the generation of the section goes on (1, 2, 3).
+- **The counter goes through the manager**: a suspended helper was found (`fault=Stalled`) and ended, and no other one was.
+- `the frame is not at the place of the virtual screen` did not appear: with one output at one scaling, both agree.
+- No black first picture came (`black=false` each time), as in stage 5.
+
+An earlier run (51870873782) was green too, and its log showed two things that were then changed: the manager waited 0.1 s before it read the outputs for the first time, and the line `first picture after creating the duplication` was missing when capture was paused right after that picture.
 
 ## Readings
 
