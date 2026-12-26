@@ -4,7 +4,7 @@ Version 1.2 (2026-12-25). Version 1.1 was approved with P3 stage 1. Stage 3 chan
 
 Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of the outputs, and two groups of properties proposed for it, M-1 to M-4 and N-1 to N-3 (§9.5). Approved by the Owner: the message with pull request #64, the words of §9.5 on 2026-12-25, their formal text on 2026-12-26. The rest is unchanged.
 
-Version 1.4 (2026-12-26), **for approval by the Owner**: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
+Version 1.4 (2026-12-26), approved by the Owner on 2026-12-26: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -67,7 +67,7 @@ user      = [ domain "\" ] name          split at the first "\"; no part empty
 id        = decimal digits, 1 to 4294967294
 ```
 
-No spaces, and lower case for the fixed words. Names are compared after folding with Rust's `str::to_lowercase`, one function for the file and for the reading. The verified code compares folded names for equality. An empty `select` list stops the service.
+No spaces, and lower case for the fixed words. Names are compared after folding with Rust's `str::to_lowercase`, by `Folded::new` for the file and for the reading (§10.5). The verified code compares folded names for equality. An empty `select` list stops the service.
 
 ### 3.2 The file
 
@@ -202,7 +202,7 @@ The proofs of stage 3 showed that no body could meet the approved text in three 
 |---|---|---|
 | Watchdog, for both helpers | Only on its timer | `send` and `terminate` do not block; the lock on the list of watched helpers is held to read it. |
 | Supervisor, for both | On its event queue, with a time-out | It waits for no helper. |
-| Supervisor → registry and bindings | On the lock | Held for one computation (S-1 to S-3), with no call to Windows, a pipe or a queue under it. |
+| Supervisor → registry and bindings | On the lock | Held for one computation (S-1 to S-4), with no call to Windows, a pipe or a queue under it. |
 | Connection task → its session | On the hub it is bound to | The wait also ends when the binding changes. A move sends `ConnectionClosed` with `send`, which never blocks. |
 | Connection task → its old and new session | Never both | It leaves the old hub before it waits on the new one. |
 
@@ -223,6 +223,10 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 | H-1 | `helper/input.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
 | H-2, each output | `helper/capture.rs` | P2's text, unchanged |
 | H-2, the frame | `helper/outputs.rs` | `arranged`: every place lies inside the frame, in mathematical integers, and the frame is no larger than needed. `Composed::draw`: every pixel that the picture renews is in the damage at its turned place. `composed_ok`: a pixel that no output covers is black. *Added*: the pixels drawn are those of the picture, nothing else changes, and nothing else is damage. |
+| C-4 | `utsushi-ipc`, `control/stream.rs` | §10.1 |
+| D-4 | `utsushi-rfb`, `guess.rs` | §10.2 |
+| S-4 | `listeners.rs` | §10.3 |
+| L-10, the result | `service/section.rs` | §10.4 |
 
 **Tool: Verus for all of them**, also for the arithmetic of rotation, where the instruction left Kani open. A trial body of `turn` was proved without help, for every size and rectangle; Kani would need bounds.
 
@@ -385,9 +389,9 @@ How it expresses the words:
 
 ## 10. Before the hardware tests (pull request 2)
 
-**For approval by the Owner.** The formal text for the work of the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2. Five of its seven items change code that runs; they are §10.1 to §10.5. §10.6 changes comments only. The seventh, the stronger text of the supervisor, changes no code that runs and follows separately.
+**Approved by the Owner on 2026-12-26.** The formal text for the work of the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2. Five of its seven items change code that runs; they are §10.1 to §10.5. §10.6 changes comments only. The seventh, the stronger text of the supervisor, changes no code that runs and follows separately.
 
-Every text below was checked with trial bodies: Verus proves them, without a proof escape. The callers in `utsushi` are not written yet.
+Verus proves §10.1 to §10.4, without a proof escape. §10.5 has no proof but a test. The [report](stage-6b-report.md) says how the callers in `utsushi` use them.
 
 Verus does not check `utsushi`, so a `requires` that a caller there has to keep is only a comment. The new types therefore ask nothing of their callers but `wf`, and every value has that: the fields are private, `new` establishes it, and every method keeps it. What does not fit changes nothing, and the result says so. `lemma_wf` of `Incoming` and of `Listeners` states that `wf` gives `incoming_ok` and `listeners_ok`.
 
@@ -1181,9 +1185,9 @@ M-2 does not change. **Both cases still end the helper** with `Fault::NoSection`
 No property. A name of a user or a domain gets a type of its own, `Folded`, with private contents. `Folded::new` is the only function that makes one from a text, so the configuration (`Selector::RdpUser`) and the reading of the session list (`User`) both have to use it. It replaces `fold_name`.
 
 ```rust
-/// A name in the form in which names are compared, without regard to case. Only [`Folded::new`] makes one from a text (`fold.rs`), so
-/// the configuration and the reading of the session list cannot fold
-/// differently, or not at all.
+/// A name in the form in which names are compared, without regard to case. Only
+/// [`Folded::new`] makes one from a text (`fold.rs`), so the configuration and
+/// the reading of the session list cannot fold differently, or not at all.
 pub struct Folded {
     /* private to the crate */ chars: Vec<char>,
 }
@@ -1201,11 +1205,11 @@ impl Folded {
 
 In `User`, `Selector::RdpUser` and `user_matches`, `Vec<char>` becomes `Folded`. The bodies of the `open spec fn`s stay word for word.
 
-Verus does not know `str::to_lowercase`. `Folded::new` therefore stands in a file of its own, `utsushi-session/src/fold.rs`, with an entry in `verus-coverage-allowlist.txt`. That is no proof escape: no proof uses anything about it. The comparison stays that of `str::to_lowercase`: `ß` and `SS`, for example, differ.
+Verus does not know `str::to_lowercase`. `Folded::new` therefore stands in a file of its own, `utsushi-session/src/fold.rs`, with an entry in `verus-coverage-allowlist.txt`. That is no proof escape: no proof uses anything about it. The comparison stays that of `str::to_lowercase`: `ß` and `SS`, for example, differ. A test covers every character there is: folding twice changes nothing, ASCII is folded as expected, and only `Σ` is folded according to the characters around it.
 
 ### 10.6 What `Exited` says (comments of `service/os.rs`)
 
-The instruction asks for "everything the helper sent has been read". That is not always so, also apart from the 5 s: the reader stops at a message that is invalid, or that finds its queue full, and leaves the rest. What the service relies on is that nothing of the helper is read *after* its exit was reported, and that its `Hello`, the first message, has been read if it came. Proposed:
+The instruction asks for "everything the helper sent has been read". That is not always so, also apart from the 5 s: the reader stops at a message that is invalid, or that finds its queue full, and leaves the rest. What the service relies on is that nothing of the helper is read *after* its exit was reported, and that its `Hello`, the first message, has been read if it came. The comments now say:
 
 ```rust
 /// Helper `id`'s process has exited. The thread that reads its pipe has ended

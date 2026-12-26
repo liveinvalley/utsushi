@@ -1791,8 +1791,64 @@ fn decode_section(p: &[u8]) -> Option<ServiceMessage> {
     })
 }
 
+#[verus_verify(spinoff_prover)]
+#[verus_spec(r =>
+    requires
+        p.len() == 17,
+    ensures
+        match r {
+            Some(m) => service_type(m) == 6 && service_payload(m) == p@ && service_valid(m),
+            None => service_value_refused(6, p@),
+        },
+)]
+fn decode_key(p: &[u8]) -> Option<ServiceMessage> {
+    let f = p[16];
+    let code = read_u32(p, 12);
+    if f > 3 || (f < 2 && code != 0) {
+        return None;
+    }
+    let scancode = if f >= 2 { Some(code) } else { None };
+    let down = f % 2 == 1;
+    proof! {
+        lemma_le64_of(p@, 0);
+        lemma_le32_of(p@, 8);
+        lemma_le32_of(p@, 12);
+        assert(key_flags(scancode, down) == f);
+        assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 12) + p@.subrange(12, 16) + seq![f]);
+    }
+    Some(ServiceMessage::Key {
+        connection: read_u64(p, 0),
+        keysym: read_u32(p, 8),
+        scancode,
+        down,
+    })
+}
+
+#[verus_verify(spinoff_prover)]
+#[verus_spec(r =>
+    requires
+        p.len() == 13,
+    ensures
+        r matches Some(m) && service_type(m) == 7 && service_payload(m) == p@ && service_valid(m),
+)]
+fn decode_pointer(p: &[u8]) -> Option<ServiceMessage> {
+    proof! {
+        lemma_le64_of(p@, 0);
+        lemma_le16_of(p@, 8);
+        lemma_le16_of(p@, 10);
+        assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 10) + p@.subrange(10, 12) + seq![p@[12]]);
+    }
+    Some(ServiceMessage::Pointer {
+        connection: read_u64(p, 0),
+        x: read_u16(p, 8),
+        y: read_u16(p, 10),
+        buttons: p[12],
+    })
+}
+
 /// The payload `p` of a service message of type `t`, whose length is one the
 /// type can have: the message, or `None` if a field is out of range.
+#[verus_verify(spinoff_prover)]
 #[verus_spec(r =>
     requires
         service_type_defined(t as int),
@@ -1807,39 +1863,9 @@ fn service_payload_decode(t: u16, p: &[u8]) -> Option<ServiceMessage> {
     if t == 1 {
         decode_section(p)
     } else if t == 6 {
-        let f = p[16];
-        let code = read_u32(p, 12);
-        if f > 3 || (f < 2 && code != 0) {
-            return None;
-        }
-        let scancode = if f >= 2 { Some(code) } else { None };
-        let down = f % 2 == 1;
-        proof! {
-            lemma_le64_of(p@, 0);
-            lemma_le32_of(p@, 8);
-            lemma_le32_of(p@, 12);
-            assert(key_flags(scancode, down) == f);
-            assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 12) + p@.subrange(12, 16) + seq![f]);
-        }
-        Some(ServiceMessage::Key {
-            connection: read_u64(p, 0),
-            keysym: read_u32(p, 8),
-            scancode,
-            down,
-        })
+        decode_key(p)
     } else if t == 7 {
-        proof! {
-            lemma_le64_of(p@, 0);
-            lemma_le16_of(p@, 8);
-            lemma_le16_of(p@, 10);
-            assert(p@ =~= p@.subrange(0, 8) + p@.subrange(8, 10) + p@.subrange(10, 12) + seq![p@[12]]);
-        }
-        Some(ServiceMessage::Pointer {
-            connection: read_u64(p, 0),
-            x: read_u16(p, 8),
-            y: read_u16(p, 10),
-            buttons: p[12],
-        })
+        decode_pointer(p)
     } else if t == 8 {
         proof! {
             lemma_le64_of(p@, 0);
