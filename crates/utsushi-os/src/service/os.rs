@@ -33,7 +33,14 @@ pub enum Event {
     /// A session notification: the `WTS_*` code and the session. Windows
     /// promises no order, delivery or timing.
     Session { kind: u32, session: u32 },
-    /// Helper `id`'s process has exited.
+    /// Helper `id`'s process has exited. The thread that reads its pipe has ended
+    /// before this comes, so nothing that the helper sent is read afterwards. It
+    /// has read everything, unless it stopped at a message that was invalid or
+    /// found its queue full, or a read failed.
+    ///
+    /// The one exception: a reader that has not ended 5 s after the exit is not
+    /// waited for any longer (another process has a handle to the pipe). It may
+    /// then still read. This is logged as an error.
     Exited { id: u64, code: u32 },
     /// The service is ending helper `id`.
     Fault { id: u64, fault: Fault },
@@ -54,8 +61,8 @@ pub enum News {
         counted: Option<ExitCounted>,
         next_delay: Millis,
     },
-    /// Helper `id` has exited: input for its session goes nowhere until the
-    /// next one.
+    /// Helper `id` has exited: input for its session goes nowhere until the next
+    /// one. What has been read of it is as [`Event::Exited`] says.
     Exited { id: u64, session: u32, code: u32 },
     /// How that exit was counted.
     ExitCounted {

@@ -131,8 +131,7 @@ impl<L: HelperLink> Sessions<L> {
         );
     }
 
-    /// `News::Exited`: helper `id` has exited, and everything it sent has been
-    /// read.
+    /// `News::Exited`: helper `id` has exited, and nothing more of it is read.
     pub fn exited(&mut self, id: u64) {
         self.watched.unwatch(id);
         if let Some(helper) = self.helpers.remove(&id)
