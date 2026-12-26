@@ -183,15 +183,23 @@ pub struct Spawned {
     pub from_helper: File,
 }
 
-fn spawn_thread<T: Send + 'static>(
-    name: &str,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> io::Result<JoinHandle<T>> {
-    thread::Builder::new().name(name.into()).spawn(f)
-}
+type Body = Box<dyn FnOnce() + Send>;
 
 /// Starts the threads of helper `id`, before it runs.
 pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Result<Started> {
+    start_with(id, spawned, events, |name, body| {
+        thread::Builder::new().name(name.into()).spawn(body)
+    })
+}
+
+/// `spawn_thread` starts a thread of this name. If one cannot be started, the
+/// helper is ended, and with it end the threads started before.
+fn start_with(
+    id: u64,
+    spawned: Spawned,
+    events: mpsc::Sender<Event>,
+    spawn_thread: impl Fn(&str, Body) -> io::Result<JoinHandle<()>>,
+) -> io::Result<Started> {
     let Spawned {
         process,
         pid,
@@ -219,7 +227,7 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
             Arc::clone(&from_helper),
             Arc::clone(&terminate),
         );
-        spawn_thread("helper-reader", move || {
+        let body = move || {
             let end = run_reader::<HelperMessage, _>(&*from, deliver_to(&heartbeat, &inbox));
             match end {
                 ReaderEnd::Flooded => terminate.terminate(Fault::QueueFull),
@@ -236,7 +244,8 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
                     terminate.end();
                 }
             }
-        })
+        };
+        spawn_thread("helper-reader", Box::new(body))
     };
     let reader = match reader {
         Ok(r) => r,
@@ -247,11 +256,12 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
     };
     let writer = {
         let (outbox, to) = (Arc::clone(&outbox), Arc::clone(&to_helper));
-        spawn_thread("helper-writer", move || {
+        let body = move || {
             if let Err(e) = run_writer(&outbox, &*to) {
                 debug!(helper = id, "writing to the helper: {e}");
             }
-        })
+        };
+        spawn_thread("helper-writer", Box::new(body))
     };
     let writer = match writer {
         Ok(w) => w,
@@ -272,11 +282,12 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
         threads: vec![("reader", reader), ("writer", writer)],
         events,
     };
-    if let Err(e) = spawn_thread("helper-waiter", move || waiter.run()) {
+    if let Err(e) = spawn_thread("helper-waiter", Box::new(move || waiter.run())) {
         // Without the waiter nobody would see the exit: end the helper and
         // report it here.
         error!(helper = id, "waiter thread: {e}");
         terminate.end();
+        sender.outbox().close();
         return Err(e);
     }
     Ok(Started {
@@ -372,16 +383,64 @@ impl Waiter {
     }
 }
 
-/// Design §17 item 12, on its own: does `CancelIoEx` from another thread
-/// release a synchronous read or write on a pipe whose other end is still
-/// open? (In the service test the helper's death also breaks the pipe, which
-/// ends the I/O by itself.)
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::os::windows::io::OwnedHandle;
+    use std::os::windows::io::{AsHandle, OwnedHandle};
+    use std::process::{Command, Stdio};
+
+    use super::super::spawn::{create_event, create_mutex};
 
     use super::*;
+
+    /// A thread that cannot be started leaves none of the others behind: the
+    /// service's pipe ends are closed.
+    #[test]
+    fn a_thread_that_cannot_start_leaves_no_other() {
+        for missing in ["helper-reader", "helper-writer", "helper-waiter"] {
+            // Stands for the helper: it waits for its input.
+            let mut child = Command::new("cmd.exe")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let process = child.as_handle().try_clone_to_owned().unwrap();
+            let (mut helper_reads, to_helper) = io::pipe().unwrap();
+            let (from_helper, helper_writes) = io::pipe().unwrap();
+            let spawned = Spawned {
+                process: Arc::new(Handle::from(process)),
+                pid: child.id(),
+                mutex: Arc::new(create_mutex().unwrap()),
+                event: create_event().unwrap(),
+                to_helper: File::from(OwnedHandle::from(to_helper)),
+                from_helper: File::from(OwnedHandle::from(from_helper)),
+            };
+            let (events, _received) = mpsc::channel();
+            let started = start_with(1, spawned, events, |name, body| {
+                if name == missing {
+                    return Err(io::ErrorKind::OutOfMemory.into());
+                }
+                thread::Builder::new().name(name.into()).spawn(body)
+            });
+            assert!(started.is_err(), "{missing}");
+            // The helper has been ended, and its ends of the pipes with it.
+            child.wait().unwrap();
+            drop(helper_writes);
+            // The read returns once the service's last handle is closed.
+            let (closed, end) = mpsc::channel();
+            thread::spawn(move || closed.send(helper_reads.read(&mut [0u8; 1])));
+            let end = end.recv_timeout(Duration::from_secs(5));
+            assert!(
+                matches!(end, Ok(Ok(0))),
+                "without {missing} the pipe to the helper stays open: {end:?}"
+            );
+        }
+    }
+
+    // Design §17 item 12, on its own: does `CancelIoEx` from another thread
+    // release a synchronous read or write on a pipe whose other end is still
+    // open? (In the service test the helper's death also breaks the pipe, which
+    // ends the I/O by itself.)
 
     /// Runs `io` on a thread, cancels its handle with `CancelIoEx` after
     /// 200 ms, and returns what the call returned and how long the release

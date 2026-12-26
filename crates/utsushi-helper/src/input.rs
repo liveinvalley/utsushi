@@ -11,18 +11,17 @@
 //! [`WinInput`] makes the calls.
 //!
 //! The pipe's reader thread hands it the messages through a bounded queue and
-//! never waits on it (P2 instruction §3.4 rule 1): [`InputThread::queue`]
+//! never waits on it (P2 instruction §3.4 rule 1): [`InputQueue::queue`]
 //! reports a full queue instead.
 
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use tracing::{info, warn};
-use utsushi_ipc::control::ServiceMessage;
 use utsushi_os::helper::input::{Injector, Input, InputOs};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -30,10 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::{Geometry, Place, gdi};
 use crate::desktop::Attached;
-
-/// Commands the queue holds: some seconds of a client's input (P2
-/// specifications §5).
-pub const INPUT_QUEUE: usize = 1024;
+use crate::input_queue::{Command, InputQueue};
 
 /// How often refused releases are tried again if no input comes.
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -57,41 +53,14 @@ impl InputCounts {
     }
 }
 
-/// What the injection thread does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
-    /// An input message of the service: `Key`, `Pointer`, `ConnectionClosed` or
-    /// `ReleaseAll`.
-    Message(ServiceMessage),
-    /// The helper ends: releases what every connection holds.
-    End,
-}
-
-/// The queue to the injection thread.
-pub struct InputThread {
-    queue: SyncSender<Command>,
-}
-
-impl InputThread {
-    /// Starts the injection thread. Frame coordinates are mapped through
-    /// `geometry`, the captured output's place on the virtual desktop.
-    pub fn spawn(geometry: Geometry, counts: Arc<InputCounts>) -> io::Result<Self> {
-        let (queue, commands) = sync_channel(INPUT_QUEUE);
-        thread::Builder::new()
-            .name("input".into())
-            .spawn(move || run(commands, geometry, counts))?;
-        Ok(Self { queue })
-    }
-
-    /// Queues a command. Never waits; `false` if the queue is full.
-    pub fn queue(&self, command: Command) -> bool {
-        match self.queue.try_send(command) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => false,
-            // The thread ends only by a panic, which aborts the process.
-            Err(TrySendError::Disconnected(_)) => true,
-        }
-    }
+/// Starts the injection thread. Frame coordinates are mapped through
+/// `geometry`, the captured output's place on the virtual desktop.
+pub fn spawn(geometry: Geometry, counts: Arc<InputCounts>) -> io::Result<InputQueue> {
+    let (queue, commands) = InputQueue::new();
+    thread::Builder::new()
+        .name("input".into())
+        .spawn(move || run(commands, geometry, counts))?;
+    Ok(queue)
 }
 
 /// The injection thread.
@@ -127,7 +96,10 @@ fn run(commands: Receiver<Command>, geometry: Geometry, counts: Arc<InputCounts>
         os.counts.retried.fetch_add(retries, Ordering::Relaxed);
         match command {
             Some(Command::Message(m)) => injector.message(&mut os, &m),
-            Some(Command::End) => injector.end(&mut os),
+            Some(Command::End { done }) => {
+                injector.end(&mut os);
+                let _ = done.send(());
+            }
             None => injector.retry(&mut os),
         }
     }

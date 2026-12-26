@@ -16,8 +16,9 @@
 //! 4. Suspend the helper's threads (from this test, not a hook in the
 //!    product): the watchdog replaces it within 10 s, the connection stays,
 //!    and the log has no line about a thread that did not end.
-//! 5. The client of `rdp:active` is still connected. Stop the service: no
-//!    helper is left in any session. The log says how long a reading of the
+//! 5. The client of `rdp:active` is still connected. Stop the service while a
+//!    client holds Shift: Shift is released, and no helper is left in any
+//!    session. The log says how long a reading of the
 //!    session list took.
 //!
 //! `the_console_is_shown_without_remote_desktop_services`: `TermService` is
@@ -525,8 +526,12 @@ async fn the_service_survives_its_helper() {
     // 5. The other client is still there. Stop the service.
     shows_the_placeholder(&mut waiting).await;
     assert!(!text.contains("closing"), "a connection was closed");
-    drop((client, waiting));
+    client.key(0xffe1, true).await;
+    shift_is(true).await;
     let text = stop(&log_path);
+    shift_is(false).await;
+    drop((client, waiting));
+    assert!(!text.contains("ending without the releases"));
     assert!(text.contains("session appeared"));
 }
 
