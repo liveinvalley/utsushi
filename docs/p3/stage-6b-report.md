@@ -1,18 +1,18 @@
 # P3 report: fixes and proofs before the hardware tests
 
-Date: 2026-12-26. Role: Implementer. This is the work between stages 6 and 7 ([instruction](../instructions/p3.md)), in two pull requests. This report covers both.
+Date: 2026-12-26. Role: Implementer. This is the work between stages 6 and 7 ([instruction](../instructions/p3.md)), in three pull requests: the text of the supervisor came after the other proofs. This report covers all of them.
 
 ## Status
 
 | Part | Branch | State |
 |---|---|---|
 | Pull request 1: five fixes | `p3/stage-6b-fixes` | Merged, pull request #65 |
-| Pull request 2: the five items that change running code, and the text of `Exited` | `p3/stage-6b-proofs` | Done, pull request #67 |
-| The stronger text of the supervisor | — | Not started. It changes no code that runs; its formal text comes to the Owner first |
+| Pull request 2: the five items that change running code, and the text of `Exited` | `p3/stage-6b-proofs` | Merged, pull request #67 |
+| The stronger text of the supervisor | `p3/stage-6b-supervisor` | Done, pull request #68. It changes no code that runs |
 
-Stage 7 can start once pull request 2 is merged (Owner, 2026-12-26). It does not wait for the supervisor's text.
+Stage 7 can start: pull request 2 is merged, and it does not wait for the supervisor's text (Owner, 2026-12-26).
 
-No proof escape was added. Pull request 1 changed no approved text. Pull request 2 adds to approved text, as the Owner approved on 2026-12-26 ([specifications](specifications.md) §10).
+No proof escape was added. Pull request 1 changed no approved text. Pull request 2 adds to approved text, as the Owner approved on 2026-12-26 ([specifications](specifications.md) §10). The supervisor's text adds to approved text, and changes one point of it, as the Owner approved on the same day (§11).
 
 ## Pull request 1: fixes
 
@@ -131,6 +131,29 @@ Run 51894132242: all five jobs green. The service logs of both runners were read
 
 - Nothing of pull request 2 has run on a real machine; stage 7 does that.
 - A failed wait for the mutex has only been seen in the tests.
+
+## The stronger text of the supervisor
+
+Two promises that only the property tests carried are proved now, in `utsushi-os` ([specifications](specifications.md) §11):
+
+- A slot, and so its back-off, is kept as long as its session is in the list.
+- No more starts are said to have failed in a turn than calls failed in it. The Owner asked for this one too.
+
+**No code that runs changed.** The changes are contracts, lemmas and ghost arguments. The procedure for the hardware tests stays as it is.
+
+**Changed in approved text**: a call of a start that fails now adds one to the ghost number `refused`; before, it left `World` as it was.
+
+### Does the text find the mistakes?
+
+- **Proved from the contract alone**, for a session that waits for its start: its delay of 8 s is not back at 1 s within 60 s without a report; without a failed call and a report its delay does not grow; no helper runs before the start was due.
+- **Control**: with one failed call allowed, the second of these cannot be proved, as it should be.
+- **The tests find a false failed start too**: a supervisor that sometimes does not try fails all 4 property tests. One that never tries fails 3; the fourth did not end within 110 s.
+
+### What it does not say
+
+- To which session a failed call belongs: a start that really failed in one session lets the text accept a false failure in another, in the same turn.
+- What the follower of a new slot was told in its first turn.
+- Anything about a session that leaves the list, even for one reading. Its restart state may end then, which is meant.
 
 ## Dependencies
 

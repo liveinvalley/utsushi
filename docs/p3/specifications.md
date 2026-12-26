@@ -6,7 +6,7 @@ Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of th
 
 Version 1.4 (2026-12-26), approved by the Owner on 2026-12-26: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
 
-Version 1.5 (2026-12-26), **for approval by the Owner**: §11, the stronger text of the supervisor. It adds to approved text in `os.rs`, `follower.rs`, `spawn.rs` and `supervisor.rs`, and changes in `os.rs` what a failed call does to the ghost `World`. The rest is unchanged.
+Version 1.5 (2026-12-26), approved by the Owner on 2026-12-26: §11, the stronger text of the supervisor. It adds to approved text in `os.rs`, `follower.rs`, `spawn.rs` and `supervisor.rs`, and changes in `os.rs` what a failed call does to the ghost `World`. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -181,7 +181,7 @@ The proofs of stage 3 showed that no body could meet the approved text in three 
 | `start` | *Added*: every process that existed before is unchanged | Not a contradiction; without it, the caller has to prove the same with a second function. |
 | `due`, `wait` | If `due` returns `true`, the supervisor's `now` is the time of the world; `wait` requires it | `wait` has to end at the first wake-up. Without a link between the two times, it cannot know that a wake-up is not already past. |
 
-**What the text does not say**: that a slot is kept from one turn to the next. A supervisor that forgot the slots without a helper in each turn, and so each back-off, would meet it too. The property tests check this (`service/supervisor/tests.rs`).
+**What the text of stage 3 did not say**: that a slot is kept from one turn to the next. A supervisor that forgot the slots without a helper in each turn, and so each back-off, met it too; only the property tests found it (`service/supervisor/tests.rs`). Since version 1.5 the text says it: `slots_kept`, §11.
 
 ## 6. Threads with two helpers
 
@@ -221,7 +221,7 @@ So a helper that hangs with its mutex stops its own frame thread and nobody else
 | S-1 | `select.rs`: `selection`, ensured by `choose_session` | The entry is in the registry and connected; no earlier selector of the list matches any entry; every other entry the selector matches became connected earlier. *Added*: proved that at most one answer satisfies this (`s1_the_selection_is_unique`), and that no `rdp:` selector matches a session that has waited less than 3 s for its sign-in (`s1_a_short_session_is_not_matched`). |
 | S-2 | `registry.rs`: `registry_ok`, `applied`, `removed`; `reading.rs`: `interactive` | A session is in the registry exactly if it is interactive in the reading and admitted. `entry_after` says each field from the entry before and the reading. *Added*: keys are never used again; `signed_out` removes that entry only. |
 | S-3 | `binding.rs`: `binding_ok`, `after_change`, `after_open`, `after_close` | The table of §4. `binding_ok` is ensured by every call against the registry of that moment. |
-| L-4, L-5, L-8 | `service/os.rs`, `spawn.rs`, `supervisor.rs` | §5 |
+| L-4, L-5, L-8 | `service/os.rs`, `spawn.rs`, `supervisor.rs` | §5; from one turn to the next: §11 |
 | H-1 | `helper/input.rs` | An item is down exactly while something holds it or its release is still to be tried again (`Injector::ok`). So a refused release cannot be forgotten, and one that Windows took cannot be sent again (`releases_ok`). `retry` sends only releases of refused items. A message tries them first, before its own inputs (`retried_first`). `refusals` replaces `all_taken`, so that the text can speak of one call: if Windows refuses nothing in it, nothing is left to try. *Stronger than P2*: what ends lets go of everything also if Windows refuses, and `end` needs no premise about earlier refusals. P2's theorem across helpers is proved for the new text. |
 | H-2, each output | `helper/capture.rs` | P2's text, unchanged |
 | H-2, the frame | `helper/outputs.rs` | `arranged`: every place lies inside the frame, in mathematical integers, and the frame is no larger than needed. `Composed::draw`: every pixel that the picture renews is in the damage at its turned place. `composed_ok`: a pixel that no output covers is black. *Added*: the pixels drawn are those of the picture, nothing else changes, and nothing else is damage. |
@@ -1233,9 +1233,9 @@ If the exception hides a `Hello`, the next helper gets the `ReleaseAll` that thi
 
 ## 11. The supervisor keeps its slots (stronger text)
 
-**For approval by the Owner.** The formal text for the last row of the work in the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2: *a slot is kept as long as its session is in the list*. The Owner asked for a second point on 2026-12-26: *no start is said to have failed that was not tried*. No code that runs changes.
+**Approved by the Owner on 2026-12-26.** The formal text for the last row of the work in the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2: *a slot is kept as long as its session is in the list*. The Owner asked for a second point on 2026-12-26: *no start is said to have failed that was not tried*. No code that runs changes.
 
-A trial body of the whole crate is proved against this text: 516 items, without a proof escape, at 40 % of the default resource limit. The behaviour of the code did not have to change.
+The whole crate is proved against this text: 516 items, without a proof escape, also at 40 % of the default resource limit.
 
 ### 11.1 In words
 

@@ -73,6 +73,8 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
             Err(_) => {
                 &&& start_undone(old(os).world(), final(os).world(), id)
                 &&& l5_no_helper_in(final(os).world(), session)
+                // Not without a call that failed.
+                &&& old(os).world().refused < final(os).world().refused
             },
         },
         // Nothing else changes but the handles.
@@ -80,8 +82,10 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
             processes: final(os).world().processes,
             jobs: final(os).world().jobs,
             handles: final(os).world().handles,
+            refused: final(os).world().refused,
             ..old(os).world()
         }),
+        old(os).world().refused <= final(os).world().refused,
 )]
 pub fn spawn<O: ServiceOs>(os: &mut O, id: u64, session: u32) -> Result<Helper<O>, OsError> {
     let mutex = match os.create_mutex() {

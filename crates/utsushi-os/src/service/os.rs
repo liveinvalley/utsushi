@@ -148,6 +148,13 @@ pub struct World {
     pub failed: bool,
     /// What the last reading that did not fail gave.
     pub sessions: Seq<Listed>,
+    /// Every reading so far that did not fail, oldest first.
+    pub readings: Seq<Seq<Listed>>,
+    /// Every event received so far, oldest first.
+    pub events: Seq<Event>,
+    /// How many calls have failed so far that a start needs: those of
+    /// `spawn`, and the reading of the session list.
+    pub refused: nat,
     /// Until when the last wait was to last.
     pub waited_until: Millis,
     /// [`Event::Stop`] has arrived, or the service has decided to stop.
@@ -236,6 +243,10 @@ pub open spec fn received(w: World, event: Option<Event>, until: Millis) -> Worl
     World {
         reading: None,
         waited_until: until,
+        events: match event {
+            Some(e) => w.events.push(e),
+            None => w.events,
+        },
         stopping: w.stopping || event == Some(Event::Stop),
         processes: match event {
             Some(Event::Exited { id, .. }) => w.processes.insert(
@@ -263,6 +274,11 @@ pub open spec fn job_closed(w: World, job: int) -> World {
         },
         ..w
     }
+}
+
+/// `w` after a call failed that a start needs.
+pub open spec fn refusal(w: World) -> World {
+    World { refused: w.refused + 1, ..w }
 }
 
 /// The new handle `h`, not inheritable.
@@ -344,12 +360,14 @@ pub trait ServiceOs: Sized {
                     last_reading: Some(old(self).world().now),
                     failed: false,
                     sessions: listed(reading.sessions@),
+                    readings: old(self).world().readings.push(listed(reading.sessions@)),
                     ..old(self).world()
                 }),
                 Err(_) => final(self).world() == (World {
                     reading: None,
                     last_reading: Some(old(self).world().now),
                     failed: true,
+                    refused: old(self).world().refused + 1,
                     ..old(self).world()
                 }),
             },
@@ -375,7 +393,7 @@ pub trait ServiceOs: Sized {
         ensures
             match r {
                 Ok(h) => handle_created(old(self).world(), final(self).world(), Self::handle_id(&h)),
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -384,7 +402,7 @@ pub trait ServiceOs: Sized {
         ensures
             match r {
                 Ok(h) => handle_created(old(self).world(), final(self).world(), Self::handle_id(&h)),
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -402,7 +420,7 @@ pub trait ServiceOs: Sized {
                         ..before
                     })
                 },
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -419,7 +437,7 @@ pub trait ServiceOs: Sized {
                     handles: old(self).world().handles.insert(Self::handle_id(handle), inheritable),
                     ..old(self).world()
                 }),
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -438,8 +456,11 @@ pub trait ServiceOs: Sized {
     /// `TokenSessionId`.
     fn session_token(&mut self, session: u32) -> (r: Result<Self::Token, OsError>)
         ensures
-            final(self).world() == old(self).world(),
-            r matches Ok(t) ==> Self::token_session(&t) == session,
+            match r {
+                Ok(t) => final(self).world() == old(self).world() && Self::token_session(&t)
+                    == session,
+                Err(_) => final(self).world() == refusal(old(self).world()),
+            },
     ;
 
     /// `CreateJobObjectW` and `SetInformationJobObject` with
@@ -457,7 +478,7 @@ pub trait ServiceOs: Sized {
                         ..old(self).world()
                     })
                 },
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -506,7 +527,7 @@ pub trait ServiceOs: Sized {
                         ..old(self).world()
                     })
                 },
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -535,7 +556,7 @@ pub trait ServiceOs: Sized {
                         ..w
                     })
                 },
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
@@ -554,7 +575,11 @@ pub trait ServiceOs: Sized {
             old(self).world().processes.dom().contains(Self::process_id(process)),
             !old(self).world().processes[Self::process_id(process)].resumed,
         ensures
-            final(self).world() == old(self).world(),
+            final(self).world() == if r is Ok {
+                old(self).world()
+            } else {
+                refusal(old(self).world())
+            },
     ;
 
     /// `ResumeThread`. "If the function fails, the return value is (DWORD) -1."
@@ -573,7 +598,7 @@ pub trait ServiceOs: Sized {
                         ..w
                     })
                 },
-                Err(_) => final(self).world() == old(self).world(),
+                Err(_) => final(self).world() == refusal(old(self).world()),
             },
     ;
 
