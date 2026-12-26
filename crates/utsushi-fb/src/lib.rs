@@ -10,6 +10,7 @@ pub mod pixel;
 pub mod placeholder;
 pub mod rect;
 pub mod region;
+pub mod strips;
 pub mod tile;
 
 #[cfg(kani)]

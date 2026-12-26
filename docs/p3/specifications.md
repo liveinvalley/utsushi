@@ -1696,3 +1696,48 @@ pub proof fn l8_runs_join(
 - **Which session a failed call belongs to.** If a start really failed in one session, the text allows another session to be told of a failed start in the same turn. Most calls of a start do not know the session, so `World` cannot tell them apart.
 - **A slot that is new in this turn.** The text does not say what its follower was told in that turn. From the next turn on, everything above holds for it.
 - **A session that leaves the list**, even for one reading. Its restart state may end then. That is meant (§5.1).
+
+## 12. Large rectangles (F-9, `utsushi-fb/src/strips.rs`)
+
+Approved by the Owner on 2026-12-26 in words, before the code was written (instruction §4.6). Proved with Verus; no assumption and no proof escape is used.
+
+### 12.1 Why
+
+Check 9 of stage 7 on platform A: with a monitor of 1920 × 1080 beside one of 3840 × 2160, utsushi sent the frame as one Raw rectangle of 49,766,400 bytes. The TigerVNC viewer closed the connection: "requested size of 49766400 bytes exceeds maximum of 33554432 bytes". RFC 6143 and the community specification state no limit for Raw. The choice of 2 MiB is explained in [design](../design.md) §11.
+
+### 12.2 The text
+
+`strips` is what a connection calls on its damage before it writes the update.
+
+```rust
+pub open spec fn sizes_of_rfb(size: FrameSize, bytes_per_pixel: u32) -> bool {
+    &&& size.width <= 65_535
+    &&& size.height <= 65_535
+    &&& (bytes_per_pixel == 1 || bytes_per_pixel == 2 || bytes_per_pixel == 4)
+}
+
+pub fn strips(rects: &[Rect], size: FrameSize, bytes_per_pixel: u32) -> (r: Vec<Rect>)
+    requires
+        sizes_of_rfb(size, bytes_per_pixel),
+        forall|i: int| 0 <= i < rects@.len() ==> inside_frame(#[trigger] rects@[i], size),
+    ensures
+        r@.len() <= MAX_STRIPS,
+        forall|i: int|
+            0 <= i < r@.len() ==> !empty(#[trigger] r@[i]) && inside_frame(r@[i], size)
+                && pixel_bytes(r@[i], bytes_per_pixel) <= MAX_STRIP_BYTES,
+        forall|px: int, py: int| covered(rects@, px, py) ==> #[trigger] covered(r@, px, py),
+        strips_needed(rects@, bytes_per_pixel) <= MAX_STRIPS ==> forall|px: int, py: int| #[trigger]
+            covered(r@, px, py) ==> covered(rects@, px, py),
+```
+
+The lemma `strips_partition` says that the strips of one rectangle cover exactly its pixels and that no two of them overlap. The definitions (`pixel_bytes`, `strip_rows`, `strip_count`, `strip`, `strips_needed`) are in the file.
+
+### 12.3 What it does not say
+
+- **The caller.** The crate `utsushi` is not checked with Verus. That the damage lies inside the frame, and that the frame has sides of at most 65,535 (the hub cuts it to `MAX_FRAME_DIMENSION`), is checked by reading. The test `a_large_frame_comes_in_strips` runs the whole path.
+- **That a rectangle within the limit stays as it is.** Unit tests check it.
+- **Memory.** An update is still built as a whole before it is sent.
+
+### 12.4 Evidence with the real viewer
+
+TigerVNC viewer 1.15.0 on Linux, connected to the hub with a synthetic frame of 5760 × 2160: with the strips it shows the picture and stays connected; without them it ends with the message of check 9, with the same number of bytes. This was done once by hand and is not in CI.
