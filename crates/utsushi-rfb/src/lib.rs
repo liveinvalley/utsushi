@@ -4,6 +4,7 @@
 
 pub mod des;
 pub mod failure;
+pub mod guess;
 pub mod handshake;
 pub mod messages;
 pub mod parse;

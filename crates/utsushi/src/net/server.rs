@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OwnedMutexGuard;
 use tracing::{Instrument, debug, info, info_span, warn};
-use utsushi_rfb::failure::{FailureTracker, Source};
+use utsushi_rfb::failure::Source;
+use utsushi_rfb::guess::{Entered, Guesses, Turn};
 
 use super::input::{ConnectionId, ConnectionIds};
 use super::seat::{Bound, Stills};
@@ -71,9 +72,12 @@ pub(crate) struct Shared {
     pub(crate) config: ServerConfig,
     pub(crate) bound: Arc<dyn Bound>,
     pub(crate) stills: Stills,
-    tracker: Mutex<FailureTracker>,
-    /// One gate per untrusted source with a handshake between the delay check
-    /// and its result.
+    /// Who may guess at the password, and when (D-4).
+    guesses: Mutex<Guesses>,
+    /// One gate per untrusted source with a handshake that waits for its turn
+    /// or has it. Only for the order: the connections of one source get their
+    /// turns as they came. That there is one turn at a time is ensured by
+    /// `guesses`.
     gates: Mutex<HashMap<u128, Arc<tokio::sync::Mutex<()>>>>,
     trusted: Vec<Source>,
     epoch: Instant,
@@ -91,7 +95,7 @@ impl Shared {
             config,
             bound,
             stills: Stills::new(),
-            tracker: Mutex::new(FailureTracker::new(trusted.clone())),
+            guesses: Mutex::new(Guesses::new(trusted.clone())),
             gates: Mutex::new(HashMap::new()),
             trusted,
             epoch: Instant::now(),
@@ -99,25 +103,59 @@ impl Shared {
         }
     }
 
-    /// Milliseconds since the server started: the clock of the failure tracker.
-    pub(crate) fn now_ms(&self) -> u64 {
+    /// Milliseconds since the server started: the clock of `guesses`. Read
+    /// under its lock, so that the times are in the order of the calls.
+    fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    pub(crate) fn tracker(&self) -> MutexGuard<'_, FailureTracker> {
-        self.tracker.lock().unwrap_or_else(|e| e.into_inner())
+    fn guesses(&self) -> MutexGuard<'_, Guesses> {
+        self.guesses.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn gates(&self) -> MutexGuard<'_, HashMap<u128, Arc<tokio::sync::Mutex<()>>>> {
         self.gates.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until no other handshake of `source` is between the delay check
-    /// and its result, and holds that place until the returned value is
-    /// dropped. So one source gets one guess per delay, however many
-    /// connections it opens at once. Trusted sources are not recorded, so
-    /// they have no delay to enforce and get `None` at once.
-    pub(crate) async fn enter_gate(self: &Arc<Self>, source: Source) -> Option<Gate> {
+    /// Asks for a turn of `source` now.
+    pub(crate) fn enter(&self, source: Source) -> (Entered, u64) {
+        let mut guesses = self.guesses();
+        let now = self.now_ms();
+        (guesses.enter(source, now), now)
+    }
+
+    /// Waits until the source may be sent a challenge: after the connections of
+    /// it that came before, and after the delay for its failures.
+    pub(crate) async fn guess(self: &Arc<Self>, source: Source) -> Guess {
+        let gate = self.enter_gate(source).await;
+        loop {
+            let wait_ms = match self.enter(source) {
+                (Entered::Turn(turn), _) => {
+                    return Guess {
+                        shared: Arc::clone(self),
+                        turn: Some(turn),
+                        _gate: gate,
+                    };
+                }
+                (Entered::NotBefore(t), now) => {
+                    let delay_ms = t - now;
+                    info!(
+                        delay_ms,
+                        "delaying the challenge after failed authentications"
+                    );
+                    delay_ms
+                }
+                // Not expected: a turn ends before its gate opens.
+                (Entered::Busy, _) => 100,
+            };
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+    }
+
+    /// Waits until no other handshake of `source` holds the gate, and holds it
+    /// until the returned value is dropped. Trusted sources have no delay and
+    /// get `None` at once.
+    async fn enter_gate(self: &Arc<Self>, source: Source) -> Option<Gate> {
         if self.trusted.contains(&source) {
             return None;
         }
@@ -131,8 +169,43 @@ impl Shared {
     }
 }
 
-/// A source's place between the delay check and the result of its handshake.
-pub(crate) struct Gate {
+/// The right to send one challenge, for one connection. If it is dropped before
+/// the guess has a result, no guess was made.
+pub(crate) struct Guess {
+    shared: Arc<Shared>,
+    /// `None` once the result is recorded.
+    turn: Option<Turn>,
+    /// Dropped after the turn has ended.
+    _gate: Option<Gate>,
+}
+
+impl Guess {
+    /// The client's response was read, and it was wrong.
+    pub(crate) fn failed(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            let mut guesses = self.shared.guesses();
+            let now = self.shared.now_ms();
+            guesses.failed(turn, now);
+        }
+    }
+
+    pub(crate) fn succeeded(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            self.shared.guesses().succeeded(turn);
+        }
+    }
+}
+
+impl Drop for Guess {
+    fn drop(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            self.shared.guesses().left(turn);
+        }
+    }
+}
+
+/// A source's place in the order of its connections.
+struct Gate {
     shared: Arc<Shared>,
     source: Source,
     guard: Option<OwnedMutexGuard<()>>,
