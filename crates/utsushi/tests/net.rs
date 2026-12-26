@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use utsushi::net::{ConnectionId, FrameHub};
+use utsushi::net::{ConnectionId, FrameHub, SourceEvent};
+use utsushi_fb::rect::Rect;
 
 use support::client::{Client, FORMATS, Refused, TIMEOUT, Version};
 use support::source::{Controller, color_cursor};
@@ -83,6 +84,28 @@ async fn changing_the_pixel_format_resends_the_frame() {
         ctl.random_step();
         c.update_and_check(&ctl.model).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_frame_comes_in_strips() {
+    // Two monitors side by side, 1920 and 3840 wide: 47 MiB at 32 bits. The
+    // TigerVNC viewer refuses a rectangle of more than 32 MiB.
+    let (mut ctl, source) = Controller::new(5760, 2160, 3);
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    // Pixels of 1 byte: the strips are higher.
+    let c = ready_client(addr, &ctl, FORMATS[4], &[RAW]).await;
+    assert_eq!(c.raw_rects, 6);
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &[RAW]).await;
+    assert_eq!(c.raw_rects, 24);
+    // A small change is still one rectangle.
+    let small = Rect::new(100, 100, 50, 50);
+    ctl.model.paint(small, 1);
+    ctl.send(SourceEvent::Frame {
+        moves: Vec::new(),
+        dirty: vec![small],
+    });
+    c.update_and_check(&ctl.model).await;
+    assert_eq!(c.raw_rects, 25);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

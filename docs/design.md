@@ -283,6 +283,7 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
 - **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
+- **Raw rectangles hold at most 2 MiB of pixels.** A larger one is sent as strips of its full width. RFC 6143 states no limit, but a client may read a whole rectangle into memory and refuse a large one: TigerVNC from 1.12 on takes at most 32 MiB, and one frame of a Full HD and a 4K monitor is 47 MiB. 2 MiB leaves room for clients whose limit is not known, and adds 12 bytes for each strip. Much smaller strips are slower to draw, and at 1 MiB the most damage a connection can hold in a frame of 16,384 × 16,384 would need more rectangles than the `u16` count allows. The limit does not hold for ZRLE and Tight, which need their own (P5).
 - Limits enforced by the parser: number of encodings in `SetEncodings`, length of `ClientCutText`, total bytes buffered before authentication.
 
 ## 12. Input

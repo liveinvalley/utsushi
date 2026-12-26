@@ -11,6 +11,7 @@ use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::pixel::{self, ValidPixelFormat, convert};
 use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_fb::strips::strips;
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::messages::{
     ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
@@ -384,6 +385,13 @@ impl Connection<'_> {
                 .filter_map(|r| r.intersect(&part))
                 .collect();
         }
+        // Some clients read a whole Raw rectangle into memory, with a limit. The
+        // hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
+        update.damage = strips(
+            &update.damage,
+            frame.size(),
+            self.format.bytes_per_pixel() as u32,
+        );
         self.size = size;
         let mut cursor = cursor.and_then(|c| self.cursor_data(c));
         if cursor.is_none() && self.cursor_stale && self.encodings.cursor {
@@ -404,7 +412,7 @@ impl Connection<'_> {
         if count == 0 {
             return Ok(None);
         }
-        let count = u16::try_from(count).expect("at most 3 + 16 moves + 64 rectangles");
+        let count = u16::try_from(count).expect("at most 3 + 16 moves + MAX_STRIPS");
         let auth = &self.auth;
         let mut out = Vec::new();
         write_framebuffer_update(auth, count, &mut out);
