@@ -6,6 +6,8 @@ Version 1.1 (2026-12-24), P2 stage 5, codec version 2: `ReleaseAll` carries what
 
 Version 1.2 (2026-12-25), P2 stage 5: §7, the Windows calls (ADR-019). Approved by the Owner on 2026-12-25. Nothing else changed.
 
+Version 1.3 (2026-12-25), P3 stage 6, codec version 3: `Arranged` takes the place of `Resized`, and `Section` names the `Arranged` it answers ([P3 specifications](../p3/specifications.md) §9). Changed: §2.2. Approved by the Owner with pull request #64.
+
 This document maps each verified property of the [P2 instruction](../instructions/p2.md) §4 to its formal text, and says how the text expresses the words. It also gives the byte layouts (§2), the threads and queues of each side (§5) and the console-following state machine (§6), as stage 1 asks. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
 ## 1. What is fixed by approval
@@ -60,9 +62,9 @@ Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes o
 
 | Type | Message | Payload | Length | Limit |
 |---:|---|---|---|---:|
-| 1 | `Hello` | codec version `u32` (2), session id `u32`, process id `u32` | fixed | 12 |
+| 1 | `Hello` | codec version `u32` (3), session id `u32`, process id `u32` | fixed | 12 |
 | 2 | `Pong` | heartbeat counter `u64` | fixed | 8 |
-| 3 | `Resized` | width `u32`, height `u32` | fixed | 8 |
+| 3 | `Arranged` | arrangement, width, height (`u32` each), then the outputs, the primary first, 16 bytes each: x, y, w, h (`u32` each) | 12 + 16 × *n*, *n* in 1..=16 | 268 |
 | 4 | `BackendChanged` | `u32`: 0 DXGI, 1 GDI | fixed | 4 |
 | 5 | `DesktopSwitched` | `u32`: 0 default, 1 Winlogon, 2 other | fixed | 4 |
 | 6 | `CursorShape` | shape type `u32` (DXGI value 1, 2 or 4), width, height, pitch, hot x, hot y (`u32` each), then the shape buffer | 24 + buffer | 24 + 262 144 |
@@ -74,7 +76,7 @@ Frame (design §9): `u16 type`, `u16 flags`, `u32 length`, then `length` bytes o
 
 | Type | Message | Payload | Limit |
 |---:|---|---|---:|
-| 1 | `Section` | handle `u64` (the value in the helper's process), generation `u32`, width `u32`, height `u32` | 20 |
+| 1 | `Section` | handle `u64` (the value in the helper's process), generation `u32`, width `u32`, height `u32`, arrangement `u32` | 24 |
 | 2 | `Ping` | — | 0 |
 | 3 | `StartCapture` | — | 0 |
 | 4 | `StopCapture` | — | 0 |

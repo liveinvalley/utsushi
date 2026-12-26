@@ -1,6 +1,7 @@
 //! The decisions of the service and the helper about Windows calls, verified
 //! over a trusted interface (ADR-019; the properties L-1 to L-10 and H-1 to
-//! H-3 of `docs/p2/os-constraints.md` §4.2).
+//! H-3 of `docs/p2/os-constraints.md` §4.2; M-1 to M-4 and N-1 to N-3 of
+//! `docs/p3/specifications.md` §9.5).
 //!
 //! No Windows code. The Windows side implements the traits of this crate, one
 //! API call for each method. A trait's `requires` is a rule of the Windows
@@ -23,8 +24,11 @@
     clippy::implicit_saturating_sub,
     clippy::collapsible_if,
     clippy::redundant_field_names,
+    clippy::len_zero,
+    clippy::new_without_default,
     clippy::vec_init_then_push
 )]
 
+pub mod arranged;
 pub mod helper;
 pub mod service;

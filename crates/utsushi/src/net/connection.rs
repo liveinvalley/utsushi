@@ -126,7 +126,12 @@ pub(crate) async fn run(
     let (mut reader, mut writer) = stream.into_split();
     // Gives up the place however the loop ends, wherever the connection has
     // moved by then.
-    let mut seat = Seat::take(shared.bound.screen(), &shared.stills, id);
+    let mut seat = Seat::take(
+        shared.bound.screen(),
+        shared.config.monitor,
+        &shared.stills,
+        id,
+    );
     let size = seat.size(&shared.stills);
 
     let mut out = Vec::new();
@@ -183,7 +188,9 @@ pub(crate) async fn run(
                     }
                     connection.handle_input(&mut buffer, &chunk[..n])?;
                 }
-                () = notify.notified(), if connection.requested => {}
+                // Also when no request waits: what the client holds is released
+                // as soon as it no longer sees the output.
+                () = notify.notified() => connection.refresh(),
             }
         }
     }
@@ -214,23 +221,37 @@ impl Connection<'_> {
         let from = self.seat().session();
         // Lets go of the old session before it takes a place at the new one.
         self.seat = None;
-        let seat = self
-            .seat
-            .insert(Seat::take(screen, &self.shared.stills, self.id));
+        let shared = self.shared;
+        let seat = self.seat.insert(Seat::take(
+            screen,
+            shared.config.monitor,
+            &shared.stills,
+            self.id,
+        ));
         info!(?from, to = ?seat.session(), "moved");
         self.cursor_stale = self.cursor_shown;
     }
 
+    /// See [`Seat::refresh`].
+    fn refresh(&mut self) {
+        let shared = self.shared;
+        if self.seat().refresh(&shared.stills) {
+            self.cursor_stale = self.cursor_shown;
+        }
+    }
+
     /// Writes an update. A client that is slow to read it does not hold up a
-    /// move: what it holds in the old session is released at once.
+    /// move, or the end of its output: what it holds there is released at once.
     async fn send(&mut self, writer: &mut OwnedWriteHalf, update: &[u8]) -> io::Result<()> {
         let write = writer.write_all(update);
         tokio::pin!(write);
         loop {
+            let notify = self.seat().notify();
             tokio::select! {
                 biased;
                 Ok(()) = self.changes.changed() => self.follow(),
                 result = &mut write => return result,
+                () = notify.notified() => self.refresh(),
             }
         }
     }
@@ -283,6 +304,7 @@ impl Connection<'_> {
                     info!(down, keysym = format_args!("{keysym:#x}"), "key");
                 }
                 let id = self.id;
+                self.refresh();
                 if let Some(input) = self.seat().input() {
                     input.key(id, keysym, down);
                 }
@@ -301,13 +323,15 @@ impl Connection<'_> {
                     );
                 }
                 let id = self.id;
+                self.refresh();
                 if let Some(input) = self.seat().input() {
                     input.extended_key(id, keysym, keycode, down);
                 }
             }
             ClientMessage::PointerEvent { button_mask, x, y } => {
                 let id = self.id;
-                if let Some(input) = self.seat().input() {
+                self.refresh();
+                if let Some((input, x, y)) = self.seat().pointer(x, y) {
                     input.pointer(id, x, y, button_mask);
                 }
             }
@@ -321,30 +345,46 @@ impl Connection<'_> {
     /// The FramebufferUpdate to send now, or `None` if nothing is pending.
     fn update(&mut self) -> Result<Option<Vec<u8>>, Close> {
         let (shared, cursor) = (self.shared, self.encodings.cursor);
-        let Some(Taken {
-            frame,
-            cursor,
-            mut update,
-        }) = self.seat().update(&shared.stills, cursor)
-        else {
-            return Err(Close::Protocol("not registered".into()));
+        let (frame, part, cursor, mut update) = loop {
+            self.refresh();
+            match self.seat().update(&shared.stills, cursor) {
+                Some(Taken {
+                    frame,
+                    part: Some(part),
+                    cursor,
+                    update,
+                }) => break (frame, part, cursor, update),
+                // The output has gone since the line above.
+                Some(Taken { part: None, .. }) => {}
+                None => return Err(Close::Protocol("not registered".into())),
+            }
         };
+        let size = FrameSize::new(part.w, part.h);
         // Compared with what the client knows, so it does not matter whether the
         // frame has changed its size or the connection has moved.
-        let size_changed = frame.size() != self.size;
+        let size_changed = size != self.size;
         if size_changed && !self.encodings.desktop_size {
             return Err(Close::Protocol(
                 "frame size changed and the client did not list DesktopSize".into(),
             ));
         }
-        if !self.encodings.copy_rect {
+        let whole = part == frame.size().full();
+        if !self.encodings.copy_rect || !whole {
             // The frame matches the damage, so sending the destinations as
-            // pixels is as good as the copies.
+            // pixels is as good as the copies. A move can come from outside the
+            // part.
             update
                 .damage
                 .extend(update.moves.drain(..).map(|m| m.dst()));
         }
-        self.size = frame.size();
+        if !whole {
+            update.damage = update
+                .damage
+                .iter()
+                .filter_map(|r| r.intersect(&part))
+                .collect();
+        }
+        self.size = size;
         let mut cursor = cursor.and_then(|c| self.cursor_data(c));
         if cursor.is_none() && self.cursor_stale && self.encodings.cursor {
             // Where the connection is now, no shape is known: the one of the
@@ -379,7 +419,7 @@ impl Connection<'_> {
         if size_changed {
             write_rectangle_header(
                 auth,
-                rectangle(frame.size().full()),
+                rectangle(size.full()),
                 ENCODING_DESKTOP_SIZE,
                 &mut out,
             );
@@ -394,7 +434,8 @@ impl Connection<'_> {
         }
         let frame_ref = frame.as_frame_ref();
         for r in &update.damage {
-            write_rectangle_header(auth, rectangle(*r), ENCODING_RAW, &mut out);
+            let shown = Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
+            write_rectangle_header(auth, rectangle(shown), ENCODING_RAW, &mut out);
             convert(&frame_ref, *r, &self.format, &mut out);
         }
         if self.ack_due {

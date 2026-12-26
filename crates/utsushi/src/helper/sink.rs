@@ -202,6 +202,13 @@ impl InputSink for PipeSink {
         });
     }
 
+    fn release(&self, conn: ConnectionId) {
+        // It stays in `open`: without `StopCapture`, the helper goes on and
+        // says when there is something to see again.
+        self.lock()
+            .send(ServiceMessage::ConnectionClosed { connection: conn.0 });
+    }
+
     fn connection_closed(&self, conn: ConnectionId) {
         let mut state = self.lock();
         let was_open = state.open.remove(&conn);

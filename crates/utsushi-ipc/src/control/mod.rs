@@ -15,6 +15,7 @@ use utsushi_fb::cursor::PointerShapeInfo;
 // Used by the `spec fn`s only, which normal builds erase.
 #[allow(unused_imports)]
 use utsushi_fb::cursor::PointerShapeType;
+use utsushi_fb::rect::*;
 use vstd::prelude::*;
 
 // ---- Limits (fixed by approval) ---------------------------------------------
@@ -25,7 +26,7 @@ pub const FRAME_HEADER: usize = 8;
 
 /// The version of this codec, sent in `Hello`.
 #[verus_verify]
-pub const CODEC_VERSION: u32 = 2;
+pub const CODEC_VERSION: u32 = 3;
 
 /// The longest pointer shape buffer: 256 × 256 pixels of 4 bytes. A larger
 /// shape is not sent (P2 instruction §3.1).
@@ -47,6 +48,19 @@ pub const MAX_HELD_KEYS: usize = 256;
 /// Bytes of one key of a `ReleaseAll`.
 #[verus_verify]
 pub const HELD_KEY_LEN: usize = 9;
+
+/// The most outputs of an `Arranged`, and so the most capture threads of a
+/// helper.
+#[verus_verify]
+pub const MAX_OUTPUTS: usize = 16;
+
+/// Bytes of an `Arranged` payload before the outputs.
+#[verus_verify]
+pub const ARRANGED_FIXED: usize = 12;
+
+/// Bytes of one output of an `Arranged`.
+#[verus_verify]
+pub const OUTPUT_PLACE_LEN: usize = 16;
 
 /// The longest message of either direction: a `CursorShape` with the longest
 /// buffer.
@@ -115,8 +129,20 @@ pub enum HelperMessage {
     Hello { codec_version: u32, session_id: u32, process_id: u32 },
     /// \[2\] The answer to `Ping`: the capture thread's heartbeat counter.
     Pong { counter: u64 },
-    /// \[3\] The captured output has a new size.
-    Resized { width: u32, height: u32 },
+    /// \[3\] The frame is made anew: its size, and the place of each output
+    /// in it. Sent before the first picture, and at every change of the size
+    /// or of the list. The helper then publishes nothing until it has the
+    /// section made for it: the `Section` with the same `arrangement`.
+    Arranged {
+        /// The helper's own count of its `Arranged` messages.
+        arrangement: u32,
+        width: u32,
+        height: u32,
+        /// The place of each output, upright. The index is what `monitor` of a
+        /// listener names; the primary output is the first (P3 specifications
+        /// §9.2).
+        outputs: Vec<Rect>,
+    },
     /// \[4\]
     BackendChanged(Backend),
     /// \[5\]
@@ -137,8 +163,9 @@ pub enum HelperMessage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceMessage {
     /// \[1\] A new section: the handle value in the helper's process, its
-    /// generation and its size.
-    Section { handle: u64, generation: u32, width: u32, height: u32 },
+    /// generation, its size, and the `Arranged` it was made for. The helper
+    /// publishes into it only if that is the last one it sent.
+    Section { handle: u64, generation: u32, width: u32, height: u32, arrangement: u32 },
     /// \[2\]
     Ping,
     /// \[3\]
@@ -212,7 +239,7 @@ pub open spec fn helper_type(m: HelperMessage) -> int {
     match m {
         HelperMessage::Hello { .. } => 1,
         HelperMessage::Pong { .. } => 2,
-        HelperMessage::Resized { .. } => 3,
+        HelperMessage::Arranged { .. } => 3,
         HelperMessage::BackendChanged(_) => 4,
         HelperMessage::DesktopSwitched(_) => 5,
         HelperMessage::CursorShape { .. } => 6,
@@ -222,14 +249,32 @@ pub open spec fn helper_type(m: HelperMessage) -> int {
     }
 }
 
+/// One output of `Arranged`: `OUTPUT_PLACE_LEN` bytes.
+pub open spec fn output_place_bytes(o: Rect) -> Seq<u8> {
+    crate::bytes::le32(o.x as int) + crate::bytes::le32(o.y as int) + crate::bytes::le32(o.w as int)
+        + crate::bytes::le32(o.h as int)
+}
+
+/// The outputs of `Arranged`, one after another.
+pub open spec fn output_places_bytes(outputs: Seq<Rect>) -> Seq<u8>
+    decreases outputs.len(),
+{
+    if outputs.len() == 0 {
+        Seq::empty()
+    } else {
+        output_places_bytes(outputs.drop_last()) + output_place_bytes(outputs.last())
+    }
+}
+
 pub open spec fn helper_payload(m: HelperMessage) -> Seq<u8> {
     match m {
         HelperMessage::Hello { codec_version, session_id, process_id } => crate::bytes::le32(
             codec_version as int,
         ) + crate::bytes::le32(session_id as int) + crate::bytes::le32(process_id as int),
         HelperMessage::Pong { counter } => crate::bytes::le64(counter as int),
-        HelperMessage::Resized { width, height } => crate::bytes::le32(width as int)
-            + crate::bytes::le32(height as int),
+        HelperMessage::Arranged { arrangement, width, height, outputs } =>
+            crate::bytes::le32(arrangement as int) + crate::bytes::le32(width as int)
+            + crate::bytes::le32(height as int) + output_places_bytes(outputs@),
         HelperMessage::BackendChanged(b) => crate::bytes::le32(backend_code(b)),
         HelperMessage::DesktopSwitched(d) => crate::bytes::le32(desktop_code(d)),
         HelperMessage::CursorShape { info, buffer } => crate::bytes::le32(
@@ -293,10 +338,10 @@ pub open spec fn held_keys_bytes(keys: Seq<HeldKey>) -> Seq<u8>
 
 pub open spec fn service_payload(m: ServiceMessage) -> Seq<u8> {
     match m {
-        ServiceMessage::Section { handle, generation, width, height } => crate::bytes::le64(
-            handle as int,
-        ) + crate::bytes::le32(generation as int) + crate::bytes::le32(width as int)
-            + crate::bytes::le32(height as int),
+        ServiceMessage::Section { handle, generation, width, height, arrangement } =>
+            crate::bytes::le64(handle as int) + crate::bytes::le32(generation as int)
+            + crate::bytes::le32(width as int) + crate::bytes::le32(height as int)
+            + crate::bytes::le32(arrangement as int),
         ServiceMessage::Key { connection, keysym, scancode, down } => crate::bytes::le64(
             connection as int,
         ) + crate::bytes::le32(keysym as int) + crate::bytes::le32(
@@ -329,8 +374,10 @@ pub open spec fn helper_type_defined(t: int) -> bool {
 pub open spec fn helper_limit(t: int) -> int {
     if t == 1 {
         12
-    } else if t == 2 || t == 3 {
+    } else if t == 2 {
         8
+    } else if t == 3 {
+        ARRANGED_FIXED + OUTPUT_PLACE_LEN * MAX_OUTPUTS
     } else if t == 4 || t == 5 {
         4
     } else if t == 6 {
@@ -349,7 +396,7 @@ pub open spec fn service_type_defined(t: int) -> bool {
 /// The longest payload of a service message of type `t`.
 pub open spec fn service_limit(t: int) -> int {
     if t == 1 {
-        20
+        24
     } else if t == 6 {
         17
     } else if t == 7 {
@@ -363,9 +410,25 @@ pub open spec fn service_limit(t: int) -> int {
     }
 }
 
+/// What an `Arranged` may say. So whoever has decoded one can cut its frame by
+/// any place in it without a further check.
+pub open spec fn arranged_valid(size: FrameSize, outputs: Seq<Rect>) -> bool {
+    // A size that a section can have.
+    &&& crate::layout::valid_side(size.width as int)
+    &&& crate::layout::valid_side(size.height as int)
+    // The primary output is always there.
+    &&& 1 <= outputs.len() <= MAX_OUTPUTS
+    &&& forall|i: int|
+        0 <= i < outputs.len() ==> !empty(#[trigger] outputs[i]) && inside_frame(outputs[i], size)
+}
+
 /// `m` is within the limits, so that it can be sent.
 pub open spec fn helper_valid(m: HelperMessage) -> bool {
     match m {
+        HelperMessage::Arranged { width, height, outputs, .. } => arranged_valid(
+            FrameSize { width, height },
+            outputs@,
+        ),
         HelperMessage::CursorShape { buffer, .. } => buffer@.len() <= MAX_CURSOR_BUFFER,
         HelperMessage::Log { text, .. } => text@.len() <= MAX_LOG_TEXT,
         HelperMessage::Error { text, .. } => text@.len() <= MAX_LOG_TEXT,
@@ -386,6 +449,20 @@ pub open spec fn service_valid(m: ServiceMessage) -> bool {
 pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool {
     match (a, b) {
         (
+            HelperMessage::Arranged {
+                arrangement: a1,
+                width: w1,
+                height: h1,
+                outputs: o1,
+            },
+            HelperMessage::Arranged {
+                arrangement: a2,
+                width: w2,
+                height: h2,
+                outputs: o2,
+            },
+        ) => a1 == a2 && w1 == w2 && h1 == h2 && o1@ == o2@,
+        (
             HelperMessage::CursorShape { info: i1, buffer: b1 },
             HelperMessage::CursorShape { info: i2, buffer: b2 },
         ) => i1 == i2 && b1@ == b2@,
@@ -393,6 +470,7 @@ pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool
             == l2 && t1@ == t2@,
         (HelperMessage::Error { code: c1, text: t1 }, HelperMessage::Error { code: c2, text: t2 }) => c1
             == c2 && t1@ == t2@,
+        (HelperMessage::Arranged { .. }, _) => false,
         (HelperMessage::CursorShape { .. }, _) => false,
         (HelperMessage::Log { .. }, _) => false,
         (HelperMessage::Error { .. }, _) => false,

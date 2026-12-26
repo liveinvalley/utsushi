@@ -56,6 +56,7 @@ pub async fn serve_all(
             name: listener.name,
             max_clients: listener.max_clients,
             trusted_sources: listener.trusted_sources,
+            monitor: listener.monitor,
             ..ServerConfig::new(listener.password)
         };
         let socket = socket.listen(BACKLOG)?;

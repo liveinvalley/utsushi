@@ -13,8 +13,9 @@ use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, LogLevel};
 use utsushi_ipc::layout::Layout;
-use utsushi_ipc::reader::{CollectedDamage, SectionReader};
+use utsushi_ipc::reader::{Collection, SectionReader};
 use utsushi_os::service::section::pass_section;
+use utsushi_os::service::shown::{ArrangedSection, MakeSection, Sections, Signal};
 
 use super::link::{Fault, HelperLink, Helpers, SectionHandle};
 use super::queue::Wake;
@@ -24,16 +25,67 @@ use crate::net::{CursorShape, FrameSource, SourceEvent};
 /// how long the thread sleeps.
 const WAIT: Duration = Duration::from_secs(1);
 
-/// A section and the reader of it.
-struct Active<S> {
+/// A section and the reader of it, which has the private frame.
+struct Read<S> {
     reader: SectionReader,
-    /// `None` once the helper that wrote it has ended.
+    /// `None` once the helper no longer publishes into it.
     section: Option<S>,
 }
 
-impl<S: SectionHandle> Active<S> {
-    fn size(&self) -> FrameSize {
-        self.reader.layout().size()
+impl<S: SectionHandle> ArrangedSection for Read<S> {
+    fn collect(&mut self) -> Option<Collection> {
+        self.section.as_mut()?.collect(&mut self.reader)
+    }
+
+    fn detach(&mut self) {
+        self.section = None;
+    }
+}
+
+/// Makes the sections for one helper.
+struct Maker<'a, L> {
+    link: &'a mut L,
+    /// The generation of the newest section.
+    generation: &'a mut u32,
+}
+
+impl<L: HelperLink> MakeSection for Maker<'_, L> {
+    type Section = Read<L::Section>;
+
+    fn make(&mut self, arrangement: u32, size: FrameSize) -> Option<Read<L::Section>> {
+        let FrameSize { width, height } = size;
+        let Some(layout) = Layout::new(width, height) else {
+            warn!(width, height, "helper reported a size out of range");
+            self.link.sender().terminate(Fault::Invalid);
+            return None;
+        };
+        let generation = self.generation.wrapping_add(1);
+        let mut section = match self.link.create_section(layout, generation, arrangement) {
+            Ok(created) => created,
+            Err(e) => {
+                // The next helper reports its size again, and so gets another
+                // try; the back-off spaces them.
+                error!(error = %e, width, height, "creating a section failed");
+                self.link.sender().terminate(Fault::NoSection);
+                return None;
+            }
+        };
+        *self.generation = generation;
+        let reader = section.unshared(|mem| SectionReader::new(layout, mem, generation));
+        info!(generation, arrangement, width, height, "new section");
+        // If the helper has ended, `wait` says so next.
+        if let Err(e) = pass_section(self.link) {
+            error!(
+                code = format_args!("{:#010x}", e.code),
+                width, height, "passing the section to the helper failed"
+            );
+            self.link.sender().terminate(Fault::NoSection);
+            return None;
+        }
+        Some(Read {
+            reader,
+            section: Some(section),
+        })
     }
 }
 
@@ -47,10 +99,9 @@ pub struct SectionSource<H: Helpers> {
     helpers: H,
     link: Option<H::Link>,
     blank: Blank,
-    /// The section whose frame is shown.
-    shown: Option<Active<<H::Link as HelperLink>::Section>>,
-    /// A section handed to the helper that has had no publish yet.
-    next: Option<Active<<H::Link as HelperLink>::Section>>,
+    /// The section whose frame is shown, and the one that will be, each with the
+    /// places of the outputs that its frame is cut by (M-2).
+    sections: Sections<Read<<H::Link as HelperLink>::Section>>,
     generation: u32,
 }
 
@@ -66,8 +117,7 @@ impl<H: Helpers> SectionSource<H> {
                 size,
                 pixels: vec![0; size.width as usize * size.height as usize * 4],
             },
-            shown: None,
-            next: None,
+            sections: Sections::new(),
             generation: 0,
         }
     }
@@ -80,10 +130,7 @@ impl<H: Helpers> SectionSource<H> {
     fn helper_ended(&mut self) {
         info!("helper ended; the last picture stays");
         self.link = None;
-        self.next = None;
-        if let Some(shown) = &mut self.shown {
-            shown.section = None;
-        }
+        self.sections.ended();
     }
 
     /// The whole frame as damage.
@@ -96,94 +143,43 @@ impl<H: Helpers> SectionSource<H> {
 
     /// On the frame signal. `None`: nothing to tell the hub.
     fn on_frame(&mut self) -> Option<SourceEvent> {
-        // A section handed over but not yet published into comes first: the
-        // helper publishes only into the newest one.
-        if let Some(next) = &mut self.next {
-            let section = next.section.as_mut()?;
-            let reader = &mut next.reader;
-            let Some(collection) = section.collect(reader) else {
+        match self.sections.signal() {
+            Signal::Nothing => None,
+            Signal::Next { moved: true } => Some(SourceEvent::SizeChanged),
+            Signal::Next { moved: false } | Signal::Full => Some(Self::full(self.size())),
+            Signal::Rects(dirty) => Some(SourceEvent::Frame {
+                moves: Vec::new(),
+                dirty,
+            }),
+            Signal::Lost => {
                 warn!("section mutex abandoned");
                 self.helper_ended();
-                return None;
-            };
-            // The service never writes the sequence number, and the section
-            // starts at 0; the helper's publishes advance it. 0 means that
-            // the signal was left over from the previous section.
-            if collection.sequence == 0 {
-                trace!("frame signal before the first publish");
-                return None;
+                None
             }
-            let next = self.next.take()?;
-            let size = next.size();
-            let before = self.size();
-            self.shown = Some(next);
-            return Some(if size == before {
-                Self::full(size)
-            } else {
-                SourceEvent::SizeChanged
-            });
-        }
-        let shown = self.shown.as_mut()?;
-        let section = shown.section.as_mut()?;
-        let reader = &mut shown.reader;
-        let Some(collection) = section.collect(reader) else {
-            warn!("section mutex abandoned");
-            self.helper_ended();
-            return None;
-        };
-        let size = shown.reader.layout().size();
-        match collection.damage {
-            CollectedDamage::Full => Some(Self::full(size)),
-            CollectedDamage::Rects(rects) if rects.is_empty() => None,
-            CollectedDamage::Rects(rects) => Some(SourceEvent::Frame {
-                moves: Vec::new(),
-                dirty: rects,
-            }),
         }
     }
 
-    fn on_resized(&mut self, width: u32, height: u32) {
-        let Some(layout) = Layout::new(width, height) else {
-            warn!(width, height, "helper reported a size out of range");
-            if let Some(link) = &self.link {
-                link.sender().terminate(Fault::Invalid);
-            }
-            return;
-        };
+    fn on_arranged(&mut self, arrangement: u32, size: FrameSize, outputs: Vec<Rect>) {
         let Some(link) = self.link.as_mut() else {
             return;
         };
-        let generation = self.generation.wrapping_add(1);
-        let mut section = match link.create_section(layout, generation) {
-            Ok(created) => created,
-            Err(e) => {
-                // The next helper reports its size again, and so gets another
-                // try; the back-off spaces them.
-                error!(error = %e, width, height, "creating a section failed");
-                link.sender().terminate(Fault::NoSection);
-                return;
-            }
-        };
-        self.generation = generation;
-        let reader = section.unshared(|mem| SectionReader::new(layout, mem, generation));
-        info!(generation, width, height, "new section");
-        // If the helper has ended, `wait` says so next.
-        if let Err(e) = pass_section(link) {
-            error!(
-                code = format_args!("{:#010x}", e.code),
-                width, height, "passing the section to the helper failed"
+        for (number, r) in outputs.iter().enumerate() {
+            debug!(
+                arrangement,
+                number,
+                x = r.x,
+                y = r.y,
+                w = r.w,
+                h = r.h,
+                "output"
             );
-            link.sender().terminate(Fault::NoSection);
-            return;
         }
-        // The older section is no longer published into.
-        if let Some(shown) = &mut self.shown {
-            shown.section = None;
-        }
-        self.next = Some(Active {
-            reader,
-            section: Some(section),
-        });
+        let mut maker = Maker {
+            link,
+            generation: &mut self.generation,
+        };
+        self.sections
+            .arranged(arrangement, size, outputs, &mut maker);
     }
 
     /// One message from the helper. `None`: nothing to tell the hub.
@@ -208,8 +204,13 @@ impl<H: Helpers> SectionSource<H> {
                 None
             }
             HelperMessage::Pong { .. } => None,
-            HelperMessage::Resized { width, height } => {
-                self.on_resized(width, height);
+            HelperMessage::Arranged {
+                arrangement,
+                width,
+                height,
+                outputs,
+            } => {
+                self.on_arranged(arrangement, FrameSize::new(width, height), outputs);
                 None
             }
             HelperMessage::BackendChanged(backend) => {
@@ -252,16 +253,23 @@ impl<H: Helpers> SectionSource<H> {
 
 impl<H: Helpers> FrameSource for SectionSource<H> {
     fn frame(&self) -> FrameRef<'_> {
-        let (pixels, size) = match &self.shown {
-            Some(shown) => (shown.reader.frame(), shown.size()),
+        let (pixels, size) = match self.sections.shown() {
+            Some((section, size, _)) => (section.reader.frame(), size),
             None => (self.blank.pixels.as_slice(), self.blank.size),
         };
         FrameRef::new(pixels, size, size.width as usize * 4)
             .expect("a private frame holds every row")
     }
 
+    fn outputs(&self) -> Vec<Rect> {
+        match self.sections.shown() {
+            Some((_, _, places)) => places.to_vec(),
+            None => vec![self.blank.size.full()],
+        }
+    }
+
     fn has_picture(&self) -> bool {
-        self.shown.is_some()
+        self.sections.shown().is_some()
     }
 
     fn next_event(&mut self) -> Option<SourceEvent> {

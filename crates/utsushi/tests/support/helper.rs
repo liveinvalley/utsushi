@@ -127,12 +127,12 @@ pub struct FakeLink {
     registry: Registry,
     owner: Arc<Owner>,
     no_memory: Arc<AtomicBool>,
-    newest: Option<(Arc<Mutex<VecSection>>, u32, Layout)>,
+    newest: Option<(Arc<Mutex<VecSection>>, u32, Layout, u32)>,
 }
 
 impl RemoteHandles for FakeLink {
     fn duplicate(&mut self) -> Result<u64, OsError> {
-        let (mem, _, _) = self.newest.as_ref().ok_or(OsError { code: 6 })?;
+        let (mem, ..) = self.newest.as_ref().ok_or(OsError { code: 6 })?;
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
         self.registry
             .lock()
@@ -142,8 +142,9 @@ impl RemoteHandles for FakeLink {
     }
 
     fn offer(&mut self, value: u64) -> Option<u64> {
-        let (_, generation, layout) = self.newest.as_ref().expect("a section");
-        self.sender.replace_section(value, *generation, *layout)
+        let (_, generation, layout, arrangement) = self.newest.as_ref().expect("a section");
+        self.sender
+            .replace_section(value, *generation, *layout, *arrangement)
     }
 
     fn close_remote(&mut self, handle: u64) {
@@ -162,12 +163,17 @@ impl HelperLink for FakeLink {
         &self.sender
     }
 
-    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<FakeSection> {
+    fn create_section(
+        &mut self,
+        layout: Layout,
+        generation: u32,
+        arrangement: u32,
+    ) -> io::Result<FakeSection> {
         if self.no_memory.load(Ordering::Acquire) {
             return Err(io::ErrorKind::OutOfMemory.into());
         }
         let mem = Arc::new(Mutex::new(VecSection::new(layout.section_size())));
-        self.newest = Some((Arc::clone(&mem), generation, layout));
+        self.newest = Some((Arc::clone(&mem), generation, layout, arrangement));
         Ok(FakeSection {
             mem,
             owner: Arc::clone(&self.owner),
@@ -186,6 +192,10 @@ pub struct Observed<S> {
 impl<S: FrameSource> FrameSource for Observed<S> {
     fn frame(&self) -> FrameRef<'_> {
         self.inner.frame()
+    }
+
+    fn outputs(&self) -> Vec<Rect> {
+        self.inner.outputs()
     }
 
     fn has_picture(&self) -> bool {
@@ -242,13 +252,23 @@ impl Harness {
     }
 
     /// Starts a helper whose screen is `width` × `height`: it says `Hello`
-    /// and `Resized`, as the real one does at its start, and input goes to
+    /// and `Arranged`, as the real one does at its start, and input goes to
     /// it.
     pub fn start(&self, width: u32, height: u32, seed: u64) -> FakeHelper {
         let new = helper(1, width, height, seed);
         self.sink.attach(new.sender, new.heartbeat);
         self.links.send(new.link).unwrap();
         new.helper
+    }
+}
+
+/// What a helper with one output of this size says.
+pub fn arranged(width: u32, height: u32) -> HelperMessage {
+    HelperMessage::Arranged {
+        arrangement: 1,
+        width,
+        height,
+        outputs: vec![Rect::new(0, 0, width, height)],
     }
 }
 
@@ -260,7 +280,7 @@ pub struct NewHelper {
     pub link: FakeLink,
 }
 
-/// A helper in `session` that has said `Hello` and `Resized`.
+/// A helper in `session` that has said `Hello` and `Arranged`.
 pub fn helper(session: u32, width: u32, height: u32, seed: u64) -> NewHelper {
     let inbox = Arc::new(Inbox::new(INBOX_CAPACITY));
     let outbox = Arc::new(Outbox::new(OUTBOX_CAPACITY));
@@ -278,7 +298,7 @@ pub fn helper(session: u32, width: u32, height: u32, seed: u64) -> NewHelper {
         session_id: session,
         process_id: 1000,
     }));
-    assert!(inbox.push(HelperMessage::Resized { width, height }));
+    assert!(inbox.push(arranged(width, height)));
     // The Windows side's reader thread records the `Hello`.
     let heartbeat = Arc::new(Heartbeat::default());
     heartbeat.hello();
@@ -385,6 +405,7 @@ impl FakeHelper {
                 generation,
                 width,
                 height,
+                ..
             } = self.recv()
             {
                 assert_eq!((width, height), (self.model.width, self.model.height));
@@ -413,6 +434,11 @@ impl FakeHelper {
         )
         .unwrap();
         writer.publish(&mut *mem.lock().unwrap(), &frame, dirty);
+        self.inbox.signal_frame();
+    }
+
+    /// Signals a frame, although nothing was published.
+    pub fn signal(&self) {
         self.inbox.signal_frame();
     }
 
@@ -475,15 +501,63 @@ impl FakeHelper {
         self.publish(&dirty);
     }
 
-    /// The screen changes size: a new model, `Resized`, the new section, and
+    /// The screen changes size: a new model, `Arranged`, the new section, and
     /// the first publish into it.
     pub fn resize(&mut self, width: u32, height: u32) -> u32 {
         self.t += 1;
         self.model = Model::new(width, height, self.t);
-        self.say(HelperMessage::Resized { width, height });
+        self.say(arranged(width, height));
         let generation = self.take_section();
         self.publish(&[]);
         generation
+    }
+
+    /// The outputs change: a new model of the box of `outputs`, with its gaps
+    /// black, and `Arranged` number `arrangement`. Nothing is published yet.
+    pub fn arrange(&mut self, arrangement: u32, outputs: &[Rect]) {
+        self.t += 1;
+        let width = outputs.iter().map(|r| r.x + r.w).max().unwrap();
+        let height = outputs.iter().map(|r| r.y + r.h).max().unwrap();
+        self.model = Model::new(width, height, 0);
+        self.model.pixels.fill(0);
+        for r in outputs {
+            self.t += 1;
+            self.model.paint(*r, self.t);
+        }
+        self.say(HelperMessage::Arranged {
+            arrangement,
+            width,
+            height,
+            outputs: outputs.to_vec(),
+        });
+    }
+
+    /// Receives until the `Section` for this arrangement, and opens it.
+    pub fn wait_for_section(&mut self, wanted: u32) {
+        loop {
+            // Others may be of another size.
+            if let ServiceMessage::Section {
+                handle,
+                generation,
+                width,
+                height,
+                arrangement,
+            } = self.recv()
+                && arrangement == wanted
+            {
+                let mem = Arc::clone(&self.registry.lock().unwrap()[&handle]);
+                let layout = Layout::new(width, height).unwrap();
+                self.section = Some((mem, SectionWriter::new(layout), generation));
+                return;
+            }
+        }
+    }
+
+    /// Repaints `r` and publishes it.
+    pub fn paint(&mut self, r: Rect) {
+        self.t += 1;
+        self.model.paint(r, self.t);
+        self.publish(&[r]);
     }
 
     /// Dies in the middle of a write: under the lock it writes garbage into

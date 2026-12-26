@@ -18,13 +18,7 @@ use utsushi_session::select::Selector;
 use crate::cli;
 use crate::net::DEFAULT_MAX_CLIENTS;
 
-/// Which outputs of a session a listener shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Monitor {
-    All,
-    Primary,
-    Index(usize),
-}
+pub use utsushi_os::service::monitor::Monitor;
 
 /// One `[[listener]]`. No `Debug`, since it holds the password.
 #[derive(Clone)]
@@ -47,16 +41,7 @@ pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
     let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
-    let listeners = parse(text, |path| std::fs::read(path))?;
-    // The helper shows the primary output only, until P3 stage 6. Any other
-    // value would show another picture than the one asked for.
-    match listeners.iter().find(|l| l.monitor != Monitor::All) {
-        Some(l) => Err(format!(
-            "listener {:?}: monitor: only \"all\" works in this version",
-            l.name
-        )),
-        None => Ok(listeners),
-    }
+    parse(text, |path| std::fs::read(path))
 }
 
 /// The listeners of a command line.
@@ -598,7 +583,7 @@ mod tests {
         let mut monitors = Vec::new();
         for value in ["'all'", "'primary'", "0"] {
             std::fs::write(&config, format!("{text}monitor = {value}\n")).unwrap();
-            monitors.push(load(&config).err());
+            monitors.push(load(&config).ok().unwrap()[0].monitor);
         }
         let one = cli::One {
             bind: "127.0.0.1:5900".parse().unwrap(),
@@ -615,10 +600,10 @@ mod tests {
 
         assert_eq!(loaded.ok().unwrap()[0].password, b"secret");
         assert_eq!(from_options.ok().unwrap()[0].name, "operate");
-        // Until stage 6.
-        let refused = "listener \"operate\": monitor: only \"all\" works in this version";
-        let refused = Some(refused.to_owned());
-        assert_eq!(monitors, [None, refused.clone(), refused]);
+        assert_eq!(
+            monitors,
+            [Monitor::All, Monitor::Primary, Monitor::Index(0)]
+        );
         let one = one.ok().unwrap().remove(0);
         assert_eq!((one.name.as_str(), one.max_clients), ("desk", 3));
         assert_eq!(one.password, b"secret");

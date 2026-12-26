@@ -81,8 +81,9 @@ pub struct WinLink {
     sender: Sender,
     process: Arc<Handle>,
     mutex: Arc<Handle>,
-    /// The section created last: its mapping, generation and layout.
-    newest: Option<(Arc<Handle>, u32, Layout)>,
+    /// The section created last: its mapping, generation, layout and
+    /// arrangement.
+    newest: Option<(Arc<Handle>, u32, Layout, u32)>,
 }
 
 impl HelperLink for WinLink {
@@ -96,16 +97,26 @@ impl HelperLink for WinLink {
         &self.sender
     }
 
-    fn create_section(&mut self, layout: Layout, generation: u32) -> io::Result<WinSection> {
+    fn create_section(
+        &mut self,
+        layout: Layout,
+        generation: u32,
+        arrangement: u32,
+    ) -> io::Result<WinSection> {
         let section = WinSection::create(layout.section_size(), Arc::clone(&self.mutex))?;
-        self.newest = Some((Arc::clone(section.mapping()), generation, layout));
+        self.newest = Some((
+            Arc::clone(section.mapping()),
+            generation,
+            layout,
+            arrangement,
+        ));
         Ok(section)
     }
 }
 
 impl RemoteHandles for WinLink {
     fn duplicate(&mut self) -> Result<u64, OsError> {
-        let Some((mapping, _, _)) = &self.newest else {
+        let Some((mapping, ..)) = &self.newest else {
             return Err(OsError {
                 code: ERROR_INVALID_HANDLE.0,
             });
@@ -131,10 +142,11 @@ impl RemoteHandles for WinLink {
     }
 
     fn offer(&mut self, value: u64) -> Option<u64> {
-        let Some((_, generation, layout)) = &self.newest else {
+        let Some((_, generation, layout, arrangement)) = &self.newest else {
             return Some(value);
         };
-        self.sender.replace_section(value, *generation, *layout)
+        self.sender
+            .replace_section(value, *generation, *layout, *arrangement)
     }
 
     fn close_remote(&mut self, value: u64) {

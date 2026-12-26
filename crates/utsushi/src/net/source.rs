@@ -23,7 +23,8 @@ pub enum SourceEvent {
     /// A new frame of the same size: the moves were applied in order, then the
     /// pixels inside `dirty` changed. Nothing else changed.
     Frame { moves: Vec<Move>, dirty: Vec<Rect> },
-    /// The frame has a new size; every pixel may have changed.
+    /// The frame has a new size, or its outputs have new places; every pixel
+    /// may have changed.
     SizeChanged,
     /// A new pointer shape.
     CursorShape(CursorShape),
@@ -42,6 +43,9 @@ pub trait FrameSource: Send + 'static {
     fn size(&self) -> FrameSize {
         self.frame().size()
     }
+
+    /// The place of each output in the current frame, the primary output first.
+    fn outputs(&self) -> Vec<Rect>;
 
     /// False as long as the frame is only a stand-in, since nothing has been
     /// captured yet.
