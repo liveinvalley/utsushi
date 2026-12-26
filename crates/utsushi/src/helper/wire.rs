@@ -87,3 +87,84 @@ pub fn run_writer<M: Wire, W: Write>(outbox: &Outbox<M>, mut w: W) -> io::Result
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    /// Gives one item per read; at the end, the pipe has closed.
+    struct Reads(VecDeque<io::Result<Vec<u8>>>);
+
+    impl Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(next) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            let data = next?;
+            buf[..data.len()].copy_from_slice(&data);
+            Ok(data.len())
+        }
+    }
+
+    /// Two messages.
+    fn two() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ServiceMessage::StartCapture.encode(&mut bytes);
+        ServiceMessage::Shutdown.encode(&mut bytes);
+        bytes
+    }
+
+    /// What `take` messages of the reads give, and how it ended.
+    fn run(
+        reads: impl IntoIterator<Item = io::Result<Vec<u8>>>,
+        take: usize,
+    ) -> (Vec<ServiceMessage>, ReaderEnd) {
+        let mut got = Vec::new();
+        let end = run_reader(Reads(reads.into_iter().collect()), |m| {
+            got.push(m);
+            got.len() < take
+        });
+        (got, end)
+    }
+
+    #[test]
+    fn a_pipe_that_closes_between_messages_is_closed() {
+        let interrupted = || Err(io::ErrorKind::Interrupted.into());
+        let bytes = two().into_iter().flat_map(|b| [interrupted(), Ok(vec![b])]);
+        let (got, end) = run(bytes, 9);
+        assert_eq!(
+            got,
+            [ServiceMessage::StartCapture, ServiceMessage::Shutdown]
+        );
+        assert!(matches!(end, ReaderEnd::Closed), "{end:?}");
+    }
+
+    #[test]
+    fn a_pipe_that_closes_in_a_message_is_truncated() {
+        let mut bytes = two();
+        bytes.pop();
+        let (got, end) = run([Ok(bytes)], 9);
+        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert!(matches!(end, ReaderEnd::Truncated), "{end:?}");
+    }
+
+    #[test]
+    fn nothing_is_read_after_a_refusal_or_an_invalid_message() {
+        let (got, end) = run([Ok(two()), Ok(two())], 1);
+        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert!(matches!(end, ReaderEnd::Flooded), "{end:?}");
+
+        let (got, end) = run([Ok(vec![0xff; 64]), Ok(two())], 9);
+        assert_eq!(got, []);
+        assert!(matches!(end, ReaderEnd::Invalid(_)), "{end:?}");
+    }
+
+    #[test]
+    fn a_failed_read_ends_the_loop() {
+        let (got, end) = run([Ok(two()), Err(io::ErrorKind::BrokenPipe.into())], 9);
+        assert_eq!(got.len(), 2);
+        assert!(matches!(end, ReaderEnd::Failed(_)), "{end:?}");
+    }
+}
