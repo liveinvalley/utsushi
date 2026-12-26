@@ -6,7 +6,7 @@ Version 1.3 (2026-12-25), stage 6: §9, the control message for the places of th
 
 Version 1.4 (2026-12-26), approved by the Owner on 2026-12-26: §10, the formal text for pull request 2 of the work between stages 6 and 7. It adds to approved text in `decode.rs`, `failure.rs`, `section.rs`, `shown.rs`, `reading.rs`, `select.rs` and `os.rs`. The rest is unchanged.
 
-Version 1.5 (2026-12-26), **for approval by the Owner**: §11, the stronger text of the supervisor. It adds to approved text in `os.rs`, `follower.rs` and `supervisor.rs`. The rest is unchanged.
+Version 1.5 (2026-12-26), **for approval by the Owner**: §11, the stronger text of the supervisor. It adds to approved text in `os.rs`, `follower.rs`, `spawn.rs` and `supervisor.rs`, and changes in `os.rs` what a failed call does to the ghost `World`. The rest is unchanged.
 
 This document maps each verified property of the [P3 instruction](../instructions/p3.md) §4 to its formal text, and says how the text expresses the words. It also gives the reading and the registry (§2), the grammar of selectors and of the configuration file (§3), the binding as a state table (§4), the supervisor for several sessions with the comparison to P2 (§5), and the threads (§6). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -1233,33 +1233,40 @@ If the exception hides a `Hello`, the next helper gets the `ReleaseAll` that thi
 
 ## 11. The supervisor keeps its slots (stronger text)
 
-**For approval by the Owner.** The formal text for the last row of the work in the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2: *a slot is kept as long as its session is in the list*. No code that runs changes.
+**For approval by the Owner.** The formal text for the last row of the work in the [instruction](../instructions/p3.md), "Between stages 6 and 7", pull request 2: *a slot is kept as long as its session is in the list*. The Owner asked for a second point on 2026-12-26: *no start is said to have failed that was not tried*. No code that runs changes.
 
-A trial body of the whole crate is proved against this text: 509 items, without a proof escape, at 40 % of the default resource limit. The code did not have to change.
+A trial body of the whole crate is proved against this text: 516 items, without a proof escape, at 40 % of the default resource limit. The behaviour of the code did not have to change.
 
 ### 11.1 In words
 
-*In one turn of the supervisor, a session that is in the list all the time keeps its slot. Its restart state afterwards is the one before, changed only by what its follower was told of what happened. A start that waits is not made before its time.*
+1. *In one turn of the supervisor, a session that is in the list all the time keeps its slot. Its restart state afterwards is the one before, changed only by what its follower was told of what happened.*
+2. *A start that waits is not made before its time.*
+3. *A follower is told of no more failed starts than calls to Windows failed in that turn.*
 
-"All the time" means: in the list in use before the turn, and in every reading that the turn made. A reading that failed changes nothing.
+"All the time" means: in the list in use before the turn, and in every reading that the turn made. A reading that failed leaves the list as it was. It counts as a failed call, since no start is allowed after it (§5.3). A session that is signing out is an exception to 3: no start is allowed in it, so none needs to have been tried.
 
 ### 11.2 What it excludes
 
 | A supervisor that | Until now | With this text |
 |---|---|---|
 | forgets each slot without a helper, and so each back-off (§5.5) | passes | Fails: no run leads from the old state to a new one |
+| says that a start failed without having tried it | passes | Fails: `failures`, unless a call failed in that turn |
 | starts a helper before its back-off has passed | passes: `follower_step` does not forbid it | Fails: `on_time` |
 | tells a follower of a logoff that did not happen, which undoes the back-off of the last 3 s | passes | Fails: the inputs have to be the reports of the event |
 | does not pass on a logoff or a fault | passes | Fails, for the same reason |
 
-The second row was found while this text was written; the instruction does not name it. The first two were checked by proof. If no event was reported and less than 60 s passed, a session that waits with a delay of 8 s cannot have the first delay of 1 s afterwards. And no run, whatever was reported, leads to a helper that runs before the start was due.
+The first three were checked by proof, for a session that waits for its start:
+
+- If no event was reported and less than 60 s passed, a delay of 8 s cannot be the first delay of 1 s afterwards.
+- If no event was reported and no call failed, the session gets its helper or waits as before, with the same delay. With one failed call this cannot be proved, as it should be.
+- No run, whatever was reported, leads to a helper that runs before the start was due.
 
 ### 11.3 The text
 
-**Added to `World`** (`service/os.rs`). Both are ghost: they exist only in the proofs. They let the text speak of all readings and events of a turn, which `sessions` and `reading` do not, since a turn can read more than once.
+**`World` and the calls** (`service/os.rs`). The new fields are ghost: they exist only in the proofs. `readings` and `events` let the text speak of all that a turn read and received; `sessions` and `reading` do not, since a turn can read more than once. `refused` grows only when a call fails, so the supervisor cannot make it grow. *Changed*: a call of a start that fails left `World` as it was, and now adds one to `refused`.
 
 ```diff
-@@ -148,6 +148,10 @@ pub struct World {
+@@ -148,6 +148,13 @@ pub struct World {
      pub failed: bool,
      /// What the last reading that did not fail gave.
      pub sessions: Seq<Listed>,
@@ -1267,10 +1274,13 @@ The second row was found while this text was written; the instruction does not n
 +    pub readings: Seq<Seq<Listed>>,
 +    /// Every event received so far, oldest first.
 +    pub events: Seq<Event>,
++    /// How many calls have failed so far that a start needs: those of
++    /// `spawn`, and the reading of the session list.
++    pub refused: nat,
      /// Until when the last wait was to last.
      pub waited_until: Millis,
      /// [`Event::Stop`] has arrived, or the service has decided to stop.
-@@ -236,6 +240,10 @@ pub open spec fn received(w: World, event: Option<Event>, until: Millis) -> Worl
+@@ -236,6 +243,10 @@ pub open spec fn received(w: World, event: Option<Event>, until: Millis) -> Worl
      World {
          reading: None,
          waited_until: until,
@@ -1281,7 +1291,19 @@ The second row was found while this text was written; the instruction does not n
          stopping: w.stopping || event == Some(Event::Stop),
          processes: match event {
              Some(Event::Exited { id, .. }) => w.processes.insert(
-@@ -344,6 +352,7 @@ pub trait ServiceOs: Sized {
+@@ -265,6 +276,11 @@ pub open spec fn job_closed(w: World, job: int) -> World {
+     }
+ }
+ 
++/// `w` after a call failed that a start needs.
++pub open spec fn refusal(w: World) -> World {
++    World { refused: w.refused + 1, ..w }
++}
++
+ /// The new handle `h`, not inheritable.
+ pub open spec fn handle_created(before: World, after: World, h: int) -> bool {
+     &&& !before.handles.dom().contains(h)
+@@ -344,12 +360,14 @@ pub trait ServiceOs: Sized {
                      last_reading: Some(old(self).world().now),
                      failed: false,
                      sessions: listed(reading.sessions@),
@@ -1289,6 +1311,137 @@ The second row was found while this text was written; the instruction does not n
                      ..old(self).world()
                  }),
                  Err(_) => final(self).world() == (World {
+                     reading: None,
+                     last_reading: Some(old(self).world().now),
+                     failed: true,
++                    refused: old(self).world().refused + 1,
+                     ..old(self).world()
+                 }),
+             },
+@@ -375,7 +393,7 @@ pub trait ServiceOs: Sized {
+         ensures
+             match r {
+                 Ok(h) => handle_created(old(self).world(), final(self).world(), Self::handle_id(&h)),
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -384,7 +402,7 @@ pub trait ServiceOs: Sized {
+         ensures
+             match r {
+                 Ok(h) => handle_created(old(self).world(), final(self).world(), Self::handle_id(&h)),
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -402,7 +420,7 @@ pub trait ServiceOs: Sized {
+                         ..before
+                     })
+                 },
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -419,7 +437,7 @@ pub trait ServiceOs: Sized {
+                     handles: old(self).world().handles.insert(Self::handle_id(handle), inheritable),
+                     ..old(self).world()
+                 }),
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -438,8 +456,11 @@ pub trait ServiceOs: Sized {
+     /// `TokenSessionId`.
+     fn session_token(&mut self, session: u32) -> (r: Result<Self::Token, OsError>)
+         ensures
+-            final(self).world() == old(self).world(),
+-            r matches Ok(t) ==> Self::token_session(&t) == session,
++            match r {
++                Ok(t) => final(self).world() == old(self).world() && Self::token_session(&t)
++                    == session,
++                Err(_) => final(self).world() == refusal(old(self).world()),
++            },
+     ;
+ 
+     /// `CreateJobObjectW` and `SetInformationJobObject` with
+@@ -457,7 +478,7 @@ pub trait ServiceOs: Sized {
+                         ..old(self).world()
+                     })
+                 },
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -506,7 +527,7 @@ pub trait ServiceOs: Sized {
+                         ..old(self).world()
+                     })
+                 },
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -535,7 +556,7 @@ pub trait ServiceOs: Sized {
+                         ..w
+                     })
+                 },
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+@@ -554,7 +575,11 @@ pub trait ServiceOs: Sized {
+             old(self).world().processes.dom().contains(Self::process_id(process)),
+             !old(self).world().processes[Self::process_id(process)].resumed,
+         ensures
+-            final(self).world() == old(self).world(),
++            final(self).world() == if r is Ok {
++                old(self).world()
++            } else {
++                refusal(old(self).world())
++            },
+     ;
+ 
+     /// `ResumeThread`. "If the function fails, the return value is (DWORD) -1."
+@@ -573,7 +598,7 @@ pub trait ServiceOs: Sized {
+                         ..w
+                     })
+                 },
+-                Err(_) => final(self).world() == old(self).world(),
++                Err(_) => final(self).world() == refusal(old(self).world()),
+             },
+     ;
+ 
+```
+
+**Added to `spawn`** (`service/spawn.rs`): it fails only if a call failed.
+
+```diff
+@@ -73,6 +73,8 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
+             Err(_) => {
+                 &&& start_undone(old(os).world(), final(os).world(), id)
+                 &&& l5_no_helper_in(final(os).world(), session)
++                // Not without a call that failed.
++                &&& old(os).world().refused < final(os).world().refused
+             },
+         },
+         // Nothing else changes but the handles.
+@@ -80,8 +82,10 @@ pub open spec fn start_undone(before: World, after: World, id: u64) -> bool {
+             processes: final(os).world().processes,
+             jobs: final(os).world().jobs,
+             handles: final(os).world().handles,
++            refused: final(os).world().refused,
+             ..old(os).world()
+         }),
++        old(os).world().refused <= final(os).world().refused,
+ )]
+ pub fn spawn<O: ServiceOs>(os: &mut O, id: u64, session: u32) -> Result<Helper<O>, OsError> {
+     let mutex = match os.create_mutex() {
 ```
 
 **Added to `Follower::handle`** (`service/follower.rs`, text of P2). Nothing is removed or changed.
@@ -1343,14 +1496,35 @@ pub open spec fn handled(r: Run, i: int) -> bool {
     &&& on_time(r.states[i], r.times[i], r.states[i + 1])
 }
 
+/// How many of the first `n` inputs said that a start had failed, while the
+/// session was not signing out. In one that is, no start is allowed.
+pub open spec fn failures(r: Run, n: int) -> int
+    decreases n,
+{
+    if n <= 0 {
+        0
+    } else {
+        failures(r, n - 1) + if r.inputs[n - 1] is StartFailed && !marked(
+            r.states[n - 1],
+            r.times[n - 1],
+        ) {
+            1int
+        } else {
+            0
+        }
+    }
+}
+
 /// `r` is a run of the follower of `session`, between `from` and `to`, while the
-/// list has the session. It was told of the events `reports`, and of no other.
+/// list has the session. It was told of the events `reports`, and of no other,
+/// and of `refused` failed starts at most.
 pub open spec fn run_of(
     r: Run,
     session: u32,
     from: Millis,
     to: Millis,
     reports: Seq<Input>,
+    refused: int,
 ) -> bool {
     &&& r.states.len() == r.inputs.len() + 1
     &&& r.times.len() == r.inputs.len()
@@ -1365,6 +1539,7 @@ pub open spec fn run_of(
             session,
         ))
     &&& r.inputs.filter(|i: Input| is_report(i)) == reports
+    &&& failures(r, r.inputs.len() as int) <= refused
 }
 
 /// The follower of `session` came from `a` to `b` by such a run.
@@ -1375,9 +1550,10 @@ pub open spec fn reached(
     b: FollowerView,
     to: Millis,
     reports: Seq<Input>,
+    refused: int,
 ) -> bool {
     exists|r: Run| #[trigger]
-        run_of(r, session, from, to, reports) && r.states[0] == a && r.states.last() == b
+        run_of(r, session, from, to, reports, refused) && r.states[0] == a && r.states.last() == b
 }
 
 /// Helper `id` ran in `session`.
@@ -1426,7 +1602,8 @@ pub open spec fn stays(v: World, w: World, session: u32) -> bool {
 /// L-8: one turn, from `a` to `b`, received one event at most. Every session
 /// that was in the list all the time still has its slot, and its restart state
 /// is the one it had, changed only by what the follower was told since: of the
-/// event, if that was about it, and of nothing else that happened.
+/// event, if that was about it, and of nothing else that happened. It was told
+/// of no more failed starts than calls failed in this turn.
 pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: World) -> bool {
     &&& w.events == v.events || w.events == v.events.push(w.events.last())
     &&& forall|i: int|
@@ -1443,6 +1620,7 @@ pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: W
                 } else {
                     reports(w, w.events.last(), a.slots[i].session)
                 },
+                w.refused - v.refused,
             )
 }
 ```
@@ -1462,6 +1640,8 @@ pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: W
 +            ),
 ```
 
+The private functions `start` and `due` ensure their part of this too.
+
 **Two theorems**, so that the text also says something about more than one turn:
 
 ```rust
@@ -1473,11 +1653,12 @@ pub proof fn l8_no_start_before_its_time(
     from: Millis,
     to: Millis,
     reports: Seq<Input>,
+    refused: int,
     k: int,
     j: int,
 )
     requires
-        run_of(r, session, from, to, reports),
+        run_of(r, session, from, to, reports, refused),
         0 <= k < j < r.states.len(),
         r.states[k].state is Waiting,
         r.states[k].console == Some(session),
@@ -1499,19 +1680,19 @@ pub proof fn l8_runs_join(
     t2: Millis,
     first: Seq<Input>,
     second: Seq<Input>,
+    m: int,
+    n: int,
 )
     requires
-        reached(session, a, t0, b, t1, first),
-        reached(session, b, t1, c, t2, second),
+        reached(session, a, t0, b, t1, first, m),
+        reached(session, b, t1, c, t2, second, n),
     ensures
-        reached(session, a, t0, c, t2, first + second),
+        reached(session, a, t0, c, t2, first + second, m + n),
 ;
 ```
 
-`l8_a_sign_out_does_not_raise_the_delay` (P2) speaks of such runs too, so it now holds for what the supervisor really tells its followers.
-
 ### 11.4 What it still does not say
 
-- **A false `StartFailed`.** A supervisor that reports a failed start without having tried would pass, now as before: `World` does not record a start that failed. The property tests check that starts are made. Closing this would mean another record in `World` and is not part of the instruction's row.
+- **Which session a failed call belongs to.** If a start really failed in one session, the text allows another session to be told of a failed start in the same turn. Most calls of a start do not know the session, so `World` cannot tell them apart.
+- **A slot that is new in this turn.** The text does not say what its follower was told in that turn. From the next turn on, everything above holds for it.
 - **A session that leaves the list**, even for one reading. Its restart state may end then. That is meant (§5.1).
-- **A new slot.** The text does not say that its follower is new.
