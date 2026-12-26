@@ -152,7 +152,14 @@ impl<H: Helpers> SectionSource<H> {
                 dirty,
             }),
             Signal::Lost => {
-                warn!("section mutex abandoned");
+                // The mutex was abandoned, or the wait for it failed; which of
+                // the two is not known here. After a failed wait the helper may
+                // live, and without its link nobody would follow it. One that
+                // has died, or is being ended, is not changed by this.
+                warn!("the section cannot be read: its mutex was abandoned, or the wait failed");
+                if let Some(link) = &self.link {
+                    link.sender().terminate(Fault::NoSection);
+                }
                 self.helper_ended();
                 None
             }

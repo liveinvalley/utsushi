@@ -5,7 +5,8 @@
 //! [`process`] is the helper's main; [`capture`] and [`input`] are P1's
 //! modules, adapted. Windows only: what they decide is in the verified
 //! `utsushi-os`, which builds and is tested on every platform. What several
-//! outputs need builds everywhere too: [`outputs`] and [`crew`].
+//! outputs need builds everywhere too: [`outputs`] and [`crew`]; so does the queue
+//! to the injection thread, [`input_queue`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -18,6 +19,7 @@ mod desktop;
 mod error;
 #[cfg(windows)]
 pub mod input;
+pub mod input_queue;
 pub mod outputs;
 #[cfg(windows)]
 pub mod process;

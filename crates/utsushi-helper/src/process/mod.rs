@@ -33,11 +33,13 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 use utsushi::helper::{OUTBOX_CAPACITY, Outbox, ReaderEnd, run_reader, run_writer};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
+use utsushi_os::service::supervisor::SHUTDOWN_WAIT;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::capture::Geometry;
-use crate::input::{Command as InputCommand, InputCounts, InputThread};
+use crate::input::{self, InputCounts};
+use crate::input_queue::InputQueue;
 use manage::{Command, Manager};
 use publish::{Flags, NewSection, Shared, State, push};
 
@@ -58,6 +60,13 @@ pub const EXIT_NUMBERS: u8 = 7;
 /// Messages the manager may have waiting: the service sends a few at
 /// a time.
 const COMMAND_QUEUE: usize = 64;
+
+/// How long the end waits for the injection thread to release what is held.
+const RELEASE_WAIT: Duration = Duration::from_millis(1_500);
+/// How long the writer has for the last log lines after that.
+const LOG_WAIT: Duration = Duration::from_millis(100);
+// After its own wait the service ends the helper, whatever that is doing.
+const _: () = assert!(RELEASE_WAIT.as_millis() + LOG_WAIT.as_millis() < SHUTDOWN_WAIT as u128);
 
 /// Ends the process at once, from any thread.
 pub fn exit(code: u8) -> ! {
@@ -131,7 +140,7 @@ pub fn main() -> ExitCode {
 
     let geometry = Geometry::default();
     let input_counts = Arc::new(InputCounts::default());
-    let injector = match InputThread::spawn(geometry.clone(), Arc::clone(&input_counts)) {
+    let injector = match input::spawn(geometry.clone(), Arc::clone(&input_counts)) {
         Ok(i) => i,
         Err(e) => {
             error!("input thread: {e}");
@@ -177,8 +186,10 @@ pub fn main() -> ExitCode {
     // a fault the service goes on, and the next helper releases what this one
     // held; released here too, it would be released twice.
     if code == 0 {
-        injector.queue(InputCommand::End);
-        thread::sleep(Duration::from_millis(100));
+        if !injector.end(RELEASE_WAIT) {
+            warn!("ending without the releases: the input thread did not make them in time");
+        }
+        thread::sleep(LOG_WAIT);
     }
     exit(code)
 }
@@ -206,7 +217,7 @@ fn deliver(
     outbox: &Outbox<HelperMessage>,
     heartbeat: &AtomicU64,
     commands: &SyncSender<Command>,
-    injector: &InputThread,
+    injector: &InputQueue,
     shutdown: &mut bool,
 ) -> bool {
     match m {
@@ -243,6 +254,6 @@ fn deliver(
         ServiceMessage::Key { .. }
         | ServiceMessage::Pointer { .. }
         | ServiceMessage::ConnectionClosed { .. }
-        | ServiceMessage::ReleaseAll { .. } => injector.queue(InputCommand::Message(m)),
+        | ServiceMessage::ReleaseAll { .. } => injector.queue(m),
     }
 }

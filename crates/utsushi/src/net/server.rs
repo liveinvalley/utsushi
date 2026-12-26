@@ -81,6 +81,24 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    pub(crate) fn new(config: ServerConfig, bound: Arc<dyn Bound>) -> Self {
+        let trusted: Vec<Source> = config
+            .trusted_sources
+            .iter()
+            .map(|ip| source_of(*ip))
+            .collect();
+        Self {
+            config,
+            bound,
+            stills: Stills::new(),
+            tracker: Mutex::new(FailureTracker::new(trusted.clone())),
+            gates: Mutex::new(HashMap::new()),
+            trusted,
+            epoch: Instant::now(),
+            active: AtomicUsize::new(0),
+        }
+    }
+
     /// Milliseconds since the server started: the clock of the failure tracker.
     pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -175,21 +193,7 @@ pub async fn serve(
             "--log-keys is set: this log contains typed text, including passwords typed into the remote desktop"
         );
     }
-    let trusted: Vec<Source> = config
-        .trusted_sources
-        .iter()
-        .map(|ip| source_of(*ip))
-        .collect();
-    let shared = Arc::new(Shared {
-        config,
-        bound,
-        stills: Stills::new(),
-        tracker: Mutex::new(FailureTracker::new(trusted.clone())),
-        gates: Mutex::new(HashMap::new()),
-        trusted,
-        epoch: Instant::now(),
-        active: AtomicUsize::new(0),
-    });
+    let shared = Arc::new(Shared::new(config, bound));
     let name = shared.config.name.clone();
     // Neither the address nor `max_clients`: both are values of the
     // configuration file.

@@ -171,13 +171,28 @@ impl WinOs {
 }
 
 /// Follows the session list until [`Event::Stop`]; then stops the helpers.
-pub fn run(mut os: WinOs, accepting: Accepting) {
+pub fn run(os: WinOs, accepting: Accepting) {
+    run_with(os, accepting, |watchdog| {
+        thread::Builder::new()
+            .name("watchdog".into())
+            .spawn(watchdog)
+            .map(drop)
+    });
+}
+
+/// `start` starts the watchdog thread.
+fn run_with(
+    mut os: WinOs,
+    accepting: Accepting,
+    start: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+) {
     let watched = os.sessions.watched();
-    if let Err(e) = thread::Builder::new()
-        .name("watchdog".into())
-        .spawn(move || watchdog(&watched))
-    {
-        error!("watchdog thread: {e}");
+    if let Err(e) = start(Box::new(move || watchdog(&watched))) {
+        // The wait for a section's mutex has no time-out because the watchdog
+        // ends a helper that hangs. So no helper is started without it, and the
+        // service stops as a failure.
+        let _ = os.stopped_by.set(format!("watchdog thread: {e}"));
+        return;
     }
     let mut supervisor = Supervisor::new(&mut os, accepting);
     while supervisor.step(&mut os) {}
@@ -459,5 +474,39 @@ fn watchdog(watched: &Watched) {
     loop {
         thread::sleep(Duration::from_secs(1));
         watched.ping();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use utsushi_os::service::status::{Report, Status, StatusOs};
+
+    use super::*;
+
+    struct Accepts;
+
+    impl StatusOs for Accepts {
+        fn report(&mut self, _: Report) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn without_a_watchdog_the_service_stops_as_a_failure() {
+        let (events, received) = mpsc::channel();
+        // So that the test ends if the supervisor runs all the same.
+        events.send(Event::Stop).unwrap();
+        let stopped_by = Arc::new(OnceLock::new());
+        let os = WinOs::new(
+            received,
+            events,
+            PathBuf::from("no-such-helper.exe"),
+            Sessions::new(&[]),
+            Arc::clone(&stopped_by),
+        );
+        let accepting = Status::new(Accepts).running().unwrap();
+        run_with(os, accepting, |_| Err(io::ErrorKind::OutOfMemory.into()));
+        let reason = stopped_by.get().expect("the service stops as a failure");
+        assert!(reason.starts_with("watchdog thread: "), "{reason}");
     }
 }

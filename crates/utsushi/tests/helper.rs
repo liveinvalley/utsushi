@@ -269,7 +269,9 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
     third.drain();
     assert_eq!(others(&third), [ServiceMessage::StartCapture]);
     shows(&mut c, &third.model).await;
-    assert!(first.faults().is_empty() && second.faults().is_empty());
+    // The abandoned mutex: ending the helper that has died changes nothing.
+    assert_eq!(first.faults(), [Fault::NoSection]);
+    assert_eq!(second.faults(), []);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -319,6 +321,20 @@ async fn a_helper_without_a_section_is_ended() {
     let (third, _) = first_publish(&h, 9, 9, 3);
     assert_eq!(second.faults(), [Fault::NoSection]);
     shows(&mut c, &third.model).await;
+}
+
+/// The wait for the mutex fails, and the helper lives. Without its link nobody
+/// follows it, so it is ended, and the next one gets the clients (P3, before
+/// stage 7).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_wait_for_the_mutex_ends_the_helper() {
+    let (h, addr) = harness().await;
+    let (first, _) = first_publish(&h, 8, 8, 1);
+    let mut c = client(addr).await;
+    first.fail_wait();
+    let (second, _) = first_publish(&h, 9, 9, 2);
+    assert_eq!(first.faults(), [Fault::NoSection]);
+    shows(&mut c, &second.model).await;
 }
 
 /// `ReleaseAll` carries what the last helper of the session held, and nothing

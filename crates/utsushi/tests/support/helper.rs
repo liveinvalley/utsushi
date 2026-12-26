@@ -35,8 +35,8 @@ type Registry = Arc<Mutex<HashMap<u64, Arc<Mutex<VecSection>>>>>;
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(0x100);
 
-/// Records why the service ended the helper, and ends it: its link reports
-/// the end, as the process handle would.
+/// Records why the service first ended the helper, as `WinTerminate` does, and
+/// ends it: its link reports the end, as the process handle would.
 pub struct FakeTerminate {
     pub faults: Mutex<Vec<Fault>>,
     inbox: Arc<Inbox<HelperMessage>>,
@@ -49,6 +49,8 @@ struct Owner {
     /// The helper has it; and the helper has ended with it.
     state: Mutex<(bool, bool)>,
     changed: Condvar,
+    /// The next wait fails.
+    fails: AtomicBool,
 }
 
 impl Owner {
@@ -71,6 +73,9 @@ impl Owner {
 
     /// Waits without a time-out, as the service's frame thread does.
     fn wait(&self) -> Wait {
+        if self.fails.swap(false, Ordering::AcqRel) {
+            return Wait::Failed;
+        }
         let mut state = self.state.lock().unwrap();
         while state.0 {
             state = self.changed.wait(state).unwrap();
@@ -85,7 +90,11 @@ impl Owner {
 
 impl Terminate for FakeTerminate {
     fn terminate(&self, fault: Fault) {
-        self.faults.lock().unwrap().push(fault);
+        let mut faults = self.faults.lock().unwrap();
+        if faults.is_empty() {
+            faults.push(fault);
+        }
+        drop(faults);
         self.owner.die();
         self.inbox.end();
     }
@@ -583,6 +592,13 @@ impl FakeHelper {
     /// ping. The signal makes the service's frame thread wait for the mutex.
     pub fn hang(&self) {
         self.owner.hang();
+        self.inbox.signal_frame();
+    }
+
+    /// The service's next wait for the mutex fails, while the helper lives and
+    /// has just published.
+    pub fn fail_wait(&self) {
+        self.owner.fails.store(true, Ordering::Release);
         self.inbox.signal_frame();
     }
 
