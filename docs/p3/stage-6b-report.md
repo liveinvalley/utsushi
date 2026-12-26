@@ -149,6 +149,10 @@ Two promises that only the property tests carried are proved now, in `utsushi-os
 - **Control**: with one failed call allowed, the second of these cannot be proved, as it should be.
 - **The tests find a false failed start too**: a supervisor that sometimes does not try fails all 4 property tests. One that never tries fails 3; the fourth did not end within 110 s.
 
+### What CI showed for the supervisor
+
+Run 51905924082: all five jobs green. The service logs of both runners were read. They show the behaviour of before, and the back-off that is now proved: after the killed helper a new one in about 1 s, after the frozen one in about 2 s, with 4 s announced for the next. The last helper exits 104 ms after `stopping`, with code 0.
+
 ### What it does not say
 
 - To which session a failed call belongs: a start that really failed in one session lets the text accept a false failure in another, in the same turn.
