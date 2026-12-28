@@ -1,6 +1,6 @@
 # P3 session tests, platform B
 
-Machine: as in [P2](../../../p2/results/B/results.md), confirmed by the Owner: Dell XPS 13, arm64, Qualcomm Adreno X1-85, Windows 11 Pro 26H2, build 26300.1625.1, 125 % at 2880×1800, Japanese keyboard (106/109 keys). 2880×1800 at the start of the service, 1366×768 when the first client signed in. · date: 2026-12-26
+Machine: as in [P2](../../../p2/results/B/results.md), confirmed by the Owner: Dell XPS 13, arm64, Qualcomm Adreno X1-85, Windows 11 Pro 26H2, build 26300.1625.1, 125 % at 2880×1800, Japanese keyboard (106/109 keys). 2880×1800 at the start of the service, 1366×768 when the first client signed in. · date: 2026-12-26 · utsushi from CI run 51907983513 (Owner, 2026-12-28)
 Client device: 192.168.1.6, as in P2; TigerVNC viewer; Guacamole in check 2. The RDP connections were started on the same PC as the viewers.
 Sessions: 3 the Owner; 4 (checks 1 and 7) and 5 (checks 2 and 3) `utsushi2` over RDP; 6 and 7 the console while RDP was connected.
 
@@ -22,6 +22,7 @@ The Owner's times for checks 1 and 6 were noted the other way round; the table f
 
 1. **The hold of the black first picture works on B.** Both locks gave a black first picture on `Winlogon`; the viewer showed none. The second hold, 32 ms, is shorter than the 130 to 450 ms expected.
 2. **RDP connections that were not let in.** The sessions of 09:07:46, 09:10:14 and 09:23:28 lived 39, 32 and 57 s, listed as `Connected`, `Rdp`, without a user. Each got a helper, which was ended when the session went. No client was moved to them.
+   *Added in stage 8:* three reconnects of session 4 also had such a session (5) before them, for 6.6, 4.8 and 6.4 s (09:18:02.79, 09:27:32.42, 09:31:13.74). See the [stage 8 report](../../stage-8-report.md), point 1.
 3. **The releases of a move (instruction §3.5).**
    - Windows refused them at the moment of the move: `input was refused` at 09:40:17.17, `refused_inputs=25 retried_releases=8` in the first summary of session 3.
    - It went on refusing them as long as session 3 was disconnected: ten retries in each 10 s, for 3 min 13 s.

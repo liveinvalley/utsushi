@@ -64,6 +64,8 @@ Each record can be split into its own file under `docs/adr/` later.
 - `rdp:active` matches a session without a user too, after 3 s. No new selector, but a sign-in screen opened by someone else would take the clients away from a session in use.
 - A session without a user matches only while no RDP session is disconnected. No time in it, but on a server disconnected sessions stay for long and would hide the sign-in screen.
 
+**Amended (2026-12-28, P3 review).** The 3 s stay. On Windows 11, while another user is at the console, the session of a reconnect lived for 4.8 to 6.6 s (P3, B), so `rdp:signin` can match it. Design §6.1 says so. Considered next to it: 10 s. It would not cover a question at the console that stays open for 30 s, and would show every sign-in screen later.
+
 ---
 
 ## ADR-005: A disconnected RDP session is not shown
@@ -93,6 +95,8 @@ Each record can be split into its own file under `docs/adr/` later.
 - The restart state ends with the session. So the back-off of a session that signs out reaches nobody, and the 3 s window in which a sign-out undoes counted exits stays as it is (measured: 1.1 to 2.85 s on B).
 - One job object for each helper (P2: a job takes processes of one session only).
 - One thread creates all processes.
+
+**Amended (2026-12-28, P3 review).** The 3 s window for a sign-out stays, although sign-outs took up to 9.4 s (B) and 5.3 s (A). The raised delay ended with the session each time, and the one or two helpers started into the ending session did no harm. A longer window would not prevent those starts.
 
 ---
 
