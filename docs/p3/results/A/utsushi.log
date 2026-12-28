@@ -2037,3 +2037,123 @@
 2026-12-28T06:23:59.031092Z  INFO utsushi::os::link: helper process exited helper=1 pid=22380 code=0x0
 2026-12-28T06:23:59.031497Z  INFO utsushi::os::supervisor: helper exited after shutdown helper=1 code=0x0
 2026-12-28T06:23:59.031753Z  INFO utsushi::os::service: stopped
+2026-12-28T06:30:11.269208Z  INFO utsushi::os::service: utsushi service starting version="0.0.0"
+2026-12-28T06:30:11.285039Z  WARN utsushi::os::service: listener "all": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-28T06:30:11.285097Z  WARN utsushi::os::service: listener "primary": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-28T06:30:11.285104Z  WARN utsushi::os::service: listener "second": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-28T06:30:11.287442Z  INFO utsushi::os::service: service process job in_job=true limit_flags=0x1800
+2026-12-28T06:30:11.287689Z  INFO utsushi::os::service: running
+2026-12-28T06:30:11.288776Z  INFO utsushi::os::supervisor: console session console=Some(10) previous=None
+2026-12-28T06:30:11.288802Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=948
+2026-12-28T06:30:11.288810Z  INFO utsushi::os::supervisor: session appeared session=0 state=Disconnected signed_in=false protocol=Unknown
+2026-12-28T06:30:11.288823Z  INFO utsushi::os::supervisor: session appeared session=10 state=Active signed_in=true protocol=Console
+2026-12-28T06:30:11.288923Z  INFO utsushi::sessions::bindings: binding changed listener="all" from=None to=Some(10) selector="console" place=Some(0)
+2026-12-28T06:30:11.288936Z  INFO utsushi::sessions::bindings: binding changed listener="primary" from=None to=Some(10) selector="console" place=Some(0)
+2026-12-28T06:30:11.288942Z  INFO utsushi::sessions::bindings: binding changed listener="second" from=None to=Some(10) selector="console" place=Some(0)
+2026-12-28T06:30:11.289181Z  INFO utsushi::net::server: listening listener="all"
+2026-12-28T06:30:11.289211Z  INFO utsushi::net::server: listening listener="primary"
+2026-12-28T06:30:11.289219Z  INFO utsushi::net::server: listening listener="second"
+2026-12-28T06:30:11.294734Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=true
+2026-12-28T06:30:11.295176Z  INFO utsushi::os::supervisor: helper started helper=1 session=10 pid=15320
+2026-12-28T06:30:11.333911Z  INFO session{id=10}: utsushi::helper::source: helper hello codec_version=3 session_id=10 process_id=15320
+2026-12-28T06:30:11.333984Z  INFO session{id=10}: helper: helper started version=0.0.0 session_id=10 process_id=15320
+2026-12-28T06:30:11.334004Z  INFO session{id=10}: helper: dpi awareness per_monitor_v2=true
+2026-12-28T06:30:11.334339Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:30:11.351133Z  INFO session{id=10}: helper: output number=0 output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080
+2026-12-28T06:30:11.351190Z  INFO session{id=10}: helper: output number=1 output=\\.\DISPLAY2 left=1920 top=0 width=3840 height=2160
+2026-12-28T06:30:11.352319Z  INFO session{id=10}: helper: screen size width=5760 height=2160 arrangement=1 outputs=2
+2026-12-28T06:30:11.352444Z  INFO session{id=10}: utsushi::helper::source: new section generation=1 arrangement=1 width=5760 height=2160
+2026-12-28T06:30:11.352584Z  INFO session{id=10}: helper: section mapped generation=1 width=5760 height=2160 arrangement=1
+2026-12-28T06:30:11.352753Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:30:11.352777Z  INFO session{id=10}: utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-28T06:30:11.352834Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:30:11.388531Z  INFO session{id=10}: helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY2 left=1920 top=0 width=3840 height=2160 rotation=1
+2026-12-28T06:30:11.397577Z  INFO session{id=10}: helper: desktop texture width=3840 height=2160 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-28T06:30:11.421352Z  INFO session{id=10}: helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080 rotation=1
+2026-12-28T06:30:11.444454Z  INFO session{id=10}: helper: desktop texture width=1920 height=1080 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-28T06:30:11.470515Z  INFO session{id=10}: helper: capture back end backend=dxgi number=0
+2026-12-28T06:30:11.470598Z  INFO session{id=10}: utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-28T06:30:11.475791Z  INFO session{id=10}: helper: capture back end backend=dxgi number=1
+2026-12-28T06:30:11.479564Z  INFO session{id=10}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-28T06:30:11.655229Z  INFO session{id=10}: utsushi::net::hub: frame size changed width=5760 height=2160 outputs=2
+2026-12-28T06:30:11.655303Z  INFO session{id=10}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-28T06:30:11.655310Z  INFO session{id=10}: helper: capture paused number=1
+2026-12-28T06:30:11.655315Z  INFO session{id=10}: helper: capture paused number=0
+2026-12-28T06:30:21.294916Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-28T06:30:21.390791Z  INFO session{id=10}: helper: capture summary publishes=2 rects=2 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:30:31.305053Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-28T06:30:41.296351Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-28T06:30:51.301300Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-28T06:31:01.304594Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-28T06:31:11.296445Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-28T06:31:16.540235Z  INFO connection{id=1 peer=192.168.1.6:62710 listener="all"}: utsushi::net::server: connected
+2026-12-28T06:31:16.558073Z  INFO connection{id=1 peer=192.168.1.6:62710 listener="all"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-28T06:31:19.716298Z  INFO connection{id=1 peer=192.168.1.6:62710 listener="all"}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-28T06:31:19.722506Z  WARN session{id=10}: helper: capture error function=(output not at its place) error=DXGI_ERROR_NOT_FOUND number=1
+2026-12-28T06:31:19.750075Z  INFO session{id=10}: helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080 rotation=1
+2026-12-28T06:31:19.771579Z  INFO session{id=10}: helper: output number=0 output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080
+2026-12-28T06:31:19.771625Z  INFO session{id=10}: helper: output number=1 output=\\.\DISPLAY2 left=-3840 top=0 width=3840 height=2160
+2026-12-28T06:31:19.778566Z  INFO session{id=10}: helper: screen size width=5760 height=2160 arrangement=2 outputs=2
+2026-12-28T06:31:19.781739Z  INFO session{id=10}: utsushi::helper::source: new section generation=2 arrangement=2 width=5760 height=2160
+2026-12-28T06:31:19.801101Z  INFO session{id=10}: helper: section mapped generation=2 width=5760 height=2160 arrangement=2
+2026-12-28T06:31:19.801153Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:31:19.801161Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:31:19.812301Z  INFO session{id=10}: helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY2 left=-3840 top=0 width=3840 height=2160 rotation=1
+2026-12-28T06:31:19.826810Z  INFO session{id=10}: helper: desktop texture width=3840 height=2160 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-28T06:31:19.849330Z  INFO session{id=10}: helper: desktop duplication created method=DuplicateOutput1 adapter=Intel(R) Iris(R) Xe Graphics output=\\.\DISPLAY1 left=0 top=0 width=1920 height=1080 rotation=1
+2026-12-28T06:31:19.863977Z  INFO session{id=10}: helper: desktop texture width=1920 height=1080 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-28T06:31:19.881064Z  INFO session{id=10}: helper: capture back end backend=dxgi number=0
+2026-12-28T06:31:19.881147Z  INFO session{id=10}: helper: capture recovered desktop=Default number=0
+2026-12-28T06:31:19.889363Z  INFO session{id=10}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-28T06:31:19.899756Z  INFO session{id=10}: helper: capture back end backend=dxgi number=1
+2026-12-28T06:31:19.899790Z  INFO session{id=10}: helper: capture recovered desktop=Default number=1
+2026-12-28T06:31:20.116963Z  INFO session{id=10}: utsushi::net::hub: frame size changed width=5760 height=2160 outputs=2
+2026-12-28T06:31:20.121806Z  INFO session{id=10}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-28T06:31:21.305071Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-28T06:31:21.765214Z  INFO session{id=10}: helper: capture summary publishes=2 rects=2 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:31:25.368381Z  INFO session{id=10}: helper: attached to the input desktop desktop=Default previous=
+2026-12-28T06:31:31.298709Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=25 dirty_rects=29 move_rects=0 clients=1
+2026-12-28T06:31:31.857083Z  INFO session{id=10}: helper: capture summary publishes=44 rects=52 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:31:41.302220Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=24 dirty_rects=28 move_rects=0 clients=1
+2026-12-28T06:31:41.929990Z  INFO session{id=10}: helper: capture summary publishes=11 rects=11 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:31:51.292230Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=64 dirty_rects=73 move_rects=0 clients=1
+2026-12-28T06:31:52.035271Z  INFO session{id=10}: helper: capture summary publishes=60 rects=67 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:32:01.296412Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=3 dirty_rects=8 move_rects=0 clients=1
+2026-12-28T06:32:02.101416Z  INFO session{id=10}: helper: capture summary publishes=4 rects=8 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:32:11.291390Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=73 dirty_rects=80 move_rects=0 clients=1
+2026-12-28T06:32:12.170759Z  INFO session{id=10}: helper: capture summary publishes=82 rects=90 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:32:21.301415Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=72 dirty_rects=81 move_rects=0 clients=1
+2026-12-28T06:32:22.224991Z  INFO session{id=10}: helper: capture summary publishes=64 rects=71 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:32:31.297190Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-28T06:32:39.706766Z  INFO connection{id=2 peer=192.168.1.6:62715 listener="second"}: utsushi::net::server: connected
+2026-12-28T06:32:39.717651Z  INFO connection{id=2 peer=192.168.1.6:62715 listener="second"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-28T06:32:41.303322Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-28T06:32:43.872424Z  INFO connection{id=2 peer=192.168.1.6:62715 listener="second"}: utsushi::net::handshake: authenticated shared_flag=false
+2026-12-28T06:32:51.301286Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=0 dirty_rects=0 move_rects=0 clients=2
+2026-12-28T06:33:01.324095Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=88 dirty_rects=219 move_rects=0 clients=2
+2026-12-28T06:33:02.486028Z  INFO session{id=10}: helper: capture summary publishes=109 rects=260 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:33:11.301337Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=13 dirty_rects=46 move_rects=0 clients=2
+2026-12-28T06:33:12.548119Z  INFO session{id=10}: helper: capture summary publishes=7 rects=7 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:33:21.303678Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=6 dirty_rects=6 move_rects=0 clients=2
+2026-12-28T06:33:22.632770Z  INFO session{id=10}: helper: capture summary publishes=16 rects=18 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:33:31.296611Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=58 dirty_rects=72 move_rects=0 clients=2
+2026-12-28T06:33:32.654976Z  INFO session{id=10}: helper: capture summary publishes=56 rects=68 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:33:41.300734Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=11 dirty_rects=11 move_rects=0 clients=2
+2026-12-28T06:33:42.709538Z  INFO session{id=10}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:33:51.293035Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=23 dirty_rects=25 move_rects=0 clients=2
+2026-12-28T06:33:52.768676Z  INFO session{id=10}: helper: capture summary publishes=39 rects=58 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:34:01.301918Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=108 dirty_rects=178 move_rects=0 clients=2
+2026-12-28T06:34:02.841414Z  INFO session{id=10}: helper: capture summary publishes=95 rects=145 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:34:11.303490Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=83 dirty_rects=150 move_rects=0 clients=2
+2026-12-28T06:34:12.942584Z  INFO session{id=10}: helper: capture summary publishes=94 rects=153 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:34:21.301598Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=13 dirty_rects=15 move_rects=0 clients=2
+2026-12-28T06:34:23.029210Z  INFO session{id=10}: helper: capture summary publishes=19 rects=21 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:34:31.295591Z  INFO utsushi::sessions::listeners: last 10 s session=10 frames=104 dirty_rects=200 move_rects=0 clients=2
+2026-12-28T06:34:33.051849Z  INFO session{id=10}: helper: capture summary publishes=137 rects=251 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-28T06:34:39.581637Z  INFO utsushi::os::supervisor: stopping
+2026-12-28T06:34:39.581707Z  INFO utsushi::os::supervisor: readings of the session list readings=267 failed=0 mean_us=493 longest_us=2671
+2026-12-28T06:34:39.581906Z  INFO session{id=10}: helper: shutdown
+2026-12-28T06:34:39.691875Z  INFO session{id=10}: utsushi::helper::source: helper ended; the last picture stays
+2026-12-28T06:34:39.692003Z  INFO utsushi::os::link: helper process exited helper=1 pid=15320 code=0x0
+2026-12-28T06:34:39.692065Z  INFO utsushi::os::supervisor: helper exited after shutdown helper=1 code=0x0
+2026-12-28T06:34:39.692219Z  INFO utsushi::os::service: stopped
