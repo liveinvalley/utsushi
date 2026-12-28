@@ -3,7 +3,7 @@
 Date: 2026-12-28. Branch: `p3/stage-8-review`. Role: Architect.
 
 Input: stage reports 1 to 6 and 6b, the results of [B](results/B/results.md), [A](results/A/results.md) and [C](results/C/results.md) with their logs, [specifications.md](specifications.md), [os-constraints.md](../p2/os-constraints.md).
-Output: [design.md](../design.md) Draft 0.5 (§5, §6.1, §11, §12.3, §16, §17); [decisions.md](../decisions.md) with ADR-004 and ADR-006 amended and ADR-020 new; [os-constraints.md](../p2/os-constraints.md) (A2, A5, A9, A10, §2.4, §3.6); the [P4 instruction](../instructions/p4.md); additions to the results of A and B.
+Output: [design.md](../design.md) Draft 0.5 (§5, §6.1, §9, §11, §12, §16, §17); [decisions.md](../decisions.md) with ADR-004, ADR-006, ADR-009 and ADR-010 amended and ADR-020 new; [os-constraints.md](../p2/os-constraints.md) (A2, A5, A9, A10, §2.4, §3.6); the [P4 instruction](../instructions/p4.md); additions to the results of A and B.
 
 ## Verdict
 
@@ -155,7 +155,7 @@ Merging this pull request approves them.
 
 1. P3's exit criteria are met.
 2. The other changes of the design, of ADR-004 and ADR-006, and of os-constraints.
-3. The P4 instruction. **One question in it needs an answer** (its §3.1): is the keyboard mapped in the service, as design §12.1 says, or in the helper (recommended)?
+3. The P4 instruction. Its question about the keyboard was settled on 2026-12-28 by a review and by tests ([keyboard-tests.md](../p4/keyboard-tests.md)): a table without modifier compensation, split between the service and the helper; ADR-009 is amended.
 4. ADR-020: Unicode clipboard text in P4 (decided by the Owner on 2026-12-28), and Guacamole from fixed commits of its branch `patch` (the coming 1.6.2) (decided the same day). Its background section records what the clients support and which fixes guacd has.
 
 ## Not reviewed

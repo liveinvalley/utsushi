@@ -189,7 +189,7 @@ What E adds:
 - While no helper can be started, the kept `ReleaseAll` gets older. If the person at the machine presses and releases one of its keys meanwhile, the release that follows has no press. This was so before for the time until the next start; now for as long as starts fail.
 - Tests: `helper/sink.rs` (kept over two helpers without `Hello`, sent once to one that said it; a full queue does not decide), `utsushi-helper/tests/release.rs` (with the real injector: nothing stays down and nothing is released without a press, for random input).
 
-**A fifth case, found in this comparison, open.** If Windows refuses a release of `ReleaseAll` (`SendInput` inserts fewer), the helper keeps the item as left down, but tries again only when it ends with the service. Until then it stays down. None of A to F changes this. How often `SendInput` refuses right after a start is not known.
+**A fifth case, found in this comparison, closed since.** If Windows refused a release of `ReleaseAll` (`SendInput` inserts fewer), the helper tried again only when it ended with the service. Since P3 a refused release is tried again before the next input and every second (`Injector::release_all`, `retry`).
 
 ## 3. Constraint tables
 
@@ -314,6 +314,8 @@ Added after F16. A call can meet every precondition and still change the system 
 | `SendInput`, a release tried again (P3) | It comes up to a second or more after the first try. If the person at the machine holds the same key by then, it is released for them. | `Injector::retry` | Accepted: the item is one that utsushi pressed; otherwise it stays down | T |
 | `WTSEnumerateSessionsExW`, `WTSQuerySessionInformationW` (P3) | They run on the supervisor thread. No page bounds their time; while one does not return, no helper is started or ended. | `ServiceOs::read_sessions`; `os/sessions.rs` | Measured in CI (P3 stage 5), with two sessions: mean 0.4 ms, longest 1.0 ms (the first reading). `WTSQuerySessionInformationW` is not in these times: no session of a runner is asked. Each stop of the service logs the times. On hardware (P3 stage 7): mean 0.5 to 1.2 ms, longest 28 ms on A, 753 ms on C, and at least 176 ms on B (no summary there) | T |
 | `DuplicateOutput1` for each output (P3) | Takes one of the few duplications of *every* output shown | P3 stage 6 | As above: released while no client is bound | N |
+| `SendInput` with `KEYEVENTF_UNICODE`, IME on (seen on C, 2026-12-28) | The Microsoft IME takes the character into its composition as it is: no romaji, and a space does not convert | Today's mapping of characters | Changed in P4 (ADR-009) | T: [keyboard-tests.md](../p4/keyboard-tests.md) |
+| `SendInput` with the scan code of a Japanese key, where Windows has a US keyboard (seen on C, 2026-12-28) | 0x70 does nothing, 0x29 types a backtick. The virtual keys `VK_IME_ON`, `VK_IME_OFF` and `VK_KANJI` work | Extended Key Event clients | P4 instruction §3.2 | T: as above |
 
 ### 3.7 The session list and rotation (P3)
 

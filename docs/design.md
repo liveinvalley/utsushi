@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §11, §12.3, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -87,7 +87,7 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 
 | Crate | Content | Platform | Verification |
 |---|---|---|---|
-| `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, key mapping function | any | Verus (auth, bounded parsing), Kani, fuzzing |
+| `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, the layout-independent part of the key mapping | any | Verus (auth, bounded parsing), Kani, fuzzing |
 | `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
 | `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Verus, Kani (layout), fuzzing |
 | `utsushi-os` | Decisions about Windows calls, over a trusted interface (ADR-019) | any | Verus |
@@ -255,8 +255,8 @@ Two anonymous pipes, one in each direction, handles inherited. Pipes from `Creat
 
 | Direction | Messages |
 |---|---|
-| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
-| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `Error` |
+| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (a fixed key, or a character with the listener's `keyboard`), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
 
 Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-model/](p1/ipc-model/README.md) shows the deadlock each one removes):
 
@@ -292,24 +292,26 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 ### 12.1 Keyboard (ADR-009)
 
-RFB sends keysyms, not physical keys. Order of handling for each `KeyEvent`:
+RFB sends keysyms, not physical keys. Two paths:
 
-1. **QEMU Extended Key Event present** → inject the scancode as received.
-2. **Keysym found in the layout table** → inject scancode(s), temporarily adjusting Shift/AltGr so that the result matches the keysym, then restore.
-3. **Ctrl, Alt or Win is held** → inject the virtual key (shortcuts take priority).
-4. **Otherwise** → inject as Unicode (`KEYEVENTF_UNICODE`).
+- **QEMU Extended Key Event present** → inject the scancode as received.
+- **Keysym only** (Guacamole). First, in the service: the listener's overrides, the named keysyms, and the debounce of toggling keys. What is left is a character. The helper injects it
+  1. as Unicode (`KEYEVENTF_UNICODE`) on the `Winlogon` desktop, or if no layout can be read;
+  2. as a virtual key while Ctrl, Alt or Win is held (shortcuts);
+  3. as the key of the layout, if that key types the character in the present state of Shift, AltGr and Caps Lock. The IME needs keys: characters sent as Unicode are not taken as romaji ([keyboard-tests.md](p4/keyboard-tests.md));
+  4. else as Unicode. No modifier is ever pressed or released for a character.
 
-- With `keyboard = "auto"` the layout table is **built by the helper from the layout actually active** in the session (and rebuilt when it changes) and sent to the service. Fixed tables (`ja-jp`, `en-us`) are overrides.
-- The mapping is a pure function in `utsushi-rfb`: (keysym, down, client modifier state, session key state, lock state, table) → list of injections.
-- Japanese keys (Hankaku/Zenkaku, Henkan, Muhenkan, Kana, Yen, Ro) are mapped explicitly.
-- Operating assumption: the IME of the server side is used; the client-side IME is off.
+- With `keyboard = "auto"` the helper reads the layout that is active in the session when it injects. Fixed tables (`ja-jp`, `en-us`) are overrides.
+- The first part is a pure function in `utsushi-rfb`, the second one in `utsushi-os` (P4 instruction §3.1 compares the places).
+- The IME is switched with `VK_IME_ON` and `VK_IME_OFF`, which set a state and do not depend on the keyboard that Windows has.
+- Operating assumption: the IME of the server side is used. Text from an IME of the client arrives too, as characters without a key; the server's IME should be off then.
 
 ### 12.2 Input arbiter (ADR-010)
 
 One per session.
 
 - Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
-- Modifier compensation uses the **session-wide** key state, not the sending client's.
+- Whether a modifier is held is asked of the **session**, not of the sending client.
 - A release that Windows refuses is tried again: before the next input, after a desktop switch, and every second while one is left. Refusals were seen at the moment a session leaves the console (P2, B), which is when a rebind releases.
 - What utsushi holds is released on: last holder leaving, desktop switch, rebind, helper restart. Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
 - `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
@@ -351,7 +353,7 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
-| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
+| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
 | Binding evaluation | Verus, property tests | one binding per listener; no binding to a dead session |
 
 Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.

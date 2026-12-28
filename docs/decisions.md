@@ -223,13 +223,27 @@ Each record can be split into its own file under `docs/adr/` later.
 
 Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are ever sent was not measured; they are mapped because the table is cheap and the cost of a wrong guess is one dropped key.
 
+**Amended (2026-12-28, before P4).** Tests on Windows Server 2025 ([docs/p4/keyboard-tests.md](p4/keyboard-tests.md)) and a review of the alternatives change four points:
+
+1. **No modifier compensation.** A character goes as a key of the live layout only if Shift, AltGr and Caps Lock already are as that key needs them; else as Unicode. This replaces the second and the last step of the handling order, and the need for compensation in rule 1 above. The sign-in screen takes Unicode, and symbols typed on a Japanese keyboard arrive right on a US layout.
+2. **The table stays, for the IME.** Characters sent as Unicode enter the composition of the Microsoft IME as they are: `ka` does not become か, and Space does not convert.
+3. **0xff25 maps to `VK_IME_ON`**, not to the Katakana/Hiragana key, whose scan code did nothing on a server with a US keyboard. `VK_IME_ON` and `VK_IME_OFF` set a state; Microsoft documents them for [Japanese keyboards](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime), from Windows 10 version 1903 on. This replaces the second half of rule 2.
+4. **The mapping is split**: overrides, named keysyms and debounce in the service (`utsushi-rfb`), the layout in the helper (`utsushi-os`).
+
+| Alternative | Why not |
+|---|---|
+| No table: P1's mapping with the Japanese keys added | The server's IME cannot be used from Guacamole |
+| The IME of the client, through Guacamole's *text input* | Works without a change of utsushi, but in Edge the text arrives only after one more character |
+| Table with compensation, as decided first | Also right, but a refused input in the middle leaves Shift up, each repeat has to compensate again, and nothing was found that needs it |
+| Scancodes only | Guacamole sends none |
+
 ---
 
 ## ADR-010: Several clients per session: session-wide input arbiter, per-connection CopyRect
 
 **Context.** The OS has one key state per session. Clients differ in speed.
 
-**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Modifier compensation uses session-wide state. CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
+**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Whether a modifier is held is asked of the whole session (ADR-009 no longer compensates). CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
 
 **Consequences.** No stuck keys when a client disappears; no corruption for slow clients.
 
