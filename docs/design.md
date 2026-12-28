@@ -323,7 +323,7 @@ One per session.
   - **Nobody is signed in** (console logon screen): the service calls `SendSAS(FALSE)` itself, without impersonation. This reaches only the physical console, whatever session is meant (P0: B, C), so the service uses it only when the target is the session attached to the console.
   - An RDP session with nobody signed in (logon screen without NLA) cannot receive Ctrl+Alt+Del; the request is logged and dropped.
   - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
-- Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 or, set for a listener, in UTF-8 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
+- Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
 ## 13. Security (ADR-012)
 

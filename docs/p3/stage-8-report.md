@@ -156,7 +156,7 @@ Merging this pull request approves them.
 1. P3's exit criteria are met.
 2. The other changes of the design, of ADR-004 and ADR-006, and of os-constraints.
 3. The P4 instruction. **One question in it needs an answer** (its §3.1): is the keyboard mapped in the service, as design §12.1 says, or in the helper (recommended)?
-4. ADR-020: Unicode clipboard text in P4 (decided by the Owner on 2026-12-28), and with it the setting `plain_clipboard_encoding` for Guacamole 1.6.0.
+4. ADR-020: Unicode clipboard text in P4 (decided by the Owner on 2026-12-28), and Guacamole from a fixed commit of `main` (decided the same day). Its background section records what the clients support and which fixes guacd has.
 
 ## Not reviewed
 

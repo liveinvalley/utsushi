@@ -406,18 +406,49 @@ The formal text of these is written in P3 stage 1 and approved there (ADR-015).
 
 ## ADR-020: Unicode clipboard text
 
-Status: Accepted (2026-12-28) for Unicode in P4; `plain_clipboard_encoding` with the approval of the P4 instruction.
+Status: Accepted (2026-12-28).
 
-**Context.** `ServerCutText` and `ClientCutText` carry Latin-1 only (RFC 6143). The Owner needs to copy Japanese text.
+**Context.** `ServerCutText` and `ClientCutText` carry Latin-1 only (RFC 6143). The Owner needs to copy Japanese text, above all through Guacamole.
 
-**Decision.** The Extended Clipboard pseudo-encoding of the community specification, for the format *text* only. For clients without it, a listener can be set to UTF-8 in the plain messages (`plain_clipboard_encoding`, default `latin1`).
+**Decision.**
 
-**Consequences.** New messages in the proved parser. zlib comes in P4, not P5, with a limit on what is unpacked. TigerVNC and noVNC need no setting. Guacamole 1.6.0 has no Extended Clipboard; it needs its `clipboard-encoding` and the listener set to UTF-8.
+1. The Extended Clipboard pseudo-encoding of the community specification, for the format *text* only. The messages of RFC 6143 stay Latin-1, with no setting to change that.
+2. Guacamole is used and tested with guacd built from a fixed commit of `main`, not from a release: [`428b402331b80074d37c1c32056f4a6993365885`](https://github.com/apache/guacamole-server/commit/428b402331b80074d37c1c32056f4a6993365885) (2026-12-28). Another commit is a change of this ADR.
+
+**Consequences.** New messages in the proved parser. zlib comes in P4, not P5, with a limit on what is unpacked. TigerVNC, noVNC and the fixed guacd need no setting for Unicode. Clients without the extension, Guacamole 1.6.0 among them, copy Latin-1 only.
+
+The commit alone does not fix the whole build. The Dockerfile of guacamole-server takes the newest version tag of libvncclient, so the build also sets `WITH_LIBVNCCLIENT=LibVNCServer-0.9.15`. With an older one guacd still builds, but without the extension; the output of `configure` shows it (`checking for rfbClient.GotXCutTextUTF8`).
+
+**Background: the clients (2026-12-28).** From release notes, change lists, issues and commit histories; nothing was tried here.
+
+| Client | Extended Clipboard |
+|---|---|
+| TigerVNC | Yes; Unicode clipboard since 1.10.0. B's viewer is 1.16.2. |
+| noVNC | Yes; since 1.2.0 by a statement of a maintainer |
+| Guacamole 1.6.0 (latest release) | No |
+| Guacamole `main` | Yes; see below |
+| UltraVNC | Its list of changes names it; from which version is not known |
+| TightVNC | No; it has an extension of its own (2.8.53), so Latin-1 with utsushi |
+| RealVNC Viewer, Remmina | Nothing certain found |
+
+**Background: Guacamole.** 1.6.1 and 1.6.2 are not released; the columns show their branches `staging/1.6.1` and `patch`.
+
+| Change of guacamole-server | 1.6.0 | 1.6.1 | 1.6.2 | Fixed commit |
+|---|---|---|---|---|
+| [GUACAMOLE-2268](https://issues.apache.org/jira/browse/GUACAMOLE-2268) (#668, #671): uses the Extended Clipboard, with libvncclient 0.9.15 or later | – | yes | yes | yes |
+| [GUACAMOLE-2365](https://issues.apache.org/jira/browse/GUACAMOLE-2365) (#744): sends by the extension whatever `clipboard-encoding` says | – | – | yes | yes |
+| [GUACAMOLE-2364](https://issues.apache.org/jira/browse/GUACAMOLE-2364) (#743): removes the final null and the CR of CR LF from a received text | – | – | yes | yes |
+| [GUACAMOLE-2270](https://issues.apache.org/jira/browse/GUACAMOLE-2270) (#689): deadlock in guacd | – | yes | yes | yes |
+| [GUACAMOLE-2118](https://issues.apache.org/jira/browse/GUACAMOLE-2118) (#693, #699, #715): connections that hang now and then after the step from 1.5.5 to 1.6.0 | – | yes | yes | yes |
+
+- **Clipboard in 1.6.1**: it sends by the extension only with `clipboard-encoding` set to `UTF-8`. With the default, `ISO8859-1`, Japanese text arrives as `?`. Receiving does not depend on the setting.
+- **The deadlock** (GUACAMOLE-2270) needs somebody to join a connection while guacd ends a frame: two threads take the same two locks in opposite orders. From then on the viewers get no more picture, and see a black screen. It happens inside guacd, whatever the VNC server does. In a test of utsushi with a shared connection it would look like a fault of utsushi, which is a second reason not to test with 1.6.0.
 
 **Alternatives.**
 
 | Alternative | Why not |
 |---|---|
 | Latin-1 only in P4, Unicode in P5 | Less work in P4, but no Japanese text until P5 |
-| The extension alone | Simplest that follows the specifications, but no Japanese text with Guacamole until its next releases |
-| UTF-8 in the plain messages alone | No zlib and no new messages, but every client must be set to it, and TigerVNC and noVNC keep to Latin-1 there |
+| In addition a setting for UTF-8 in the messages of RFC 6143 (`plain_clipboard_encoding`) | It would serve Guacamole 1.6.0 only, breaks the RFC, and must be set at both ends. Not needed with the fixed commit. |
+| UTF-8 in those messages alone | No zlib and no new messages, but every client must be set to it, and TigerVNC and noVNC keep to Latin-1 there |
+| Waiting for 1.6.2 | A release instead of a commit, but its date is not known. It is the natural next step once it is out. |
