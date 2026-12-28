@@ -169,7 +169,7 @@ An ordered list of selectors; the first one that matches a session wins.
 
 `["rdp:active", "rdp:signin", "console"]` also shows the sign-in screen of an RDP session, and does not leave a session in use for one that is only being signed in to. The 3 s keep out the session that a reconnect creates for about a second (§5).
 
-**On client editions `rdp:signin` can show a session that nobody can sign in to yet.** If another user is at the console, Windows asks there whether to let the RDP user in, and the RDP session waits without a user, longer than 3 s (P3, B). A `follow` listener with `rdp:signin` before `console` then leaves the console while the question is open there. The selector is meant for servers.
+**On client editions `rdp:signin` can match the session of a reconnect.** While another user was at the console, that session stayed without a user for longer than 3 s (P3, B); most likely it waits until the question at the console, whether to let the RDP user in, is answered. By this rule a `follow` listener with `rdp:signin` before `console` would then leave the console while the question is open there; this was not run. The selector is meant for servers.
 
 A disconnected RDP session matches nothing (ADR-005). If no selector matches, clients keep their connection and see a placeholder frame.
 
@@ -461,7 +461,7 @@ New open items from P2:
 
 New open items from P3:
 
-17. One helper of 17 on B logged that it was not per-monitor DPI aware, although the manifest says so; `DuplicateOutput1` worked in it all the same (os-constraints A9). The cause is not known. P4 sets the awareness explicitly and logs it before and after.
+17. One helper of 17 on B logged that it was not per-monitor DPI aware, although the manifest says so; `DuplicateOutput1` worked in it all the same (os-constraints A9). The cause is not known. P4 sets the awareness for each thread and logs it before and after.
 18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start.
 19. For P5, before the other encodings are added:
     - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for.

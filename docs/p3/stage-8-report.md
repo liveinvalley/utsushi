@@ -62,9 +62,9 @@ The design says that this session lives for about a second (P0, C, with FreeRDP)
 | C, check 12 | 3, and 2 others | None seen |
 | **B** | 3, of `utsushi2` while the Owner was at the console | **6.6 s** (09:18:02.79), **4.8 s** (09:27:32.42), **6.4 s** (09:31:13.74); then session 4 came back |
 
-Windows 11 asks at the machine whether to let the other user in, and goes on by itself after about 30 s. The session most likely waits for that answer; the log does not say so. The three sessions of B's note 2 lived 32 to 57 s in the same state.
+Windows 11 asks at the machine whether to let the other user in, and goes on by itself after about 30 s. The session most likely waits for that answer; the log does not say so. It fits that the fourth reconnect on B (09:43:01, session 5), when nobody was signed in at the console, had no such session. The three sessions of B's note 2 lived 32 to 57 s in the same state.
 
-No listener of B had `rdp:signin`. With `["rdp:active", "rdp:signin", "console"]` its clients would have gone to this session after 3 s, and then on. During that time they would not see the console, where the question is asked.
+No listener of B had `rdp:signin`. By the rule of the selector (not seen), with `["rdp:active", "rdp:signin", "console"]` its clients would have gone to this session after 3 s, and then on. During that time they would not see the console, where the question is asked.
 
 | Way | Result |
 |---|---|
@@ -94,14 +94,16 @@ One helper of 17 on B (helper 9, 09:27:32), none on A or C. What the log adds to
 - **`DuplicateOutput1` worked in it** (09:27:33.33). A9 takes PerMonitorV2 as needed for that call. Either it is not needed, or the value was wrong or changed afterwards: only the main thread reads it, once, at the start.
 - A single output at 1280×720; no line about a frame that is not at its place. So no harm, but also no test of A5 without the awareness.
 
-**Chosen: P4 logs the value, sets the awareness explicitly, and logs the value again.** That gives a second reading if it recurs, and removes the reliance on the manifest. Next to it: log only, or leave it.
+The page of `DuplicateOutput1` says nothing about DPI awareness either.
+
+**Chosen: P4 logs the value, sets the awareness explicitly, and logs the value again.** It is set for each thread (`SetThreadDpiAwarenessContext`): the call for the whole process fails if the manifest has set it already. That gives a second reading if it recurs, and corrects the threads that need it. Next to it: log only, or leave it.
 
 ### 4. The supervisor waits for Windows
 
 - **A, 10:05:56**: 3.5 s between `listening` and `helper created`. The same program started again in 8 ms at 10:36:13. A new build took 0.12 s for its first start.
 - **C**: one reading of the session list took 753 ms. Those that found a change took 205 ms at most.
 
-In that time the one supervisor thread does nothing else: no reading, no start in another session. The proof of L-8 speaks of the clock at the calls and does not bound how long a call takes (ADR-019, "Real time"). So "never older than 1 s" was not true on the wall clock for these 3.5 s. The watchdog and the connections have their own threads.
+From the code, not the log: in that time the one supervisor thread does nothing else, no reading and no start in another session. The proof of L-8 speaks of the clock at the calls and does not bound how long a call takes (ADR-019, "Real time"). So "never older than 1 s" was not true on the wall clock for these 3.5 s. The watchdog and the connections have their own threads.
 
 The cause of the 3.5 s is not known. The log has no line between the two, so it does not even say which call it was.
 

@@ -64,7 +64,7 @@ Each record can be split into its own file under `docs/adr/` later.
 - `rdp:active` matches a session without a user too, after 3 s. No new selector, but a sign-in screen opened by someone else would take the clients away from a session in use.
 - A session without a user matches only while no RDP session is disconnected. No time in it, but on a server disconnected sessions stay for long and would hide the sign-in screen.
 
-**Amended (2026-12-28, P3 review).** The 3 s stay. On Windows 11, while another user is at the console, the session of a reconnect lived for 4.8 to 6.6 s (P3, B), so `rdp:signin` can match it. Design §6.1 says so. Considered next to it: 10 s. It would not cover a question at the console that stays open for 30 s, and would show every sign-in screen later.
+**Amended (2026-12-28, P3 review).** The 3 s stay. On Windows 11, while another user is at the console, the session of a reconnect lived for 4.8 to 6.6 s (P3, B), so by its rule `rdp:signin` would match it (not run). Design §6.1 says so. Considered next to it: 10 s. It would not cover a question at the console that stays open for 30 s, and would show every sign-in screen later.
 
 ---
 
