@@ -263,7 +263,7 @@ If A has the second monitor, do section 5 now. Go on with section 6, then remove
 
 1. Deploy the stack of [tools/p0-ec2](../../tools/p0-ec2/README.md): `./run.sh deploy`. Its account `probe` is an administrator with a generated password, which `aws secretsmanager get-secret-value --secret-id <SecretArn> --query SecretString --output text` prints.
 2. In the EC2 console add two inbound rules to the security group of the Windows instance, both with the source **My IP**: TCP 3389, and TCP 5901-5903. **Never `0.0.0.0/0`.** They go away with the stack.
-3. `<ip>` is the instance's public IPv4 address. Connect: `mstsc /v:<ip> /w:1280 /h:720`, as `probe`. This is window 1.
+3. `<ip>` is the instance's public IPv4 address. Connect: `mstsc /v:<ip> /w:1280 /h:720`, as `probe`. This is window 1. If the client reports `0x3000008` and the server has no record of the connection, the client may be set to use an RD Gateway: connect with a file as in check 14, step 3, with the user name and without the line `enablecredsspsupport`.
 4. Copy `utsushi.exe` and `utsushi-helper.exe` of the artefact `utsushi-x64` through the clipboard of the RDP window to the `Downloads` folder.
 5. In a Command Prompt as administrator, with a test VNC password for `test1234`, and a throwaway password for `<password>` that the server's rules accept (8 characters or more, three kinds):
 
@@ -364,6 +364,8 @@ Log: as check 4, in `session{id=<p>}`. If there is no `capture error` at all, th
    > "%TEMP%\signin.rdp" (
    echo full address:s:<ip>
    echo enablecredsspsupport:i:0
+   echo gatewayusagemethod:i:0
+   echo gatewayprofileusagemethod:i:1
    echo screen mode id:i:1
    echo desktopwidth:i:1280
    echo desktopheight:i:720
