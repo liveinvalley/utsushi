@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §11, §12.3, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -281,7 +281,7 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 - Protocol 3.8 (3.3/3.7 accepted for compatibility).
 - Security type: VNC Authentication only.
-- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, pointer position where the client supports it.
+- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020), pointer position where the client supports it.
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
 - **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
@@ -323,7 +323,7 @@ One per session.
   - **Nobody is signed in** (console logon screen): the service calls `SendSAS(FALSE)` itself, without impersonation. This reaches only the physical console, whatever session is meant (P0: B, C), so the service uses it only when the target is the session attached to the console.
   - An RDP session with nobody signed in (logon screen without NLA) cannot receive Ctrl+Alt+Del; the request is logged and dropped.
   - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
-- Clipboard: text only (`ServerCutText` / `ClientCutText`). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
+- Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 or, set for a listener, in UTF-8 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
 ## 13. Security (ADR-012)
 

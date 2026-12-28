@@ -401,3 +401,23 @@ Status: Accepted (2026-12-25, the Owner's approval of pull request #50).
 The formal text of these is written in P3 stage 1 and approved there (ADR-015).
 
 **Not adopted now: way F** (the helper counts the inputs it carried out in shared memory; os-constraints §2.6). It is the only way that covers a helper that hangs with input on its way. It changes `create_suspended`, `Record` and the theorem of H-1, which P4 rewrites for the input arbiter. P4 compares it there. No helper has hung on hardware.
+
+---
+
+## ADR-020: Unicode clipboard text
+
+Status: Accepted (2026-12-28) for Unicode in P4; `plain_clipboard_encoding` with the approval of the P4 instruction.
+
+**Context.** `ServerCutText` and `ClientCutText` carry Latin-1 only (RFC 6143). The Owner needs to copy Japanese text.
+
+**Decision.** The Extended Clipboard pseudo-encoding of the community specification, for the format *text* only. For clients without it, a listener can be set to UTF-8 in the plain messages (`plain_clipboard_encoding`, default `latin1`).
+
+**Consequences.** New messages in the proved parser. zlib comes in P4, not P5, with a limit on what is unpacked. TigerVNC and noVNC need no setting. Guacamole 1.6.0 has no Extended Clipboard; it needs its `clipboard-encoding` and the listener set to UTF-8.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Latin-1 only in P4, Unicode in P5 | Less work in P4, but no Japanese text until P5 |
+| The extension alone | Simplest that follows the specifications, but no Japanese text with Guacamole until its next releases |
+| UTF-8 in the plain messages alone | No zlib and no new messages, but every client must be set to it, and TigerVNC and noVNC keep to Latin-1 there |
