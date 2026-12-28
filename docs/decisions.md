@@ -64,6 +64,8 @@ Each record can be split into its own file under `docs/adr/` later.
 - `rdp:active` matches a session without a user too, after 3 s. No new selector, but a sign-in screen opened by someone else would take the clients away from a session in use.
 - A session without a user matches only while no RDP session is disconnected. No time in it, but on a server disconnected sessions stay for long and would hide the sign-in screen.
 
+**Amended (2026-12-28, P3 review).** The 3 s stay. On Windows 11, while another user is at the console, the session of a reconnect lived for 4.8 to 6.6 s (P3, B), so by its rule `rdp:signin` would match it (not run). Design §6.1 says so. Considered next to it: 10 s. It would not cover a question at the console that stays open for 30 s, and would show every sign-in screen later.
+
 ---
 
 ## ADR-005: A disconnected RDP session is not shown
@@ -93,6 +95,8 @@ Each record can be split into its own file under `docs/adr/` later.
 - The restart state ends with the session. So the back-off of a session that signs out reaches nobody, and the 3 s window in which a sign-out undoes counted exits stays as it is (measured: 1.1 to 2.85 s on B).
 - One job object for each helper (P2: a job takes processes of one session only).
 - One thread creates all processes.
+
+**Amended (2026-12-28, P3 review).** The 3 s window for a sign-out stays, although sign-outs took up to 9.4 s (B) and 5.3 s (A). The raised delay ended with the session each time, and the one or two helpers started into the ending session did no harm. A longer window would not prevent those starts.
 
 ---
 
@@ -219,13 +223,27 @@ Each record can be split into its own file under `docs/adr/` later.
 
 Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are ever sent was not measured; they are mapped because the table is cheap and the cost of a wrong guess is one dropped key.
 
+**Amended (2026-12-28, before P4).** Tests on Windows Server 2025 ([docs/p4/keyboard-tests.md](p4/keyboard-tests.md)) and a review of the alternatives change four points:
+
+1. **No modifier compensation.** A character goes as a key of the live layout only if Shift, AltGr and Caps Lock already are as that key needs them; else as Unicode. This replaces the second and the last step of the handling order, and the need for compensation in rule 1 above. The sign-in screen takes Unicode, and symbols typed on a Japanese keyboard arrive right on a US layout.
+2. **The table stays, for the IME.** Characters sent as Unicode enter the composition of the Microsoft IME as they are: `ka` does not become か, and Space does not convert.
+3. **0xff25 maps to `VK_IME_ON`**, not to the Katakana/Hiragana key, whose scan code did nothing on a server with a US keyboard. `VK_IME_ON` and `VK_IME_OFF` set a state; Microsoft documents them for [Japanese keyboards](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime), from Windows 10 version 1903 on. This replaces the second half of rule 2.
+4. **The mapping is split**: overrides, named keysyms and debounce in the service (`utsushi-rfb`), the layout in the helper (`utsushi-os`).
+
+| Alternative | Why not |
+|---|---|
+| No table: P1's mapping with the Japanese keys added | The server's IME cannot be used from Guacamole |
+| The IME of the client, through Guacamole's *text input* | Works without a change of utsushi, but in Edge the text arrives only after one more character |
+| Table with compensation, as decided first | Also right, but a refused input in the middle leaves Shift up, each repeat has to compensate again, and nothing was found that needs it |
+| Scancodes only | Guacamole sends none |
+
 ---
 
 ## ADR-010: Several clients per session: session-wide input arbiter, per-connection CopyRect
 
 **Context.** The OS has one key state per session. Clients differ in speed.
 
-**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Modifier compensation uses session-wide state. CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
+**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Whether a modifier is held is asked of the whole session (ADR-009 no longer compensates). CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
 
 **Consequences.** No stuck keys when a client disappears; no corruption for slow clients.
 
@@ -397,3 +415,59 @@ Status: Accepted (2026-12-25, the Owner's approval of pull request #50).
 The formal text of these is written in P3 stage 1 and approved there (ADR-015).
 
 **Not adopted now: way F** (the helper counts the inputs it carried out in shared memory; os-constraints §2.6). It is the only way that covers a helper that hangs with input on its way. It changes `create_suspended`, `Record` and the theorem of H-1, which P4 rewrites for the input arbiter. P4 compares it there. No helper has hung on hardware.
+
+---
+
+## ADR-020: Unicode clipboard text
+
+Status: Accepted (2026-12-28).
+
+**Context.** `ServerCutText` and `ClientCutText` carry Latin-1 only (RFC 6143). The Owner needs to copy Japanese text, above all through Guacamole.
+
+**Decision.**
+
+1. The Extended Clipboard pseudo-encoding of the community specification, for the format *text* only. The messages of RFC 6143 stay Latin-1, with no setting to change that.
+2. Guacamole is used and tested from fixed commits of its branch `patch`, which becomes 1.6.2, not from a release. Another commit is a change of this ADR.
+   - guacd (guacamole-server): [`8e9609e1dc15ff847f571a159e44398b59306a1f`](https://github.com/apache/guacamole-server/commit/8e9609e1dc15ff847f571a159e44398b59306a1f) (2026-12-28)
+   - the web application (guacamole-client): [`b07bd5176e48a133335c2950f3a09e1aefe4150f`](https://github.com/apache/guacamole-client/commit/b07bd5176e48a133335c2950f3a09e1aefe4150f) (2026-12-11)
+
+**Consequences.** New messages in the proved parser. zlib comes in P4, not P5, with a limit on what is unpacked. TigerVNC, noVNC and the fixed guacd need no setting for Unicode. Clients without the extension, Guacamole 1.6.0 among them, copy Latin-1 only.
+
+The version that the source of guacd names is no help: it is 1.6.1 on `patch` and on `main` alike. So records name the commit.
+
+The commit alone does not fix the whole build. The Dockerfile of guacamole-server takes the newest version tag of libvncclient, so the build also sets `WITH_LIBVNCCLIENT=LibVNCServer-0.9.15`. With an older one guacd still builds, but without the extension; the output of `configure` shows it (`checking for rfbClient.GotXCutTextUTF8`).
+
+**Background: the clients (2026-12-28).** From release notes, change lists, issues and commit histories; nothing was tried here.
+
+| Client | Extended Clipboard |
+|---|---|
+| TigerVNC | Yes; Unicode clipboard since 1.10.0. B's viewer is 1.16.2. |
+| noVNC | Yes; since 1.2.0 by a statement of a maintainer |
+| Guacamole 1.6.0 (latest release) | No |
+| Guacamole, the fixed commit | Yes; see below |
+| UltraVNC | Its list of changes names it; from which version is not known |
+| TightVNC | No; it has an extension of its own (2.8.53), so Latin-1 with utsushi |
+| RealVNC Viewer, Remmina | Nothing certain found |
+
+**Background: Guacamole.** 1.6.1 and 1.6.2 are not released; the columns show their branches `staging/1.6.1` and `patch`. The fixed commit is on `patch`. `main`, which becomes 1.7.0, has all five changes too.
+
+| Change of guacamole-server | 1.6.0 | 1.6.1 | 1.6.2 |
+|---|---|---|---|
+| [GUACAMOLE-2268](https://issues.apache.org/jira/browse/GUACAMOLE-2268) (#668, #671): uses the Extended Clipboard, with libvncclient 0.9.15 or later | – | yes | yes |
+| [GUACAMOLE-2365](https://issues.apache.org/jira/browse/GUACAMOLE-2365) (#744): sends by the extension whatever `clipboard-encoding` says | – | – | yes |
+| [GUACAMOLE-2364](https://issues.apache.org/jira/browse/GUACAMOLE-2364) (#743): removes the final null and the CR of CR LF from a received text | – | – | yes |
+| [GUACAMOLE-2270](https://issues.apache.org/jira/browse/GUACAMOLE-2270) (#689): deadlock in guacd | – | yes | yes |
+| [GUACAMOLE-2118](https://issues.apache.org/jira/browse/GUACAMOLE-2118) (#693, #699, #715): connections that hang now and then after the step from 1.5.5 to 1.6.0 | – | yes | yes |
+
+- **Clipboard in 1.6.1**: it sends by the extension only with `clipboard-encoding` set to `UTF-8`. With the default, `ISO8859-1`, Japanese text arrives as `?`. Receiving does not depend on the setting.
+- **The deadlock** (GUACAMOLE-2270) needs somebody to join a connection while guacd ends a frame: two threads take the same two locks in opposite orders. From then on the viewers get no more picture, and see a black screen. It happens inside guacd, whatever the VNC server does. In a test of utsushi with a shared connection it would look like a fault of utsushi, which is a second reason not to test with 1.6.0.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Latin-1 only in P4, Unicode in P5 | Less work in P4, but no Japanese text until P5 |
+| In addition a setting for UTF-8 in the messages of RFC 6143 (`plain_clipboard_encoding`) | It would serve Guacamole 1.6.0 only, breaks the RFC, and must be set at both ends. Not needed with the fixed commit. |
+| UTF-8 in those messages alone | No zlib and no new messages, but every client must be set to it, and TigerVNC and noVNC keep to Latin-1 there |
+| guacd from `main` (`428b4023` was compared) | The code for VNC is the same. `main` adds much that is not needed here (SPICE, serial lines, USB redirection), and the way back to a release is longer. Of what only `main` has, GUACAMOLE-2337 touches VNC too: updates can cover more than they need; the picture is not affected. |
+| Waiting for 1.6.2 | A release instead of a commit, but its date is not known. It is the natural next step once it is out. |

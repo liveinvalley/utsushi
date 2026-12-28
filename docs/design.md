@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -87,7 +87,7 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 
 | Crate | Content | Platform | Verification |
 |---|---|---|---|
-| `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, key mapping function | any | Verus (auth, bounded parsing), Kani, fuzzing |
+| `utsushi-rfb` | RFB message parsing/serialising, handshake and authentication state machine, the layout-independent part of the key mapping | any | Verus (auth, bounded parsing), Kani, fuzzing |
 | `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
 | `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Verus, Kani (layout), fuzzing |
 | `utsushi-os` | Decisions about Windows calls, over a trusted interface (ADR-019) | any | Verus |
@@ -116,7 +116,7 @@ Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build
   - The service sends `Ping` every second. `Pong` carries a counter that only the helper's capture thread advances, at least once a second in every state.
   - A watchdog thread of the service terminates a helper whose counter has not advanced over 5 pings. The watchdog never waits on the mutex, a queue or a pipe.
 - A helper does not survive the sign-out of its session (P0: exit code `0x40010004` on A, B and C). An exit after a logoff notification for that session is expected: it does not count toward back-off, and the next helper is started for whatever session then exists. The exit usually comes before the notification (P2, B): [p2/specifications.md](p2/specifications.md) §6 says how both orders are handled.
-- Sessions can be short-lived: an RDP reconnect creates a session that is joined to the existing one and ends within about a second (P0, C). A helper that fails to start, or exits, because its session has ended is not an error and does not count toward back-off.
+- Sessions can be short-lived: an RDP reconnect creates a session that is joined to the existing one and ends within about a second (P0, C, with FreeRDP; not seen with the Microsoft client in P3). On Windows 11, while another user was at the console, it lived for 4.8 to 6.6 s (P3, B). A helper that fails to start, or exits, because its session has ended is not an error and does not count toward back-off.
 - The session kind (console / RDP) is recorded while the session is connected. A disconnected session reports the console protocol type (P0, B); it matches no selector anyway (ADR-005).
 - Whether a session is locked comes from the WTS lock and unlock notifications, never from the name of the input desktop: the console lock screen of Windows Server 2025 keeps `Default` as the input desktop (P0, C).
 
@@ -168,6 +168,8 @@ An ordered list of selectors; the first one that matches a session wins.
 | `session=<id>` | that session id |
 
 `["rdp:active", "rdp:signin", "console"]` also shows the sign-in screen of an RDP session, and does not leave a session in use for one that is only being signed in to. The 3 s keep out the session that a reconnect creates for about a second (§5).
+
+**On client editions `rdp:signin` can match the session of a reconnect.** While another user was at the console, that session stayed without a user for longer than 3 s (P3, B); most likely it waits until the question at the console, whether to let the RDP user in, is answered. By this rule a `follow` listener with `rdp:signin` before `console` would then leave the console while the question is open there; this was not run. The selector is meant for servers.
 
 A disconnected RDP session matches nothing (ADR-005). If no selector matches, clients keep their connection and see a placeholder frame.
 
@@ -253,8 +255,8 @@ Two anonymous pipes, one in each direction, handles inherited. Pipes from `Creat
 
 | Direction | Messages |
 |---|---|
-| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `KeyboardLayout` (mapping table), `Error` |
-| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (scancode/VK/Unicode, flags), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+| helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `Error` |
+| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (a fixed key, or a character with the listener's `keyboard`), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
 
 Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-model/](p1/ipc-model/README.md) shows the deadlock each one removes):
 
@@ -279,7 +281,7 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 - Protocol 3.8 (3.3/3.7 accepted for compatibility).
 - Security type: VNC Authentication only.
-- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, pointer position where the client supports it.
+- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020), pointer position where the client supports it.
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
 - **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
@@ -290,24 +292,26 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 ### 12.1 Keyboard (ADR-009)
 
-RFB sends keysyms, not physical keys. Order of handling for each `KeyEvent`:
+RFB sends keysyms, not physical keys. Two paths:
 
-1. **QEMU Extended Key Event present** → inject the scancode as received.
-2. **Keysym found in the layout table** → inject scancode(s), temporarily adjusting Shift/AltGr so that the result matches the keysym, then restore.
-3. **Ctrl, Alt or Win is held** → inject the virtual key (shortcuts take priority).
-4. **Otherwise** → inject as Unicode (`KEYEVENTF_UNICODE`).
+- **QEMU Extended Key Event present** → inject the scancode as received.
+- **Keysym only** (Guacamole). First, in the service: the listener's overrides, the named keysyms, and the debounce of toggling keys. What is left is a character. The helper injects it
+  1. as Unicode (`KEYEVENTF_UNICODE`) on the `Winlogon` desktop, or if no layout can be read;
+  2. as a virtual key while Ctrl, Alt or Win is held (shortcuts);
+  3. as the key of the layout, if that key types the character in the present state of Shift, AltGr and Caps Lock. The IME needs keys: characters sent as Unicode are not taken as romaji ([keyboard-tests.md](p4/keyboard-tests.md));
+  4. else as Unicode. No modifier is ever pressed or released for a character.
 
-- With `keyboard = "auto"` the layout table is **built by the helper from the layout actually active** in the session (and rebuilt when it changes) and sent to the service. Fixed tables (`ja-jp`, `en-us`) are overrides.
-- The mapping is a pure function in `utsushi-rfb`: (keysym, down, client modifier state, session key state, lock state, table) → list of injections.
-- Japanese keys (Hankaku/Zenkaku, Henkan, Muhenkan, Kana, Yen, Ro) are mapped explicitly.
-- Operating assumption: the IME of the server side is used; the client-side IME is off.
+- With `keyboard = "auto"` the helper reads the layout that is active in the session when it injects. Fixed tables (`ja-jp`, `en-us`) are overrides.
+- The first part is a pure function in `utsushi-rfb`, the second one in `utsushi-os` (P4 instruction §3.1 compares the places).
+- The IME is switched with `VK_IME_ON` and `VK_IME_OFF`, which set a state and do not depend on the keyboard that Windows has.
+- Operating assumption: the IME of the server side is used. Text from an IME of the client arrives too, as characters without a key; the server's IME should be off then.
 
 ### 12.2 Input arbiter (ADR-010)
 
 One per session.
 
 - Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
-- Modifier compensation uses the **session-wide** key state, not the sending client's.
+- Whether a modifier is held is asked of the **session**, not of the sending client.
 - A release that Windows refuses is tried again: before the next input, after a desktop switch, and every second while one is left. Refusals were seen at the moment a session leaves the console (P2, B), which is when a rebind releases.
 - What utsushi holds is released on: last holder leaving, desktop switch, rebind, helper restart. Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
 - `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
@@ -321,7 +325,7 @@ One per session.
   - **Nobody is signed in** (console logon screen): the service calls `SendSAS(FALSE)` itself, without impersonation. This reaches only the physical console, whatever session is meant (P0: B, C), so the service uses it only when the target is the session attached to the console.
   - An RDP session with nobody signed in (logon screen without NLA) cannot receive Ctrl+Alt+Del; the request is logged and dropped.
   - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
-- Clipboard: text only (`ServerCutText` / `ClientCutText`). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
+- Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
 ## 13. Security (ADR-012)
 
@@ -349,7 +353,7 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
-| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; modifiers restored after compensation; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
+| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
 | Binding evaluation | Verus, property tests | one binding per listener; no binding to a dead session |
 
 Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.
@@ -426,9 +430,11 @@ P1 ended on 2026-12-21 with "go" ([stage 7 report](p1/stage-7-report.md)).
 
 P2 ended on 2026-12-25 with "go" ([stage 6 report](p2/stage-6-report.md)).
 
+P3 ended on 2026-12-28 with "go" ([stage 8 report](p3/stage-8-report.md)).
+
 ## 17. Assumptions to confirm in P0
 
-Status after the P2 review (2026-12-25). Evidence: [docs/p2/results/](p2/results/), [docs/p2/os-constraints.md](p2/os-constraints.md) and the P2 [stage 6 report](p2/stage-6-report.md); before that, [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
+Status after the P3 review (2026-12-28). Evidence: [docs/p3/results/](p3/results/) and the P3 [stage 8 report](p3/stage-8-report.md); before that, [docs/p2/results/](p2/results/), [docs/p2/os-constraints.md](p2/os-constraints.md) and the P2 [stage 6 report](p2/stage-6-report.md); before that, [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
 
 | # | Assumption | Status | Result |
 |---|---|---|---|
@@ -444,13 +450,22 @@ New open items from P0:
 7. Move rectangles: none were reported in any P0 run. P1 measures them during window dragging and scrolling (§7.1). **Answered (P1):** none in P1 either, on A (Intel) and B (Adreno). Moves become damage in the helper (ADR-007, amended 2026-12-21).
 8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC. **Answered (P2); design changed:** the rule does not remove it. The first picture on `Winlogon` right after a lock is black with a present time: B 3 of 3, A 2 of 2, for 0.13 to 0.45 s; at a UAC prompt it is not. §7.1 now holds a black first picture back for at most 1 s. P3 measures the result on A and B.
 9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016).
-10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested. **Half answered (2026-12-21):** GDI freezes too (A). The Microsoft client against Server 2025 is still not tested.
+10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested. **Half answered (2026-12-21):** GDI freezes too (A). **Answered (P3):** with the Microsoft client against Server 2025, duplication gives `E_ACCESSDENIED` while the client is minimised (38 s) and then recovers, as on Windows 11. GDI was not tried there; §7.1 does not use it in this case.
 11. Handle inheritance into another session through an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `CreateProcessAsUserW`) has not been run in this project; the P0 probe inherited nothing. First run: the CI jobs of P2 stage 4. **Confirmed (P2):** on both CI runners, and on B in sessions 1 to 5, also after sign-outs. The documentation of `CreateProcessAsUserW` says the opposite, so it stays a trusted assumption with a test (os-constraints A1).
 12. Whether cancelling releases another thread's synchronous pipe read or write (`CancelIoEx`) is documented but not measured here. The CI jobs of P2 stage 4 check it; if it does not hold, the pipe kind is reopened (ADR-007). **Confirmed (P2):** two tests in `os/link.rs` block a read and a 16 MiB write on a pipe whose other end stays open; `CancelIoEx` released both on both runners. The pipe kind stays.
 
 New open items from P2:
 
-13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2).
-14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test (check 9); the helper logs a warning with both values if they are not those of DXGI.
+13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2). **Confirmed (P3):** two on A and B, three on C. Which job it is stays unknown.
+14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test (check 9); the helper logs a warning with both values if they are not those of DXGI. **Confirmed (P3)** for 100 % beside 150 % (A), with the second monitor on the right and on the left. Not seen: an output with a `top` other than 0.
 15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter.
 16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter.
+
+New open items from P3:
+
+17. One helper of 17 on B logged that it was not per-monitor DPI aware, although the manifest says so; `DuplicateOutput1` worked in it all the same (os-constraints A9). The cause is not known. P4 sets the awareness for each thread and logs it before and after.
+18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start.
+19. For P5, before the other encodings are added:
+    - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for.
+    - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160.
+    - ZRLE and Tight need their own limits for a rectangle (§11). A Tight rectangle is at most 2048 pixels wide by its specification.
