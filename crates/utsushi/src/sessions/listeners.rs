@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::net::TcpSocket;
 use tokio::task::JoinSet;
+use tokio::time::{Interval, MissedTickBehavior};
 use tracing::info;
 
 use super::bindings::{Bindings, Of};
@@ -70,10 +71,18 @@ pub async fn serve_all(
     }
 }
 
+/// The ticks of [`summary`]. A tick that comes late, as after the PC slept, is
+/// one tick, and the next comes 10 s after it: the missed ones are not made up.
+fn summary_interval() -> Interval {
+    let mut interval = tokio::time::interval(SUMMARY_INTERVAL);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    interval
+}
+
 /// A summary line for each session every 10 s: frames, dirty and move
 /// rectangles, and the connections bound to it.
 async fn summary(bindings: Arc<Bindings>) -> io::Result<()> {
-    let mut interval = tokio::time::interval(SUMMARY_INTERVAL);
+    let mut interval = summary_interval();
     interval.tick().await;
     let mut last = HashMap::new();
     loop {
@@ -95,5 +104,25 @@ async fn summary(bindings: Arc<Bindings>) -> io::Result<()> {
             counts.insert(key, now);
         }
         last = counts;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::{Instant, advance};
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_sleep_gives_one_summary() {
+        let mut interval = summary_interval();
+        interval.tick().await;
+        // The sleep of P3 stage 7 on platform A: 41 h.
+        advance(Duration::from_secs(147_513)).await;
+        let awake = Instant::now();
+        interval.tick().await;
+        assert_eq!(awake.elapsed(), Duration::ZERO);
+        interval.tick().await;
+        assert!(awake.elapsed() >= SUMMARY_INTERVAL);
     }
 }

@@ -34,7 +34,7 @@ windows = { version = "=0.101.0", features = [
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
-tokio = { version = "1.54", features = ["rt-multi-thread"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
 
 # The CI test of the installed service (tests/service.rs).
 [target.'cfg(windows)'.dev-dependencies]
