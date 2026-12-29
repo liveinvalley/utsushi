@@ -14,6 +14,7 @@ use tracing::info;
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_os::service::desk::Member;
 use utsushi_os::service::monitor::{Monitor, on_frame};
 
 use super::hub::{Frame, FrameHub, Taken, copy_of};
@@ -167,6 +168,7 @@ impl Seat {
     pub(crate) fn take(
         screen: Option<Arc<Screen>>,
         monitor: Monitor,
+        member: Member,
         stills: &Stills,
         id: ConnectionId,
     ) -> Self {
@@ -182,7 +184,7 @@ impl Seat {
         // Before the sink hears of the connection, so that no panic can leave
         // it there.
         let held = Held { screen, id };
-        held.screen.input.connection_opened(id);
+        held.screen.input.connection_opened(id, member);
         let frames = Registered::new(Arc::clone(&held.screen.frames), id);
         let blank = (!frames.hub.has_picture())
             .then(|| Registered::new(FrameHub::still(stills.blank()), id));

@@ -11,6 +11,7 @@ use tokio::net::TcpSocket;
 use tokio::task::JoinSet;
 use tokio::time::{Interval, MissedTickBehavior};
 use tracing::info;
+use utsushi_os::service::desk::Member;
 
 use super::bindings::{Bindings, Of};
 use crate::config::Listener;
@@ -58,6 +59,14 @@ pub async fn serve_all(
             max_clients: listener.max_clients,
             trusted_sources: listener.trusted_sources,
             monitor: listener.monitor,
+            member: Member {
+                listener: place,
+                policy: listener.input,
+                view_only: listener.view_only,
+            },
+            shared_flag: listener.shared_flag,
+            keysym_overrides: listener.keysym_overrides,
+            debounce: listener.debounce,
             ..ServerConfig::new(listener.password)
         };
         let socket = socket.listen(BACKLOG)?;

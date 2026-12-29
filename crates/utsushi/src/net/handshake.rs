@@ -12,13 +12,14 @@ use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Stat
 
 use super::server::{HANDSHAKE_READ_TIMEOUT, Shared, source_of};
 
-/// Runs the handshake. `Some` with the proof of authentication and the client
-/// bytes that followed ClientInit, or `None` if the connection is to be closed.
+/// Runs the handshake. `Some` with the proof of authentication, the shared flag
+/// of ClientInit and the client bytes that followed it, or `None` if the
+/// connection is to be closed.
 pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     shared: &Arc<Shared>,
     stream: &mut S,
     ip: IpAddr,
-) -> io::Result<Option<(Authenticated, Vec<u8>)>> {
+) -> io::Result<Option<(Authenticated, bool, Vec<u8>)>> {
     let source = source_of(ip);
     let mut challenge = [0u8; 16];
     getrandom::fill(&mut challenge).map_err(io::Error::other)?;
@@ -93,9 +94,8 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 if let Some(guess) = &mut guess {
                     guess.succeeded();
                 }
-                // P1 behaves as always shared (P1 instruction 3.1).
                 info!(shared_flag = flag, "authenticated");
-                return Ok(Some((auth, input)));
+                return Ok(Some((auth, flag, input)));
             }
         }
     }

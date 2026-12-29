@@ -17,6 +17,7 @@ use utsushi::net::{FrameHub, FrameSource, SourceEvent};
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
+use utsushi_ipc::input::InputMessage;
 use utsushi_ipc::layout::{COUNT_OFFSET, DAMAGE_OFFSET, Layout, PIXELS_OFFSET};
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::reader::{Collection, SectionReader};
@@ -267,7 +268,7 @@ impl Harness {
     /// it.
     pub fn start(&self, width: u32, height: u32, seed: u64) -> FakeHelper {
         let new = helper(1, width, height, seed);
-        self.sink.attach(new.sender, new.heartbeat);
+        self.sink.attach(new.sender);
         self.links.send(new.link).unwrap();
         new.helper
     }
@@ -384,27 +385,31 @@ impl FakeHelper {
         }
     }
 
-    /// The next message, but for `Section`, that the test has not looked at.
-    pub fn next(&mut self) -> ServiceMessage {
+    /// The next input message that the test has not looked at.
+    pub fn next(&mut self) -> InputMessage {
         loop {
             if self.seen == self.received.len() {
                 self.recv();
             }
             let m = self.received[self.seen].clone();
             self.seen += 1;
-            if !matches!(m, ServiceMessage::Section { .. }) {
+            if let ServiceMessage::Input(m) = m {
                 return m;
             }
         }
     }
 
-    /// Every message so far, but for `Section`, that the test has not looked at.
-    pub fn rest(&mut self) -> Vec<ServiceMessage> {
+    /// Every input message so far that the test has not looked at.
+    pub fn rest(&mut self) -> Vec<InputMessage> {
         self.drain();
-        let mut new = self.received[self.seen..].to_vec();
+        let new = self.received[self.seen..].iter();
+        let inputs = new.filter_map(|m| match m {
+            ServiceMessage::Input(m) => Some(*m),
+            _ => None,
+        });
+        let inputs = inputs.collect();
         self.seen = self.received.len();
-        new.retain(|m| !matches!(m, ServiceMessage::Section { .. }));
-        new
+        inputs
     }
 
     /// Receives until the `Section` message, and opens the section. Returns

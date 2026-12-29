@@ -12,7 +12,7 @@ use utsushi::net::{ConnectionIds, FrameHub, SourceEvent};
 use utsushi_fb::damage::Move;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::ServiceMessage;
+use utsushi_ipc::input::InputMessage;
 
 use support::client::{Client, FORMATS};
 use support::helper::{FakeHelper, Harness};
@@ -86,10 +86,10 @@ impl Rig {
     }
 
     /// The next key, pointer or closing message that the helper gets.
-    fn input(&mut self) -> ServiceMessage {
+    fn input(&mut self) -> InputMessage {
         loop {
             let m = self.helper.next();
-            if !matches!(m, ServiceMessage::StartCapture) {
+            if !matches!(m, InputMessage::StartCapture) {
                 return m;
             }
         }
@@ -97,7 +97,7 @@ impl Rig {
 
     fn pointer(&mut self) -> (u16, u16) {
         match self.input() {
-            ServiceMessage::Pointer { x, y, .. } => (x, y),
+            InputMessage::Pointer { x, y, .. } => (x, y),
             other => panic!("{other:?}"),
         }
     }
@@ -142,11 +142,7 @@ async fn each_monitor_shows_its_part_and_points_into_it() {
             let last = (part.x + part.w - 1, part.y + part.h - 1);
             assert_eq!(rig.pointer(), (last.0 as u16, last.1 as u16));
             drop(c);
-            assert!(matches!(
-                rig.input(),
-                ServiceMessage::ConnectionClosed { .. }
-            ));
-            assert_eq!(rig.input(), ServiceMessage::StopCapture);
+            assert_eq!(rig.input(), InputMessage::StopCapture);
         }
     }
 }
@@ -251,14 +247,14 @@ async fn a_number_without_an_output_shows_the_placeholder() {
     let mut rig = Rig::new(&SIDE_BY_SIDE);
     let mut c = rig.client(Monitor::Index(1)).await;
     c.key(0x61, true).await;
-    let ServiceMessage::Key { connection, .. } = rig.input() else {
+    let InputMessage::Key { connection, .. } = rig.input() else {
         panic!("no key");
     };
 
     // The client asks for nothing, and what it holds is released all the same.
     let one = [Rect::new(0, 0, 60, 50)];
     rig.change(3, &one);
-    let released = ServiceMessage::ConnectionClosed { connection };
+    let released = InputMessage::ConnectionClosed { connection };
     assert_eq!(rig.input(), released);
     let size = FrameSize::new(SIDE_BY_SIDE[1].w, SIDE_BY_SIDE[1].h);
     c.update_and_check(&still(size)).await;
@@ -281,7 +277,7 @@ async fn a_number_without_an_output_shows_the_placeholder() {
     // The connection was counted all the time: it closes once.
     drop(c);
     assert_eq!(rig.input(), released);
-    assert_eq!(rig.input(), ServiceMessage::StopCapture);
+    assert_eq!(rig.input(), InputMessage::StopCapture);
 }
 
 /// A client that connects while there is no such output.

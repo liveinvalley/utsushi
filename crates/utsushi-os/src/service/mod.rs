@@ -3,7 +3,6 @@
 pub mod clips;
 pub mod desk;
 pub mod follower;
-pub mod held;
 pub mod monitor;
 pub mod notes;
 pub mod os;

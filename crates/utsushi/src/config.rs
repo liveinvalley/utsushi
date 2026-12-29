@@ -64,40 +64,13 @@ pub struct Listener {
     pub debounce: Millis,
 }
 
-/// A key of the file whose value has no effect yet, if it is not the default: the
-/// service would do something else than the file says. Stage 3 of P4 removes it.
-fn not_yet(l: &Listener) -> Option<&'static str> {
-    if l.view_only {
-        Some("view_only")
-    } else if l.input != Policy::Shared {
-        Some("input")
-    } else if l.shared_flag != SharedFlag::AlwaysShared {
-        Some("shared_flag")
-    } else if !l.keysym_overrides.is_empty() {
-        Some("keysym_overrides")
-    } else if l.debounce != DEFAULT_DEBOUNCE {
-        Some("keysym_toggle_debounce_ms")
-    } else {
-        None
-    }
-}
-
 /// Reads the configuration file and the password files it names. `Err` carries
 /// the message to print; the service then does not start.
 pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
     let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
-    let listeners = parse(text, |path| std::fs::read(path))?;
-    for l in &listeners {
-        if let Some(key) = not_yet(l) {
-            return Err(format!(
-                "listener {:?}: {key}: only the default works in this version",
-                l.name
-            ));
-        }
-    }
-    Ok(listeners)
+    parse(text, |path| std::fs::read(path))
 }
 
 /// The listeners of a command line.
@@ -727,17 +700,6 @@ mod tests {
             std::fs::write(&config, format!("{text}monitor = {value}\n")).unwrap();
             monitors.push(load(&config).ok().unwrap()[0].monitor);
         }
-        let mut refused = Vec::new();
-        for line in [
-            "view_only = true",
-            "input = 'first'",
-            "shared_flag = 'honor'",
-            "keysym_toggle_debounce_ms = 0",
-            "keysym_overrides = { a = 1 }",
-        ] {
-            std::fs::write(&config, format!("{text}{line}\n")).unwrap();
-            refused.push((line, load(&config).err()));
-        }
         let one = cli::One {
             bind: "127.0.0.1:5900".parse().unwrap(),
             password_file: password.clone(),
@@ -757,14 +719,6 @@ mod tests {
             monitors,
             [Monitor::All, Monitor::Primary, Monitor::Index(0)]
         );
-        // Until stage 3 of P4.
-        for (line, message) in refused {
-            let key = line.split(' ').next().unwrap();
-            assert_eq!(
-                message.unwrap(),
-                format!("listener \"operate\": {key}: only the default works in this version")
-            );
-        }
         let one = one.ok().unwrap().remove(0);
         assert_eq!((one.name.as_str(), one.max_clients), ("desk", 3));
         assert_eq!(one.password, b"secret");

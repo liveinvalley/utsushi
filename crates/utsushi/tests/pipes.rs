@@ -15,7 +15,9 @@ use utsushi::net::{ConnectionId, InputSink};
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::rect::Rect;
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, MAX_CURSOR_BUFFER, ServiceMessage};
+use utsushi_ipc::input::{InputMessage, KeyCode};
 use utsushi_ipc::layout::Layout;
+use utsushi_os::service::desk::{Member, Policy};
 
 /// How long a thread may take to end once its peer has gone.
 const JOIN: Duration = Duration::from_secs(10);
@@ -141,12 +143,11 @@ fn the_model_trace_ends_without_a_stuck_thread() {
             while !stop.load(Ordering::Acquire) {
                 for _ in 0..50 {
                     let t = Instant::now();
-                    let r = sender.send(ServiceMessage::Key {
+                    let r = sender.send(ServiceMessage::Input(InputMessage::Key {
                         connection: 1,
-                        keysym: 0x61,
-                        scancode: None,
+                        key: KeyCode::Character(0x61),
                         down: sent % 2 == 0,
-                    });
+                    }));
                     slowest = slowest.max(t.elapsed());
                     assert_eq!(r, Sent::Queued);
                     sent += 1;
@@ -180,9 +181,7 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                     });
                     true
                 }
-                m @ (ServiceMessage::Key { .. } | ServiceMessage::Pointer { .. }) => {
-                    injection.push(m)
-                }
+                m @ ServiceMessage::Input(_) => injection.push(m),
                 m => commands.push(m),
             });
             commands.end();
@@ -317,18 +316,20 @@ fn a_peer_that_stops_reading_is_terminated_not_waited_for() {
         }
     }
     let sink = PipeSink::new();
-    sink.attach(
-        Sender::new(Arc::clone(&outbox), faults.clone()),
-        Arc::default(),
-    );
+    sink.attach(Sender::new(Arc::clone(&outbox), faults.clone()));
     let conn = ConnectionId(7);
-    sink.connection_opened(conn);
+    let member = Member {
+        listener: 0,
+        policy: Policy::Shared,
+        view_only: false,
+    };
+    sink.connection_opened(conn, member);
 
     let start = Instant::now();
     let mut slowest = Duration::ZERO;
     for i in 0..10_000u32 {
         let t = Instant::now();
-        sink.key(conn, 0x61, i % 2 == 0);
+        sink.key(conn, KeyCode::Character(0x61), i % 2 == 0);
         slowest = slowest.max(t.elapsed());
     }
     let total = start.elapsed();

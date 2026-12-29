@@ -21,13 +21,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [package.metadata.verus]
 verify = true
 
-# P4 stage 1: specifications without proofs, until stages 3 (noted, desk)
-# and 4.
+# P4 stage 1: specifications without proofs, until stage 4.
 [package.metadata.utsushi]
 proofs-pending-modules = [
-    "helper::noted",
     "service::clips",
-    "service::desk",
     "service::sas",
 ]
 

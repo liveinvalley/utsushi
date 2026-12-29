@@ -9,13 +9,13 @@ publish.workspace = true
 # Windows only: on other platforms the binary is a stub and the library has only
 # what is tested there, so that the workspace still builds and tests on Linux.
 [dependencies]
-tracing = "0.1"
 utsushi-fb = { path = "../utsushi-fb" }
 utsushi-ipc = { path = "../utsushi-ipc" }
 utsushi-os = { path = "../utsushi-os" }
 
 [target.'cfg(windows)'.dependencies]
 utsushi = { path = "../utsushi" }
+tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 windows = { version = "=0.101.0", features = [
     "Wdk_Foundation",
@@ -33,6 +33,3 @@ windows = { version = "=0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[dev-dependencies]
-utsushi = { path = "../utsushi" }
-proptest = { version = "1", default-features = false, features = ["std"] }

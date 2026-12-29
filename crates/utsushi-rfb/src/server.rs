@@ -5,6 +5,9 @@
 //! successful handshake can provide. Pixel data and cursor data are appended
 //! after a rectangle header, so they too follow a call that needed one.
 
+use crate::clipboard::{
+    ACTION_CAPS, ACTION_NOTIFY, ACTION_PEEK, ACTION_PROVIDE, ACTION_REQUEST, FORMAT_TEXT,
+};
 use crate::handshake::Authenticated;
 use crate::messages::PixelFormat;
 
@@ -105,6 +108,68 @@ pub fn write_copy_rect(
     out.extend_from_slice(&src_y.to_be_bytes());
 }
 
+/// Appends ServerCutText (RFC 6143 §7.6.4) with `text`: Latin-1, `?` for a
+/// character that it lacks. `text` has LF, and at most `MAX_TEXT` bytes.
+pub fn write_cut_text(auth: &Authenticated, text: &str, out: &mut Vec<u8>) {
+    let _ = auth;
+    out.extend_from_slice(&[3, 0, 0, 0]);
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    out.extend(text.chars().map(|c| u8::try_from(c).unwrap_or(b'?')));
+    let length = (out.len() - at - 4) as u32;
+    out[at..at + 4].copy_from_slice(&length.to_be_bytes());
+}
+
+/// Appends an extended ServerCutText: a negative length, then `flags` and
+/// `body`.
+fn write_extended(auth: &Authenticated, flags: u32, body: &[u8], out: &mut Vec<u8>) {
+    let _ = auth;
+    out.extend_from_slice(&[3, 0, 0, 0]);
+    out.extend_from_slice(&(-(4 + body.len() as i32)).to_be_bytes());
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(body);
+}
+
+/// Appends the server's *caps*: text only, and nothing of it unasked.
+pub fn write_clipboard_caps(auth: &Authenticated, out: &mut Vec<u8>) {
+    let actions = ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
+    write_extended(auth, actions | FORMAT_TEXT, &[0; 4], out);
+}
+
+/// Appends a *request* for the client's text.
+pub fn write_clipboard_request(auth: &Authenticated, out: &mut Vec<u8>) {
+    write_extended(auth, ACTION_REQUEST | FORMAT_TEXT, &[], out);
+}
+
+/// Appends a *notify*: there is a text, or there is none.
+pub fn write_clipboard_notify(auth: &Authenticated, text: bool, out: &mut Vec<u8>) {
+    let format = if text { FORMAT_TEXT } else { 0 };
+    write_extended(auth, ACTION_NOTIFY | format, &[], out);
+}
+
+/// `text` as the extended messages have it: CR LF for LF, and a null. Its
+/// length is what [`crate::clipboard::Peer::changed`] asks for.
+pub fn extended_text(text: &str) -> Vec<u8> {
+    let mut long = Vec::with_capacity(text.len() + 1);
+    for b in text.bytes() {
+        if b == b'\n' {
+            long.push(b'\r');
+        }
+        long.push(b);
+    }
+    long.push(0);
+    long
+}
+
+/// Appends a *provide* with the result of [`extended_text`].
+#[cfg(not(verus_only))]
+pub fn write_clipboard_provide(auth: &Authenticated, text: &[u8], out: &mut Vec<u8>) {
+    let mut raw = (text.len() as u32).to_be_bytes().to_vec();
+    raw.extend_from_slice(text);
+    let packed = crate::zlib::pack(&raw);
+    write_extended(auth, ACTION_PROVIDE | FORMAT_TEXT, &packed, out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +215,42 @@ mod tests {
                 0, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 1, 1, 2, 3, 4, // CopyRect
             ]
         );
+    }
+
+    #[test]
+    fn plain_cut_text() {
+        let mut out = Vec::new();
+        write_cut_text(&authenticated(), "é\nあ", &mut out);
+        assert_eq!(out, [3, 0, 0, 0, 0, 0, 0, 3, 0xE9, b'\n', b'?']);
+    }
+
+    #[test]
+    fn extended_clipboard() {
+        let auth = authenticated();
+        let mut out = Vec::new();
+        write_clipboard_caps(&auth, &mut out);
+        write_clipboard_request(&auth, &mut out);
+        write_clipboard_notify(&auth, true, &mut out);
+        write_clipboard_notify(&auth, false, &mut out);
+        assert_eq!(
+            out,
+            [
+                3, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xF8, 0x1F, 0, 0, 1, 0, 0, 0, 0, // caps
+                3, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFC, 2, 0, 0, 1, // request
+                3, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFC, 8, 0, 0, 1, // notify
+                3, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFC, 8, 0, 0, 0, // no text
+            ]
+        );
+
+        // A *provide* reads back as the text it was made of.
+        let text = "一行目\n二行目";
+        let long = extended_text(text);
+        assert_eq!(long, "一行目\r\n二行目\0".as_bytes());
+        out.clear();
+        write_clipboard_provide(&auth, &long, &mut out);
+        assert_eq!(out[8..12], (ACTION_PROVIDE | FORMAT_TEXT).to_be_bytes());
+        let mut zlib = crate::zlib::Zlib::new(&out[12..]);
+        let back = crate::clipboard::unpack_text(&mut zlib);
+        assert_eq!(back.as_deref(), Ok(text.as_bytes()));
     }
 }

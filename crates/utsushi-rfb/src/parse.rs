@@ -401,7 +401,7 @@ fn parse_message(buf: &[u8], config: &ParserConfig) -> (r: ParseResult)
 }
 
 /// The prefix of `b` of length `n` has the same multi-byte fields as `b`.
-proof fn lemma_prefix_bytes(b: Seq<u8>, n: int)
+pub(crate) proof fn lemma_prefix_bytes(b: Seq<u8>, n: int)
     requires
         0 <= n <= b.len(),
     ensures
@@ -440,7 +440,7 @@ fn read_u16(buf: &[u8], i: usize) -> u16 {
     ensures
         r as int == be_u32(buf@, i as int),
 )]
-fn read_u32(buf: &[u8], i: usize) -> u32 {
+pub(crate) fn read_u32(buf: &[u8], i: usize) -> u32 {
     read_u16(buf, i) as u32 * 0x1_0000 + read_u16(buf, i + 2) as u32
 }
 
@@ -450,7 +450,7 @@ fn read_u32(buf: &[u8], i: usize) -> u32 {
     ensures
         r as int == be_i32(buf@, i as int),
 )]
-fn read_i32(buf: &[u8], i: usize) -> i32 {
+pub(crate) fn read_i32(buf: &[u8], i: usize) -> i32 {
     let u = read_u32(buf, i);
     if u >= 0x8000_0000 {
         (u - 0x8000_0000) as i32 - 0x7fff_ffff - 1

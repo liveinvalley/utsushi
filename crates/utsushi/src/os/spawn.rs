@@ -2,8 +2,8 @@
 //!
 //! The service duplicates its own token, sets `TokenSessionId`, and starts
 //! `utsushi-helper.exe` with `CreateProcessAsUserW` on `winsta0\default`.
-//! The child inherits exactly the mutex, the frame event and its two pipe
-//! ends, listed with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (rule 7); their
+//! The child inherits exactly the mutex, the frame event, its two pipe ends
+//! and the section of notes, listed with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (rule 7); their
 //! values are on its command line. It starts suspended, joins its own job
 //! object, then runs. The order of the calls, and what is undone when one
 //! fails, is `utsushi_os::service::spawn`; this module makes the calls.
@@ -21,7 +21,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tracing::{info, warn};
-use windows::Win32::Foundation::HANDLE;
+use utsushi_os::helper::noted::NOTES_BYTES;
+use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK,
     TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
@@ -32,6 +33,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject,
 };
+use windows::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateMutexW,
     CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -254,6 +256,25 @@ pub fn create_event() -> io::Result<Handle> {
         .map_err(at("CreateEventW"))
 }
 
+/// An unnamed section for the notes of a slot's helpers, all zero: it names
+/// nothing.
+pub fn create_notes() -> io::Result<Handle> {
+    // SAFETY: an unnamed mapping backed by the paging file; no pointers. The
+    // handle is owned by nothing else.
+    unsafe {
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            None,
+            PAGE_READWRITE,
+            0,
+            NOTES_BYTES as u32,
+            PCWSTR::null(),
+        )
+        .map(|h| Handle::own(h))
+    }
+    .map_err(at("CreateFileMappingW"))
+}
+
 /// The read end and the write end of a pipe, neither inheritable.
 pub fn create_pipe() -> io::Result<(Handle, Handle)> {
     let (reads, writes) = io::pipe().map_err(at("CreatePipe"))?;
@@ -264,23 +285,25 @@ pub fn create_pipe() -> io::Result<(Handle, Handle)> {
 }
 
 /// Creates helper `id` from `exe`, suspended, with the session of `token`. It
-/// inherits the mutex, the event, and the pipe ends it reads and writes.
+/// inherits the mutex, the event, the pipe ends it reads and writes, and the
+/// notes.
 pub fn create_suspended(
     id: u64,
     exe: &Path,
     token: &Handle,
-    inherited: [&Handle; 4],
+    inherited: [&Handle; 5],
 ) -> io::Result<Process> {
     let inherited = inherited.map(Handle::raw);
     let list = HandleList::new(&inherited)?;
     let app = wide(exe.as_os_str());
     let mut command_line: Vec<u16> = format!(
-        "\"{}\" --mutex {} --event {} --input {} --output {}",
+        "\"{}\" --mutex {} --event {} --input {} --output {} --notes {}",
         exe.display(),
         value(inherited[0]),
         value(inherited[1]),
         value(inherited[2]),
         value(inherited[3]),
+        value(inherited[4]),
     )
     .encode_utf16()
     .chain([0])

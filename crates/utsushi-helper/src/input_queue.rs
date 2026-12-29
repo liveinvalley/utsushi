@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use utsushi_ipc::control::ServiceMessage;
+use utsushi_ipc::input::InputMessage;
 
 /// Commands the queue holds: some seconds of a client's input (P2
 /// specifications §5).
@@ -16,9 +16,8 @@ const FULL_RETRY: Duration = Duration::from_millis(5);
 
 /// What the injection thread does.
 pub enum Command {
-    /// An input message of the service: `Key`, `Pointer`, `ConnectionClosed` or
-    /// `ReleaseAll`.
-    Message(ServiceMessage),
+    /// An input message of the service: `Key`, `Pointer` or `ConnectionClosed`.
+    Message(InputMessage),
     /// The helper ends: releases what every connection holds, then says so.
     End { done: SyncSender<()> },
 }
@@ -33,7 +32,7 @@ impl InputQueue {
     }
 
     /// Queues an input message. Never waits; `false` if the queue is full.
-    pub fn queue(&self, message: ServiceMessage) -> bool {
+    pub fn queue(&self, message: InputMessage) -> bool {
         match self.0.try_send(Command::Message(message)) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => false,
@@ -70,8 +69,8 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(10);
 
-    fn message() -> ServiceMessage {
-        ServiceMessage::ConnectionClosed { connection: 1 }
+    fn message() -> InputMessage {
+        InputMessage::ConnectionClosed { connection: 1 }
     }
 
     /// An injection thread that starts late: how many messages it had carried

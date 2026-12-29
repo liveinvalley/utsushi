@@ -2,17 +2,24 @@
 //! session, what is held in it, and what its helper is told.
 //!
 //! One [`Desk`] for each session, or rather for each entry of the registry: a new
-//! session that Windows gives the id of an old one gets a new desk. It takes
-//! the place of `utsushi`'s `PipeSink` and of the `Record` in `held.rs`. What a
-//! dead helper leaves down is no longer its business: the notes of
-//! `helper::noted` say it (Z-1).
+//! session that Windows gives the id of an old one gets a new desk. `utsushi`'s
+//! `PipeSink` gives it the queue, the clock and a lock. What a dead helper leaves
+//! down is not its business: the notes of `helper::noted` say it (Z-1).
 
-// The bodies come with the proofs.
-#![allow(unused_variables, dead_code)]
+mod lists;
+mod promises;
+#[cfg(test)]
+mod tests;
 
-#[cfg(verus_only)]
 use crate::holding::*;
+#[allow(unused_imports)]
+use lists::*;
+#[cfg(verus_only)]
+use promises::*;
 use utsushi_ipc::input::*;
+#[cfg(verus_only)]
+pub use utsushi_ipc::pairs::map_of;
+use utsushi_ipc::pairs::*;
 use vstd::prelude::*;
 
 /// Milliseconds since the service started.
@@ -403,35 +410,23 @@ pub proof fn r2_at_most_one(v: DeskView, c: u64, d: u64)
 #[verus_verify]
 pub struct Desk<Q: ToHelper> {
     helper: Option<Q>,
-    members: Vec<(u64, Member)>,
-    operator: Vec<(usize, u64, Millis)>,
-    used: Vec<(u64, KeyCode)>,
-    held: Vec<(u64, Vec<KeyCode>, u8)>,
+    members: Pairs<u64, Member>,
+    operator: Pairs<usize, (u64, Millis)>,
+    used: Pairs<(u64, KeyCode), ()>,
+    /// What the messages that were queued say.
+    held: Pairs<(u64, Source), ()>,
 }
 
 verus! {
-
-/// A list of pairs as a map; the last pair of a key counts.
-pub open spec fn map_of<K, V>(pairs: Seq<(K, V)>) -> Map<K, V>
-    decreases pairs.len(),
-{
-    if pairs.len() == 0 {
-        Map::empty()
-    } else {
-        map_of(pairs.drop_last()).insert(pairs.last().0, pairs.last().1)
-    }
-}
 
 impl<Q: ToHelper> View for Desk<Q> {
     type V = DeskView;
 
     closed spec fn view(&self) -> DeskView {
         DeskView {
-            members: map_of(self.members@),
-            operator: map_of(
-                self.operator@.map_values(|o: (usize, u64, Millis)| (o.0, (o.1, o.2))),
-            ),
-            used: self.used@.to_set(),
+            members: self.members.map(),
+            operator: self.operator.map(),
+            used: self.used.map().dom(),
             sent: match self.helper {
                 Some(q) => q.sent(),
                 None => Seq::empty(),
@@ -442,11 +437,9 @@ impl<Q: ToHelper> View for Desk<Q> {
 }
 
 impl<Q: ToHelper> Desk<Q> {
-    /// The lists agree with what was sent. For the proofs only.
+    /// The list agrees with what was sent. For the proofs only.
     pub closed spec fn lists_ok(&self) -> bool {
-        &&& self.members@.map_values(|m: (u64, Member)| m.0).no_duplicates()
-        &&& self.operator@.map_values(|o: (usize, u64, Millis)| o.0).no_duplicates()
-        &&& self.used@.no_duplicates()
+        lists_held(self.held, self@)
     }
 
     pub open spec fn wf(&self) -> bool {
@@ -471,7 +464,17 @@ impl<Q: ToHelper> Desk<Q> {
     )]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        unimplemented!()
+        let r = Desk {
+            helper: None,
+            members: Pairs::new(),
+            operator: Pairs::new(),
+            used: Pairs::new(),
+            held: Pairs::new(),
+        };
+        proof! {
+            assert(r@.used =~= Set::empty());
+        }
+        r
     }
 
     /// A new helper runs. What its predecessor held is on its notes; for the
@@ -497,7 +500,23 @@ impl<Q: ToHelper> Desk<Q> {
             ),
     )]
     pub fn attach(&mut self, helper: Q) {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+            let ghost open = helper.open();
+        }
+        self.helper = Some(helper);
+        self.held = Pairs::new();
+        proof! {
+            assert(self@.sent =~= Seq::empty());
+            assert(self@ == (DeskView { sent: Seq::empty(), open, ..a }));
+            lemma_nobody(self@);
+        }
+        if !self.nobody() {
+            self.tell(InputMessage::StartCapture);
+        }
+        proof! {
+            promise_attach(a, open, self@);
+        }
     }
 
     /// The helper has exited.
@@ -509,7 +528,14 @@ impl<Q: ToHelper> Desk<Q> {
             final(self)@ == (DeskView { sent: Seq::empty(), open: false, ..old(self)@ }),
     )]
     pub fn detach(&mut self) {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+        }
+        self.helper = None;
+        self.held = Pairs::new();
+        proof! {
+            promise_detach(a, self@);
+        }
     }
 
     /// A connection is bound to the session from now on.
@@ -525,7 +551,34 @@ impl<Q: ToHelper> Desk<Q> {
             after_opened(old(self)@, c, member, final(self)@),
     )]
     pub fn opened(&mut self, c: u64, member: Member) {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+        }
+        let first = self.nobody();
+        let oldest = self.first_of(member.listener);
+        let loses = match (member.policy, oldest) {
+            (Policy::First, Some(d)) if c < d => oldest,
+            _ => None,
+        };
+        proof! {
+            lemma_overtaken(a, c, member, oldest);
+        }
+        self.let_go(loses);
+        proof_decl! {
+            let ghost b = self@;
+        }
+        if first {
+            self.tell(InputMessage::StartCapture);
+        }
+        proof! {
+            let m = if first { seq![InputMessage::StartCapture] } else { seq![] };
+            assert(b.sent + Seq::<InputMessage>::empty() =~= b.sent);
+            lemma_then(a, take_away(a, loses), b, m, self@);
+        }
+        self.bind(c, member);
+        proof! {
+            promise_opened(a, c, member, self@);
+        }
     }
 
     /// A key of a client, as `utsushi_rfb::keys` gives it.
@@ -538,7 +591,63 @@ impl<Q: ToHelper> Desk<Q> {
             after_key(old(self)@, c, key, down, now, final(self)@, r),
     )]
     pub fn key(&mut self, c: u64, key: KeyCode, down: bool, now: Millis) -> Asked {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+        }
+        if !self.may_operate(c, now) {
+            if !down {
+                self.unuse(c, key);
+            }
+            proof! {
+                promise_key(a, c, key, down, now, self@, Asked::Nothing);
+            }
+            return Asked::Nothing;
+        }
+        // Decided by what is held before anything is sent, but without the one
+        // that loses the right.
+        let loses = self.loser_of(c);
+        let used = self.used_at(c, key).is_some();
+        let held = self.holds(c, Source::Key(key));
+        let asked = !used && down && delete(key) && self.ctrl_alt_without(loses) && !held;
+        proof! {
+            lemma_mid(a, loses);
+        }
+        self.claim(c, now);
+        proof_decl! {
+            let ghost o = self@;
+        }
+        self.let_go(loses);
+        proof_decl! {
+            let ghost first = take_away(a, loses);
+            let ghost b = self@;
+        }
+        if used {
+            if !down {
+                self.unuse(c, key);
+            }
+        } else if asked {
+            self.mark_used(c, key);
+        } else if down || held {
+            self.tell(InputMessage::Key {
+                connection: c,
+                key,
+                down,
+            });
+        }
+        let r = if asked {
+            Asked::CtrlAltDel
+        } else {
+            Asked::Nothing
+        };
+        proof! {
+            assert(first + Seq::<InputMessage>::empty() =~= first);
+            if !used && !asked && (down || held) {
+                lemma_then(o, first, b, seq![InputMessage::Key { connection: c, key, down }], self@);
+            }
+            assert(after_key(a, c, key, down, now, self@, r));
+            promise_key(a, c, key, down, now, self@, r);
+        }
+        r
     }
 
     #[verus_spec(
@@ -549,7 +658,34 @@ impl<Q: ToHelper> Desk<Q> {
             after_pointer(old(self)@, c, x, y, buttons, now, final(self)@),
     )]
     pub fn pointer(&mut self, c: u64, x: u16, y: u16, buttons: u8, now: Millis) {
-        unimplemented!()
+        if !self.may_operate(c, now) {
+            return;
+        }
+        proof_decl! {
+            let ghost a = self@;
+        }
+        let loses = self.loser_of(c);
+        self.claim(c, now);
+        proof_decl! {
+            let ghost o = self@;
+        }
+        self.let_go(loses);
+        proof_decl! {
+            let ghost b = self@;
+        }
+        let message = InputMessage::Pointer {
+            connection: c,
+            x,
+            y,
+            buttons,
+        };
+        self.tell(message);
+        proof! {
+            let first = take_away(a, loses);
+            lemma_then(o, first, b, seq![message], self@);
+            assert(first + seq![message] =~= first.push(message));
+            promise_pointer(a, c, x, y, buttons, now, self@);
+        }
     }
 
     /// The connection stays bound here but no longer sees the session: it lets
@@ -562,7 +698,21 @@ impl<Q: ToHelper> Desk<Q> {
             after_release(old(self)@, c, false, final(self)@),
     )]
     pub fn release(&mut self, c: u64) {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+        }
+        self.let_go(Some(c));
+        proof_decl! {
+            let ghost b = self@;
+        }
+        forget_all(&mut self.used, c);
+        proof! {
+            let first = take_away(a, Some(c));
+            assert(first + Seq::<InputMessage>::empty() =~= first);
+            assert forall|d: u64| #[trigger] held(self@, d) == held(b, d) by {}
+            lemma_released(a, c, false, self@, Seq::empty());
+            promise_release(a, c, false, self@);
+        }
     }
 
     /// The connection has closed, or moves to another session.
@@ -574,7 +724,33 @@ impl<Q: ToHelper> Desk<Q> {
             after_release(old(self)@, c, true, final(self)@),
     )]
     pub fn closed(&mut self, c: u64) {
-        unimplemented!()
+        proof_decl! {
+            let ghost a = self@;
+        }
+        self.let_go(Some(c));
+        proof_decl! {
+            let ghost b = self@;
+        }
+        forget_all(&mut self.used, c);
+        proof_decl! {
+            let ghost u = self@;
+        }
+        proof! {
+            assert forall|d: u64| #[trigger] held(u, d) == held(b, d) by {}
+        }
+        self.unbind(c);
+        proof! {
+            let first = take_away(a, Some(c));
+            let m = if a.members.dom().contains(c) && a.members.remove(c).dom() == Set::<u64>::empty() {
+                seq![InputMessage::StopCapture]
+            } else {
+                seq![]
+            };
+            assert(queued(b, m, self@));
+            lemma_then(a, first, b, m, self@);
+            lemma_released(a, c, true, self@, m);
+            promise_release(a, c, true, self@);
+        }
     }
 
     /// For the clipboard: a text of this client is taken now (T-2).
@@ -585,6 +761,39 @@ impl<Q: ToHelper> Desk<Q> {
             r == may_operate(self@, c, now),
     )]
     pub fn may_operate(&self, c: u64, now: Millis) -> bool {
-        unimplemented!()
+        let Some(m) = self.member(c) else {
+            return false;
+        };
+        if m.view_only {
+            return false;
+        }
+        match m.policy {
+            Policy::Shared => true,
+            Policy::First => match self.first_of(m.listener) {
+                Some(d) => {
+                    proof! {
+                        assert(same_listener(self@, d, c) && same_listener(self@, c, d));
+                        if c == d {
+                            assert(is_first(self@, c));
+                        }
+                    }
+                    c == d
+                }
+                None => false,
+            },
+            Policy::Exclusive => match self.operator_of(m.listener) {
+                None => true,
+                Some((d, at)) => {
+                    let limit = if self.holds_any(d) {
+                        IDLE_HOLDING
+                    } else {
+                        IDLE
+                    };
+                    // `at` may be later than `now` by a clock that went back.
+                    let keeps = now < at || now - at < limit;
+                    d == c || !keeps
+                }
+            },
+        }
     }
 }

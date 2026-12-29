@@ -13,6 +13,12 @@ pub mod parse;
 pub mod serialize;
 pub mod server;
 pub mod stream;
+// Verus knows its trait only.
+#[cfg(not(verus_only))]
+pub mod zlib;
+// Else the dependency counts as unused there.
+#[cfg(verus_only)]
+use miniz_oxide as _;
 
 #[cfg(test)]
 mod properties;

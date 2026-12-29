@@ -8,15 +8,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
+use utsushi_os::service::desk::{Member, Policy};
 use utsushi_rfb::failure::Source;
 use utsushi_rfb::guess::{Entered, Guesses, Turn};
+use utsushi_rfb::keys::{Millis, Override};
 
 use super::input::{ConnectionId, ConnectionIds};
 use super::seat::{Bound, Stills};
 use super::{connection, handshake};
-use crate::config::Monitor;
+use crate::config::{DEFAULT_DEBOUNCE, Monitor, SharedFlag};
 
 /// `--max-clients` default.
 pub const DEFAULT_MAX_CLIENTS: usize = 8;
@@ -38,13 +40,18 @@ pub struct ServerConfig {
     pub trusted_sources: Vec<IpAddr>,
     /// Which outputs of the session the clients see.
     pub monitor: Monitor,
-    /// Log every key event. The log then contains typed text.
-    pub log_keys: bool,
+    /// The listener, its `input` and its `view_only`, for the arbiter.
+    pub member: Member,
+    pub shared_flag: SharedFlag,
+    pub keysym_overrides: Vec<Override>,
+    /// `keysym_toggle_debounce_ms`.
+    pub debounce: Millis,
 }
 
 impl ServerConfig {
-    /// The defaults of the command line: name `utsushi`, 8 clients, no trusted
-    /// source, all outputs, no key log.
+    /// The defaults of the command line and of the configuration file, for the
+    /// first listener: name `utsushi`, 8 clients, no trusted source, all outputs,
+    /// and everyone operates.
     pub fn new(password: Vec<u8>) -> Self {
         Self {
             password,
@@ -52,7 +59,14 @@ impl ServerConfig {
             max_clients: DEFAULT_MAX_CLIENTS,
             trusted_sources: Vec::new(),
             monitor: Monitor::All,
-            log_keys: false,
+            member: Member {
+                listener: 0,
+                policy: Policy::Shared,
+                view_only: false,
+            },
+            shared_flag: SharedFlag::AlwaysShared,
+            keysym_overrides: Vec::new(),
+            debounce: DEFAULT_DEBOUNCE,
         }
     }
 }
@@ -82,6 +96,7 @@ pub(crate) struct Shared {
     trusted: Vec<Source>,
     epoch: Instant,
     active: AtomicUsize,
+    clients: Clients,
 }
 
 impl Shared {
@@ -100,12 +115,14 @@ impl Shared {
             trusted,
             epoch: Instant::now(),
             active: AtomicUsize::new(0),
+            clients: Clients::default(),
         }
     }
 
-    /// Milliseconds since the server started: the clock of `guesses`. Read
-    /// under its lock, so that the times are in the order of the calls.
-    fn now_ms(&self) -> u64 {
+    /// Milliseconds since the server started: the clock of the keys of each
+    /// connection, and of `guesses`. That is read under its lock, so that the
+    /// times are in the order of the calls.
+    pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
@@ -227,6 +244,51 @@ impl Drop for Gate {
     }
 }
 
+/// The connections of a listener that have passed the handshake. Dropping an
+/// entry closes that connection.
+#[derive(Default)]
+struct Clients(Mutex<HashMap<u64, oneshot::Sender<()>>>);
+
+/// A connection's place among the [`Clients`], given up when dropped.
+struct Admitted<'a> {
+    clients: &'a Clients,
+    id: ConnectionId,
+    /// Ends when another client asks for exclusive access and gets it.
+    closed: oneshot::Receiver<()>,
+}
+
+impl Clients {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u64, oneshot::Sender<()>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `shared_flag` of the listener, for a client that asks to share or not.
+    /// `None`: it is refused.
+    fn enter(&self, id: ConnectionId, rule: SharedFlag, shares: bool) -> Option<Admitted<'_>> {
+        let mut clients = self.lock();
+        if !shares && !clients.is_empty() {
+            match rule {
+                SharedFlag::AlwaysShared => {}
+                SharedFlag::Honor => clients.clear(),
+                SharedFlag::RefuseExclusive => return None,
+            }
+        }
+        let (open, closed) = oneshot::channel();
+        clients.insert(id.0, open);
+        Some(Admitted {
+            clients: self,
+            id,
+            closed,
+        })
+    }
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        self.clients.lock().remove(&self.id.0);
+    }
+}
+
 /// Decrements the number of active connections when a connection ends.
 struct Slot(Arc<Shared>);
 
@@ -261,11 +323,6 @@ pub async fn serve(
     ids: Arc<ConnectionIds>,
     bound: Arc<dyn Bound>,
 ) -> io::Result<()> {
-    if config.log_keys {
-        warn!(
-            "--log-keys is set: this log contains typed text, including passwords typed into the remote desktop"
-        );
-    }
     let shared = Arc::new(Shared::new(config, bound));
     let name = shared.config.name.clone();
     // Neither the address nor `max_clients`: both are values of the
@@ -320,7 +377,7 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
     if let Err(e) = stream.set_nodelay(true) {
         debug!(error = %e, "set_nodelay failed");
     }
-    let (auth, leftover) = match handshake::run(shared, &mut stream, peer.ip()).await {
+    let (auth, shares, leftover) = match handshake::run(shared, &mut stream, peer.ip()).await {
         Ok(Some(done)) => done,
         Ok(None) => {
             info!("closed during the handshake");
@@ -331,11 +388,25 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
             return;
         }
     };
+    let rule = shared.config.shared_flag;
+    let Some(mut admitted) = shared.clients.enter(id, rule, shares) else {
+        info!("refused: it asks for exclusive access while others are connected");
+        return;
+    };
     // Subscribed before the binding is read, so that no change is missed.
     let changes = shared.bound.changes();
     // Dropped after the loop however that ends, also by a panic.
     let _counted = Counted::new(&*shared.bound);
-    let result = connection::run(shared, id, changes, stream, auth, leftover).await;
+    let result = tokio::select! {
+        biased;
+        _ = &mut admitted.closed => {
+            info!("closed: another client asked for exclusive access");
+            return;
+        }
+        // Dropped if the other branch is taken: what the client holds is
+        // released then, as at any other end.
+        result = connection::run(shared, id, changes, stream, auth, leftover) => result,
+    };
     match result {
         Ok(()) => info!("closed"),
         Err(e) => info!(error = %e, "closed"),

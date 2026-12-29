@@ -8,8 +8,11 @@
 //! at any time.
 
 use super::follower::ExitCounted;
+use super::notes::*;
 use super::status::Accepting;
 use utsushi_session::reading::*;
+/// For an implementation of [`ServiceOs::create_suspended`].
+pub use vstd::prelude::Ghost;
 use vstd::prelude::*;
 
 /// Milliseconds since the service started.
@@ -137,6 +140,8 @@ pub struct World {
     /// The service's open handles that a child could inherit, and whether it
     /// would.
     pub handles: Map<int, bool>,
+    /// By helper, the section of notes that it got.
+    pub given: Map<u64, int>,
     /// The clock, as last read.
     pub now: Millis,
     /// The reading of the session list made since the last event or time-out,
@@ -406,6 +411,22 @@ pub trait ServiceOs: Sized {
             },
     ;
 
+    /// `CreateFileMappingW` on the paging file, unnamed, not inheritable.
+    /// "The initial contents of the pages in a file mapping object backed by the
+    /// operating system paging file are 0 (zero)": it names nothing.
+    fn create_notes(&mut self) -> (r: Result<Self::Handle, OsError>)
+        ensures
+            match r {
+                Ok(h) => {
+                    &&& handle_created(old(self).world(), final(self).world(), Self::handle_id(&h))
+                    &&& forall|id: u64| #[trigger]
+                        old(self).world().given.dom().contains(id) ==> old(self).world().given[id]
+                            != Self::handle_id(&h)
+                },
+                Err(_) => final(self).world() == refusal(old(self).world()),
+            },
+    ;
+
     /// `CreatePipe`; the read end, then the write end, neither inheritable.
     fn create_pipe(&mut self) -> (r: Result<(Self::Handle, Self::Handle), OsError>)
         ensures
@@ -484,8 +505,9 @@ pub trait ServiceOs: Sized {
 
     /// `CreateProcessAsUserW` with `CREATE_SUSPENDED`: helper `id`, on
     /// `winsta0\default`, which inherits these handles and no other
-    /// (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`): the mutex, the event, and the pipe
-    /// ends it reads and writes.
+    /// (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`): the mutex, the event, the pipe
+    /// ends it reads and writes, and the notes of its slot.
+    #[allow(clippy::too_many_arguments)]
     fn create_suspended(
         &mut self,
         id: u64,
@@ -494,6 +516,8 @@ pub trait ServiceOs: Sized {
         event: &Self::Handle,
         reads: &Self::Handle,
         writes: &Self::Handle,
+        notes: &Self::Handle,
+        slot: Ghost<SlotNotes>,
     ) -> (r: Result<Self::Process, OsError>)
         requires
             !old(self).world().processes.dom().contains(id),
@@ -504,10 +528,20 @@ pub trait ServiceOs: Sized {
                     Self::handle_id(event),
                     Self::handle_id(reads),
                     Self::handle_id(writes),
+                    Self::handle_id(notes),
                 ],
             ),
             l4_l8_session_just_read(old(self).world(), Self::token_session(token)),
+            // So the last helper no longer writes into the notes either.
             l5_no_helper_in(old(self).world(), Self::token_session(token)),
+            slot@.handle == Self::handle_id(notes),
+            slot@.first <= id,
+            z1_same_notes(
+                old(self).world(),
+                old(self).world().given,
+                Self::token_session(token),
+                slot@,
+            ),
             !old(self).world().stopping,
         ensures
             match r {
@@ -524,6 +558,7 @@ pub trait ServiceOs: Sized {
                                 exited: false,
                             },
                         ),
+                        given: old(self).world().given.insert(id, Self::handle_id(notes)),
                         ..old(self).world()
                     })
                 },

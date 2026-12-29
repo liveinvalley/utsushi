@@ -56,3 +56,10 @@ path = "fuzz_targets/section_reader.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "clipboard"
+path = "fuzz_targets/clipboard.rs"
+test = false
+doc = false
+bench = false

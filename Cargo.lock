@@ -606,7 +606,6 @@ dependencies = [
 name = "utsushi-helper"
 version = "0.0.0"
 dependencies = [
- "proptest",
  "tracing",
  "tracing-subscriber",
  "utsushi",
@@ -650,6 +649,7 @@ name = "utsushi-rfb"
 version = "0.0.0"
 dependencies = [
  "des",
+ "miniz_oxide 0.9.1",
  "proptest",
  "utsushi-ipc",
  "vstd",

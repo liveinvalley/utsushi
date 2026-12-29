@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::bytes::*;
+use crate::input::*;
 use utsushi_fb::cursor::PointerShapeType;
 use utsushi_fb::rect::Rect;
 use vstd::prelude::*;
@@ -293,69 +294,90 @@ fn encode_service_section(m: &ServiceMessage, out: &mut Vec<u8>) {
 
 #[verus_spec(
     requires
-        m is Key,
+        i is Key,
     ensures
-        final(out)@ == old(out)@ + service_encoding(*m),
+        final(out)@ == old(out)@ + service_encoding(ServiceMessage::Input(*i)),
 )]
-fn encode_service_key(m: &ServiceMessage, out: &mut Vec<u8>) {
+fn encode_key(i: &InputMessage, out: &mut Vec<u8>) {
     proof_decl! { let ghost before = out@; }
-    if let ServiceMessage::Key {
+    if let InputMessage::Key {
         connection,
-        keysym,
-        scancode,
+        key,
         down,
-    } = m
+    } = i
     {
-        push_header(out, 6, 17);
+        push_header(out, 6, KEY_LEN as u32);
         push_u64(out, *connection);
-        push_u32(out, *keysym);
-        let (code, present): (u32, u8) = match scancode {
-            Some(c) => (*c, 2),
-            None => (0, 0),
+        proof_decl! { let ghost head = out@; }
+        let (kind, prefix, value): (u8, u8, u32) = match key {
+            KeyCode::Scan { code, extended } => (0, if *extended { 1 } else { 0 }, *code as u32),
+            KeyCode::Virtual(vk) => (1, 0, *vk as u32),
+            KeyCode::Character(c) => (2, 0, *c),
         };
-        push_u32(out, code);
-        out.push(present + if *down { 1 } else { 0 });
-        proof! { assert(out@ =~= before + service_encoding(*m)); }
+        out.push(kind);
+        out.push(prefix);
+        out.push(0);
+        out.push(0);
+        push_u32(out, value);
+        proof! { assert(out@ =~= head + key_code_bytes(*key)); }
+        push_u32(out, if *down { 1 } else { 0 });
+        proof! { assert(out@ =~= before + service_encoding(ServiceMessage::Input(*i))); }
     }
 }
 
 #[verus_spec(
     requires
-        m is Pointer,
+        i is Pointer,
     ensures
-        final(out)@ == old(out)@ + service_encoding(*m),
+        final(out)@ == old(out)@ + service_encoding(ServiceMessage::Input(*i)),
 )]
-fn encode_service_pointer(m: &ServiceMessage, out: &mut Vec<u8>) {
+fn encode_pointer(i: &InputMessage, out: &mut Vec<u8>) {
     proof_decl! { let ghost before = out@; }
-    if let ServiceMessage::Pointer {
+    if let InputMessage::Pointer {
         connection,
         x,
         y,
         buttons,
-    } = m
+    } = i
     {
         push_header(out, 7, 13);
         push_u64(out, *connection);
         push_u16(out, *x);
         push_u16(out, *y);
         out.push(*buttons);
-        proof! { assert(out@ =~= before + service_encoding(*m)); }
+        proof! { assert(out@ =~= before + service_encoding(ServiceMessage::Input(*i))); }
     }
 }
 
 #[verus_spec(
     requires
-        m is ConnectionClosed,
+        i is ConnectionClosed,
     ensures
-        final(out)@ == old(out)@ + service_encoding(*m),
+        final(out)@ == old(out)@ + service_encoding(ServiceMessage::Input(*i)),
 )]
-fn encode_service_connection_closed(m: &ServiceMessage, out: &mut Vec<u8>) {
+fn encode_connection_closed(i: &InputMessage, out: &mut Vec<u8>) {
     proof_decl! { let ghost before = out@; }
-    if let ServiceMessage::ConnectionClosed { connection } = m {
+    if let InputMessage::ConnectionClosed { connection } = i {
         push_header(out, 8, 8);
         push_u64(out, *connection);
-        proof! { assert(out@ =~= before + service_encoding(*m)); }
+        proof! { assert(out@ =~= before + service_encoding(ServiceMessage::Input(*i))); }
     }
+}
+
+/// Appends a part of a clipboard text as a message of type `t`.
+#[verus_spec(
+    requires
+        part_ok(*part),
+    ensures
+        final(out)@ == old(out)@ + frame(t as int, part_payload(*part)),
+)]
+fn encode_part(t: u16, part: &Part, out: &mut Vec<u8>) {
+    proof_decl! { let ghost before = out@; }
+    push_header(out, t, (PART_FIXED + part.bytes.len()) as u32);
+    push_u32(out, part.serial);
+    push_u32(out, if part.last { 1 } else { 0 });
+    push_bytes(out, part.bytes.as_slice());
+    proof! { assert(out@ =~= before + frame(t as int, part_payload(*part))); }
 }
 
 verus! {
@@ -396,62 +418,26 @@ fn push_output_places(out: &mut Vec<u8>, outputs: &[Rect])
     }
 }
 
-/// Appends the keys of a `ReleaseAll`.
-fn push_held_keys(out: &mut Vec<u8>, keys: &[HeldKey])
-    ensures
-        final(out)@ == old(out)@ + held_keys_bytes(keys@),
-{
-    let ghost before = out@;
-    let mut i: usize = 0;
-    proof {
-        assert(out@ =~= before + held_keys_bytes(keys@.take(0)));
-    }
-    while i < keys.len()
-        invariant
-            i <= keys.len(),
-            out@ == before + held_keys_bytes(keys@.take(i as int)),
-        decreases keys.len() - i,
-    {
-        let key = keys[i];
-        let ghost start = out@;
-        push_u32(out, key.keysym);
-        let (code, present): (u32, u8) = match key.scancode {
-            Some(c) => (c, 2),
-            None => (0, 0),
-        };
-        push_u32(out, code);
-        out.push(present + if key.shortcut { 1 } else { 0 });
-        proof {
-            let done = keys@.take(i as int + 1);
-            assert(done.drop_last() =~= keys@.take(i as int));
-            assert(done.last() == key);
-            assert(out@ =~= start + held_key_bytes(key));
-            assert(out@ =~= before + held_keys_bytes(done));
-        }
-        i += 1;
-    }
-    proof {
-        assert(keys@.take(i as int) =~= keys@);
-    }
-}
-
 } // verus!
 
 #[verus_spec(
-    requires
-        m is ReleaseAll,
-        service_valid(*m),
     ensures
-        final(out)@ == old(out)@ + service_encoding(*m),
+        final(out)@ == old(out)@ + service_encoding(ServiceMessage::Input(*i)),
 )]
-fn encode_service_release_all(m: &ServiceMessage, out: &mut Vec<u8>) {
+fn encode_input(i: &InputMessage, out: &mut Vec<u8>) {
     proof_decl! { let ghost before = out@; }
-    if let ServiceMessage::ReleaseAll { keys, buttons } = m {
-        proof! { super::decode::lemma_held_keys_len(keys@); }
-        push_header(out, 9, (1 + HELD_KEY_LEN * keys.len()) as u32);
-        out.push(*buttons);
-        push_held_keys(out, keys.as_slice());
-        proof! { assert(out@ =~= before + service_encoding(*m)); }
+    match i {
+        InputMessage::Key { .. } => encode_key(i, out),
+        InputMessage::Pointer { .. } => encode_pointer(i, out),
+        InputMessage::ConnectionClosed { .. } => encode_connection_closed(i, out),
+        InputMessage::StartCapture => {
+            push_header(out, 3, 0);
+            proof! { assert(out@ =~= before + service_encoding(ServiceMessage::Input(*i))); }
+        }
+        InputMessage::StopCapture => {
+            push_header(out, 4, 0);
+            proof! { assert(out@ =~= before + service_encoding(ServiceMessage::Input(*i))); }
+        }
     }
 }
 
@@ -475,6 +461,7 @@ impl HelperMessage {
             HelperMessage::CursorPos { .. } => encode_cursor_pos(self, out),
             HelperMessage::Log { .. } => encode_log(self, out),
             HelperMessage::Error { .. } => encode_error(self, out),
+            HelperMessage::Clipboard(part) => encode_part(10, part, out),
         }
     }
 }
@@ -492,26 +479,16 @@ impl ServiceMessage {
         proof_decl! { let ghost before = out@; }
         match self {
             ServiceMessage::Section { .. } => encode_service_section(self, out),
-            ServiceMessage::Key { .. } => encode_service_key(self, out),
-            ServiceMessage::Pointer { .. } => encode_service_pointer(self, out),
-            ServiceMessage::ConnectionClosed { .. } => encode_service_connection_closed(self, out),
+            ServiceMessage::Input(input) => encode_input(input, out),
+            ServiceMessage::Clipboard(part) => encode_part(11, part, out),
             ServiceMessage::Ping => {
                 push_header(out, 2, 0);
-                proof! { assert(out@ =~= before + service_encoding(*self)); }
-            }
-            ServiceMessage::StartCapture => {
-                push_header(out, 3, 0);
-                proof! { assert(out@ =~= before + service_encoding(*self)); }
-            }
-            ServiceMessage::StopCapture => {
-                push_header(out, 4, 0);
                 proof! { assert(out@ =~= before + service_encoding(*self)); }
             }
             ServiceMessage::RequestFull => {
                 push_header(out, 5, 0);
                 proof! { assert(out@ =~= before + service_encoding(*self)); }
             }
-            ServiceMessage::ReleaseAll { .. } => encode_service_release_all(self, out),
             ServiceMessage::Shutdown => {
                 push_header(out, 10, 0);
                 proof! { assert(out@ =~= before + service_encoding(*self)); }

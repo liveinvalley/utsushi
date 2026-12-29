@@ -219,6 +219,22 @@ impl Client {
         password: &[u8],
         version: Version,
     ) -> Result<(Self, Timing), Refused> {
+        Self::connect_as(addr, password, version, true).await
+    }
+
+    /// Asks the server to close the other clients.
+    pub async fn connect_exclusive(addr: SocketAddr, password: &[u8]) -> Result<Self, Refused> {
+        Self::connect_as(addr, password, Version::V3_8, false)
+            .await
+            .map(|(c, _)| c)
+    }
+
+    async fn connect_as(
+        addr: SocketAddr,
+        password: &[u8],
+        version: Version,
+        shared: bool,
+    ) -> Result<(Self, Timing), Refused> {
         let mut stream = TcpStream::connect(addr).await.expect("connect");
         stream.set_nodelay(true).unwrap();
         let mut timing = Timing::default();
@@ -263,7 +279,7 @@ impl Client {
             assert!(matches!(n, Ok(0) | Err(_)), "closed after failure");
             return Err(Refused::Failed(reason));
         }
-        stream.write_all(&[1]).await.unwrap();
+        stream.write_all(&[u8::from(shared)]).await.unwrap();
         let init = read_exact(&mut stream, 24).await.map_err(closed)?;
         let width = u32::from(u16_at(&init, 0));
         let height = u32::from(u16_at(&init, 2));

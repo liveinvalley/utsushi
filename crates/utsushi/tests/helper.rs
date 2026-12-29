@@ -7,9 +7,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use utsushi::helper::Fault;
-use utsushi::net::{ConnectionId, InputSink, SourceEvent};
+use utsushi::net::SourceEvent;
 use utsushi_fb::rect::{FrameSize, Rect};
-use utsushi_ipc::control::{HeldKey, HelperMessage, ServiceMessage};
+use utsushi_ipc::control::HelperMessage;
+use utsushi_ipc::input::{InputMessage, KeyCode};
 
 use support::client::{Client, FORMATS};
 use support::helper::{FakeHelper, Harness, arranged};
@@ -58,16 +59,6 @@ fn full(m: &Model) -> SourceEvent {
     }
 }
 
-/// What the service sent a helper, but its `Section` messages.
-fn others(helper: &FakeHelper) -> Vec<ServiceMessage> {
-    helper
-        .received
-        .iter()
-        .filter(|m| !matches!(m, ServiceMessage::Section { .. }))
-        .cloned()
-        .collect()
-}
-
 /// Waits until the client's update shows `model`.
 async fn shows(c: &mut Client, model: &Model) {
     c.update_and_check(model).await;
@@ -86,8 +77,7 @@ async fn the_client_follows_the_fake_helper() {
     let info = c.update_and_check(&helper.model).await;
     assert_eq!(info.desktop_size, Some((64, 48)));
     // The connection had passed the handshake: the helper was told to capture.
-    helper.drain();
-    assert_eq!(others(&helper), [ServiceMessage::StartCapture]);
+    assert_eq!(helper.rest(), [InputMessage::StartCapture]);
 
     for _ in 0..60 {
         helper.step();
@@ -120,35 +110,27 @@ async fn the_client_follows_the_fake_helper() {
 
     // Input reaches the helper as the client sent it.
     c.key(0x61, true).await;
-    c.extended_key(0x62, 0x30, false).await;
+    c.extended_key(0x62, 0x30, true).await;
     c.pointer(5, 6, 1).await;
-    let mut got = Vec::new();
-    while got.len() < 3 {
-        if let m @ (ServiceMessage::Key { .. } | ServiceMessage::Pointer { .. }) = helper.recv() {
-            got.push(m);
-        }
-    }
-    let conn = match got[0] {
-        ServiceMessage::Key { connection, .. } => connection,
-        _ => unreachable!(),
+    let got = [helper.next(), helper.next(), helper.next()];
+    let InputMessage::Key { connection, .. } = got[0] else {
+        panic!("{got:?}")
+    };
+    let key = |key| InputMessage::Key {
+        connection,
+        key,
+        down: true,
     };
     assert_eq!(
         got,
         [
-            ServiceMessage::Key {
-                connection: conn,
-                keysym: 0x61,
-                scancode: None,
-                down: true
-            },
-            ServiceMessage::Key {
-                connection: conn,
-                keysym: 0x62,
-                scancode: Some(0x30),
-                down: false
-            },
-            ServiceMessage::Pointer {
-                connection: conn,
+            key(KeyCode::Character(0x61)),
+            key(KeyCode::Scan {
+                code: 0x30,
+                extended: false
+            }),
+            InputMessage::Pointer {
+                connection,
                 x: 5,
                 y: 6,
                 buttons: 1
@@ -158,12 +140,8 @@ async fn the_client_follows_the_fake_helper() {
 
     // The last connection closes: ConnectionClosed, then StopCapture.
     drop(c);
-    loop {
-        if helper.recv() == (ServiceMessage::ConnectionClosed { connection: conn }) {
-            break;
-        }
-    }
-    assert_eq!(helper.recv(), ServiceMessage::StopCapture);
+    assert_eq!(helper.next(), InputMessage::ConnectionClosed { connection });
+    assert_eq!(helper.next(), InputMessage::StopCapture);
     assert!(helper.faults().is_empty());
 }
 
@@ -225,7 +203,7 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
     }
     // A key is held when the helper dies.
     c.key(0xffe1, true).await;
-    while !matches!(first.recv(), ServiceMessage::Key { .. }) {}
+    while !matches!(first.next(), InputMessage::Key { .. }) {}
     let last_picture = first.model.clone();
     first.die_mid_write();
     // The half-written section is not collected: nothing reaches the client.
@@ -234,25 +212,11 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
     assert!(c.nothing_within(Duration::from_millis(200)).await);
     c.check(&last_picture);
 
-    // The next helper, of the same size: ReleaseAll and StartCapture, then
-    // after its first publish the client's frame is right.
+    // The next helper, of the same size: after its first publish the client's
+    // frame is right. The key is on the notes that it gets.
     let (mut second, event) = first_publish(&h, 30, 20, 12);
     assert_eq!(event, full(&second.model));
-    second.drain();
-    assert_eq!(
-        others(&second),
-        [
-            ServiceMessage::ReleaseAll {
-                keys: vec![HeldKey {
-                    keysym: 0xffe1,
-                    scancode: None,
-                    shortcut: false
-                }],
-                buttons: 0
-            },
-            ServiceMessage::StartCapture
-        ]
-    );
+    assert_eq!(second.rest(), [InputMessage::StartCapture]);
     c.read_update().await.expect("update");
     c.check(&second.model);
     for _ in 0..3 {
@@ -265,9 +229,7 @@ async fn a_helper_that_dies_mid_write_leaves_the_connection() {
     second.exit();
     let (mut third, event) = first_publish(&h, 24, 36, 13);
     assert_eq!(event, SourceEvent::SizeChanged);
-    // No key was held this time.
-    third.drain();
-    assert_eq!(others(&third), [ServiceMessage::StartCapture]);
+    assert_eq!(third.rest(), [InputMessage::StartCapture]);
     shows(&mut c, &third.model).await;
     // The abandoned mutex: ending the helper that has died changes nothing.
     assert_eq!(first.faults(), [Fault::NoSection]);
@@ -335,63 +297,4 @@ async fn a_failed_wait_for_the_mutex_ends_the_helper() {
     let (second, _) = first_publish(&h, 9, 9, 2);
     assert_eq!(first.faults(), [Fault::NoSection]);
     shows(&mut c, &second.model).await;
-}
-
-/// `ReleaseAll` carries what the last helper of the session held, and nothing
-/// else (P2 stage 5, finding F16).
-#[test]
-fn release_all_carries_what_was_held() {
-    let h = Harness::new(FrameSize::new(8, 8));
-    let (a, b) = (ConnectionId(1), ConnectionId(2));
-    let release_alls = |helper: &mut FakeHelper| -> Vec<ServiceMessage> {
-        helper.drain();
-        let mut m = others(helper);
-        m.retain(|m| matches!(m, ServiceMessage::ReleaseAll { .. }));
-        m
-    };
-    let held = |keysym, scancode, shortcut| HeldKey {
-        keysym,
-        scancode,
-        shortcut,
-    };
-
-    let mut first = h.start(8, 8, 1);
-    assert_eq!(release_alls(&mut first), []);
-    h.sink.key(a, 0x62, true);
-    h.sink.key(a, 0xffe3, true); // Control
-    h.sink.key(a, 0x61, true);
-    h.sink.key(a, 0x61, true); // repeated
-    h.sink.key(a, 0x63, true);
-    h.sink.key(a, 0x63, false);
-    h.sink.extended_key(b, 0x61, 0x1e, true);
-    h.sink.extended_key(b, 0x7a, 0x2c, true);
-    // Released by its scancode, whatever the keysym.
-    h.sink.extended_key(b, 0x5a, 0x2c, false);
-    h.sink.key(b, 0x62, true); // also held by the other connection
-    h.sink.pointer(a, 1, 1, 0b1001); // left, and a wheel step
-    h.sink.pointer(b, 1, 1, 0b0100);
-    h.sink.detach();
-    // Pressed without a helper: never reaches one.
-    h.sink.key(a, 0x64, true);
-
-    // Once.
-    let mut second = h.start(8, 8, 2);
-    assert_eq!(
-        release_alls(&mut second),
-        [ServiceMessage::ReleaseAll {
-            keys: vec![
-                held(0x61, None, true),
-                held(0xffe3, None, false),
-                held(0x62, None, false),
-                held(0x61, Some(0x1e), false),
-            ],
-            buttons: 0b101,
-        }]
-    );
-    h.sink.key(a, 0x65, true);
-    h.sink.key(a, 0x65, false);
-    h.sink.pointer(a, 1, 1, 0);
-    h.sink.detach();
-    let mut third = h.start(8, 8, 3);
-    assert_eq!(release_alls(&mut third), []);
 }

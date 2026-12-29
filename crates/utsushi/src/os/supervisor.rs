@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
 use utsushi_os::service::follower::ExitCounted;
-use utsushi_os::service::os::{Event, MAX_TIME, Millis, News, OsError, ServiceOs};
+use utsushi_os::service::notes::SlotNotes;
+use utsushi_os::service::os::{Event, Ghost, MAX_TIME, Millis, News, OsError, ServiceOs};
 use utsushi_os::service::status::Accepting;
 use utsushi_os::service::supervisor::Supervisor;
 use utsushi_session::reading::{MAX_HELPERS, Reading};
@@ -305,6 +306,10 @@ impl ServiceOs for WinOs {
         self.noted(spawn::create_event())
     }
 
+    fn create_notes(&mut self) -> Result<Handle, OsError> {
+        self.noted(spawn::create_notes())
+    }
+
     fn create_pipe(&mut self) -> Result<(Handle, Handle), OsError> {
         self.noted(spawn::create_pipe())
     }
@@ -334,8 +339,11 @@ impl ServiceOs for WinOs {
         event: &Handle,
         reads: &Handle,
         writes: &Handle,
+        notes: &Handle,
+        _slot: Ghost<SlotNotes>,
     ) -> Result<Process, OsError> {
-        let created = spawn::create_suspended(id, &self.exe, token, [mutex, event, reads, writes]);
+        let inherited = [mutex, event, reads, writes, notes];
+        let created = spawn::create_suspended(id, &self.exe, token, inherited);
         self.noted(created)
     }
 

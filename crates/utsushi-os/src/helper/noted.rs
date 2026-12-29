@@ -7,24 +7,35 @@
 //! that never came. The next helper of the session releases what they name
 //! before anything else.
 //!
-//! Replaces `helper::input`'s `InputOs` and `Injector` in stage 3 of P4. What
-//! is not restated here stays: the field rules, `Happened`, `down_after`,
-//! `releases_ok`, `taken_in`, `only_releases`, `retried_first`.
+//! The field rules of `SendInput` and the release rule are in
+//! [`crate::helper::input`].
+//!
+//! Every press and release is a call of `SendInput` of its own, so that what
+//! Windows took of a key is known item by item. A move and the wheel steps with
+//! it are one call.
 
-// The bodies come with the proofs.
-#![allow(unused_variables, dead_code)]
+mod list;
+mod sends;
+mod steps;
+#[cfg(test)]
+mod tests;
 
 use super::input::*;
 use super::keymap::Item;
-#[cfg(verus_only)]
 use super::typing::*;
 use crate::holding::*;
 use utsushi_ipc::input::*;
 use vstd::prelude::*;
+#[allow(unused_imports)]
+use {list::*, sends::*, steps::*};
 
 /// The items that the section of notes has room for.
 #[verus_verify]
 pub const NOTES: usize = 1_024;
+
+/// The bytes of the section: a `u32` for each item.
+#[verus_verify]
+pub const NOTES_BYTES: usize = 4 * NOTES;
 
 verus! {
 
@@ -214,15 +225,24 @@ pub open spec fn noted_ok<O: NotedOs>(v: NotedView, os: &O) -> bool {
     // H-1: no release without a press.
     &&& releases_ok(v.happened)
     &&& taken_in(v.happened) == os.taken()
-    &&& down_after(v.happened) == down_in(os.found(), os.taken())
+    &&& down_after(v.happened) == down_in(
+        os.found(),
+        os.taken(),
+    )
     // R-1: an item is down exactly while a connection holds it, or its release
     // is still owed.
     &&& forall|item: Item| #[trigger]
         down_after(v.happened).contains(item) <==> somebody_holds(v, item) || v.owed.contains(item)
-    &&& forall|item: Item| #[trigger] v.owed.contains(item) ==> !somebody_holds(v, item)
-    // Z-1: the notes name exactly what is down.
     &&& forall|item: Item| #[trigger]
-        os.noted().contains(item) <==> down_after(v.happened).contains(item)
+        v.owed.contains(item) ==> !somebody_holds(
+            v,
+            item,
+        )
+        // Z-1: the notes name exactly what is down.
+    &&& forall|item: Item| #[trigger]
+        os.noted().contains(item) <==> down_after(v.happened).contains(
+            item,
+        )
     // A connection holds what its messages say, and nothing else.
     &&& forall|c: u64| #[trigger] v.pressed.dom().contains(c)
     &&& forall|c: u64| #[trigger] v.pressed[c].dom() == held_after(v.given, c)
@@ -246,9 +266,8 @@ pub open spec fn new_press(v: NotedView, m: InputMessage, c: u64, s: Source) -> 
 /// wheels. So no modifier is pressed or released for a character (K-3).
 pub open spec fn only_for(a: NotedView, b: NotedView, m: InputMessage) -> bool {
     forall|i: int|
-        a.happened.len() <= i < b.happened.len() ==> (#[trigger] b.happened[i] matches Happened::Took(
-            input,
-        ) && match change(input) {
+        a.happened.len() <= i < b.happened.len() ==> (
+        #[trigger] b.happened[i] matches Happened::Took(input) && match change(input) {
             Some((item, true)) => exists|c: u64| #[trigger] of(m, c) && holds(b, c).contains(item),
             Some((item, false)) => a.owed.contains(item) || exists|c: u64| #[trigger]
                 of(m, c) && holds(a, c).contains(item),
@@ -268,7 +287,11 @@ pub open spec fn carried_out(
     &&& a.happened.len() <= b.happened.len()
     &&& b.happened.take(a.happened.len() as int) == a.happened
     &&& b.given == a.given.push(m)
-    &&& only_for(a, b, m)
+    &&& only_for(
+        a,
+        b,
+        m,
+    )
     // Only its connection is concerned, and there what is still held stays as it
     // was pressed.
     &&& forall|c: u64| #![trigger b.pressed[c]] !of(m, c) ==> b.pressed[c] == a.pressed[c]
@@ -284,7 +307,7 @@ pub open spec fn carried_out(
             &&& b.pressed[c][s].is_prefix_of(source_items(readings.last(), s))
             &&& quiet ==> b.pressed[c][s] == source_items(readings.last(), s)
         }
-    // What is owed was tried first, and is gone unless Windows refused again.
+        // What is owed was tried first, and is gone unless Windows refused again.
     &&& (exists|c: u64| of(m, c)) ==> {
         &&& retried_first(a.happened, b.happened, a.owed, quiet)
         &&& quiet ==> b.owed == ISet::<Item>::empty()
@@ -345,32 +368,29 @@ pub proof fn r1_nothing_is_left<O: NotedOs>(v: NotedView, os: &O)
 
 } // verus!
 
+/// A key or a button that a connection holds, with what Windows took for it.
 #[verus_verify]
-struct Holder {
-    connection: u64,
-    held: Vec<(Source, Vec<Item>)>,
+struct Entry {
+    c: u64,
+    s: Source,
+    items: Vec<Item>,
 }
 
 /// The keys and buttons that the connections hold, and the releases owed.
 #[verus_verify]
 pub struct Noted {
-    connections: Vec<Holder>,
+    /// In the order of the presses.
+    held: Vec<Entry>,
     owed: Vec<Item>,
+    /// The last mask of each connection, if it is not 0: a bit of a wheel turns
+    /// it only when it is new.
+    masks: Vec<(u64, u8)>,
     happened: Ghost<Seq<Happened>>,
     given: Ghost<Seq<InputMessage>>,
+    pressed: Ghost<IMap<u64, Map<Source, Seq<Item>>>>,
 }
 
 verus! {
-
-spec fn pairs(held: Seq<(Source, Vec<Item>)>) -> Map<Source, Seq<Item>>
-    decreases held.len(),
-{
-    if held.len() == 0 {
-        Map::empty()
-    } else {
-        pairs(held.drop_last()).insert(held.last().0, held.last().1@)
-    }
-}
 
 impl View for Noted {
     type V = NotedView;
@@ -379,21 +399,7 @@ impl View for Noted {
         NotedView {
             happened: self.happened@,
             given: self.given@,
-            pressed: IMap::new(
-                |c: u64| true,
-                |c: u64|
-                    if exists|i: int|
-                        0 <= i < self.connections@.len() && (#[trigger] self.connections@[i]).connection
-                            == c {
-                        pairs(
-                            self.connections@[choose|i: int|
-                                0 <= i < self.connections@.len() && (
-                                #[trigger] self.connections@[i]).connection == c].held@,
-                        )
-                    } else {
-                        Map::empty()
-                    },
-            ),
+            pressed: self.pressed@,
             owed: ISet::new(|item: Item| self.owed@.contains(item)),
         }
     }
@@ -402,10 +408,8 @@ impl View for Noted {
 impl Noted {
     /// Facts for the proofs only.
     pub closed spec fn wf(&self) -> bool {
-        &&& self.owed@.no_duplicates()
-        &&& forall|i: int, j: int|
-            0 <= i < j < self.connections@.len() ==> (#[trigger] self.connections@[i]).connection != (
-            #[trigger] self.connections@[j]).connection
+        &&& listed(self.held@, self.pressed@)
+        &&& owed_ok(self.owed@)
     }
 
     pub open spec fn ok<O: NotedOs>(&self, os: &O) -> bool {
@@ -431,7 +435,28 @@ impl Noted {
             forall|i: int| 0 <= i < r@.happened.len() ==> #[trigger] r@.happened[i] is Left,
     )]
     pub fn new<O: NotedOs>(os: &O) -> Self {
-        unimplemented!()
+        let owed = os.notes();
+        proof_decl! { let ghost h = lefts(owed@); }
+        proof! {
+            lemma_left(owed@, owed@.len() as int);
+            assert(owed@.take(owed@.len() as int) =~= owed@);
+            assert(os.taken() =~= Seq::empty());
+            assert(down_after(h) =~= os.noted());
+        }
+        proof_decl! { let ghost owed0 = owed@; }
+        let r = Self::start(owed);
+        proof! {
+            assert(listed(r.held@, r.pressed@));
+            assert forall|i: int| 0 <= i < owed0.len() implies sendable(#[trigger] owed0[i]) by {
+                assert(items_ok(seq![owed0[i]]));
+                assert(seq![owed0[i]][0] == owed0[i]);
+            }
+            assert(r.mid(os)) by {
+                assert forall|x: Item| #[trigger] down_after(r.happened@).contains(x) <==> in_list(r.held@, x) || r.owed@.contains(x) || ISet::<Item>::empty().contains(x) by { assert(owed0.contains(x) <==> os.noted().contains(x)); }
+            }
+            r.lemma_mid(os);
+        }
+        r
     }
 
     /// Carries out one message. First it tries the owed releases again.
@@ -449,8 +474,104 @@ impl Noted {
                 final(os).refusals() == old(os).refusals(),
             ),
     )]
+    #[cfg_attr(verus_only, verifier::rlimit(60))]
     pub fn message<O: NotedOs>(&mut self, os: &mut O, message: &InputMessage) {
-        unimplemented!()
+        proof! { self.lemma_mid(os); }
+        proof_decl! { let ghost a = self@; let ghost f0 = os.refusals(); }
+        let who = match message {
+            InputMessage::Key { connection, .. } => *connection,
+            InputMessage::Pointer { connection, .. } => *connection,
+            InputMessage::ConnectionClosed { connection } => *connection,
+            _ => {
+                self.keep(message);
+                proof! {
+                    self.lemma_mid(os);
+                    lemma_given(a.given, *message);
+                    assert forall|c: u64| (#[trigger] self@.pressed[c]).dom() == held_after(self@.given, c) by { assert(a.pressed[c].dom() == held_after(a.given, c)); }
+                    self.lemma_ok(os);
+                    assert(a.happened.take(a.happened.len() as int) =~= a.happened);
+                }
+                return;
+            }
+        };
+        again(os, &mut self.happened, self.held.as_slice(), &mut self.owed);
+        proof_decl! { let ghost b = self@; let ghost f1 = os.refusals(); }
+        proof! {
+            self.lemma_mid(os);
+            assert(set_of(old(self).owed@) =~= a.owed);
+            if f1 == f0 { assert(b.owed =~= ISet::empty()); }
+        }
+        // What a repeat presses.
+        proof_decl! { let ghost mut again_pressed = ISet::<Item>::empty(); }
+        proof! { lemma_start(b, who, os.readings()); assert(b.pressed.dom().contains(who)); }
+        match message {
+            InputMessage::Key {
+                connection,
+                key,
+                down,
+            } => {
+                let s = Source::Key(*key);
+                let place = find(self.held.as_slice(), who, s);
+                proof! { if place is None && b.pressed[who].dom().contains(s) { let i = choose|i: int| #[trigger] at(self.held@, i, who, s); assert(false); } }
+                match place {
+                    None => {
+                        if *down {
+                            os.read();
+                            let items = os.items(*key);
+                            proof! { k1_items_can_be_sent(os.readings().last(), *key); }
+                            self.add_entry(os, who, s, &items);
+                            proof! { lemma_start(b, who, os.readings()); lemma_chain(b, b, self@, who, s, os.readings(), true, os.refusals() == f1); }
+                        }
+                    }
+                    Some(i) => {
+                        if *down {
+                            self.repeat(os, i);
+                            proof! { again_pressed = holds(b, who); assert(holds(self@, who) =~= holds(b, who)); }
+                        } else {
+                            self.drop_entry(os, i);
+                            proof! { lemma_chain(b, b, self@, who, s, os.readings(), true, os.refusals() == f1); }
+                        }
+                    }
+                }
+            }
+            InputMessage::Pointer { x, y, buttons, .. } => {
+                self.moves(os, who, *x, *y, *buttons);
+                proof_decl! { let ghost moved = self@; let ghost f2 = os.refusals(); }
+                proof! { lemma_buttons(a.given, who); assert(a.pressed[who].dom() == held_after(a.given, who)); }
+                self.button(os, who, *buttons);
+                proof! {
+                    assert(moved.owed =~= b.owed);
+                    lemma_moved(b, moved, self@, who, os.readings(), f2 == f1, os.refusals() == f2);
+                }
+            }
+            _ => {
+                let _ = self.turn(who, 0);
+                self.all(os, who);
+            }
+        }
+        proof_decl! { let ghost z0 = self@; }
+        proof_decl! {
+            let ghost p = if again_pressed == ISet::<Item>::empty() { fresh(b, z0, who) } else { again_pressed };
+        }
+        proof! {
+            lemma_fresh(b, z0, who);
+            assert(pressing(b, z0, who, os.readings(), os.refusals() == f1, p));
+        }
+        self.keep(message);
+        proof! {
+            self.lemma_mid(os);
+            assert(self@.owed =~= z0.owed);
+            assert(pressing(b, self@, who, os.readings(), os.refusals() == f1, p));
+            assert(holds(self@, who) =~= holds(z0, who));
+            lemma_given(a.given, *message);
+            let z = self@;
+            assert forall|c: u64| (#[trigger] z.pressed[c]).dom() == held_after(z.given, c) by {
+                assert(a.pressed[c].dom() == held_after(a.given, c));
+                assert(z.pressed[c].dom() =~= if of(*message, c) { holds_next(a.pressed[c].dom(), *message) } else { a.pressed[c].dom() });
+            }
+            self.lemma_ok(os);
+            lemma_done(a, b, z, *message, who, os.readings(), f1 == f0, os.refusals() == f1, p);
+        }
     }
 
     /// Tries the owed releases: at the start, after a desktop switch, and every
@@ -475,7 +596,14 @@ impl Noted {
             final(self)@.pressed == old(self)@.pressed,
     )]
     pub fn retry<O: NotedOs>(&mut self, os: &mut O) {
-        unimplemented!()
+        proof! { self.lemma_mid(os); }
+        again(os, &mut self.happened, self.held.as_slice(), &mut self.owed);
+        proof! {
+            assert forall|c: u64| (#[trigger] self@.pressed[c]).dom() == held_after(self@.given, c) by { assert(old(self)@.pressed[c].dom() == held_after(old(self)@.given, c)); }
+            self.lemma_ok(os);
+            assert(set_of(old(self).owed@) =~= old(self)@.owed);
+            if os.refusals() == old(os).refusals() { assert(self@.owed =~= ISet::empty()); }
+        }
     }
 
     #[verus_spec(r =>
@@ -483,7 +611,15 @@ impl Noted {
             r == (self@.owed != ISet::<Item>::empty()),
     )]
     pub fn retry_pending(&self) -> bool {
-        unimplemented!()
+        let r = !self.owed.is_empty();
+        proof! {
+            if r {
+                assert(self@.owed.contains(self.owed@[0]));
+            } else {
+                assert(self@.owed =~= ISet::empty());
+            }
+        }
+        r
     }
 
     /// The service stops: releases what every connection holds and what is owed.
@@ -500,6 +636,14 @@ impl Noted {
                 == ISet::<Item>::empty(),
     )]
     pub fn end<O: NotedOs>(&mut self, os: &mut O) {
-        unimplemented!()
+        proof! { self.lemma_mid(os); }
+        again(os, &mut self.happened, self.held.as_slice(), &mut self.owed);
+        self.empty(os);
+        proof! {
+            self.lemma_mid(os);
+            if os.refusals() == old(os).refusals() {
+                assert(down_after(self@.happened) =~= ISet::empty());
+            }
+        }
     }
 }
