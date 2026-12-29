@@ -51,7 +51,7 @@ An earlier run mixed keys and Unicode in one composition: K, A, `(` as Unicode, 
 
 Date: 2026-12-29. Why: what happens to the Japanese keys of clients that send scan codes, and how the helper can read Caps Lock, were left open by the P4 instruction (§3.2, §8).
 
-- **Server:** the same stack, set up with `run.sh windows <folder> jis`. Windows reports type 7, subtype 0 (2 was set) and 12 function keys. With the layout 0411 the scan codes 0x29, 0x70, 0x79, 0x7B, 0x7D and 0x73 have a virtual key, and `@` and `:` sit on keys of their own: a real Japanese layout. With 0409 the codes 0x70, 0x79 and 0x7D have none.
+- **Server:** the same stack, set up with `run.sh windows <folder> jis`. Windows reports type 7 and 12 function keys; the subtype was 0 on the first stack and 2, as set, on the second. With the layout 0411 the scan codes 0x29, 0x70, 0x79, 0x7B, 0x7D and 0x73 have a virtual key, and `@` and `:` sit on keys of their own: a real Japanese layout. With 0409 the codes 0x70, 0x79 and 0x7D have none.
 - **Client:** platform B, Japanese keyboard, TigerVNC, which sends scan codes. utsushi was the build of CI run 52318738127, with P1's temporary mapping.
 
 ## With TigerVNC, by the Owner
@@ -94,16 +94,50 @@ Another process toggled Caps Lock while a script read the state.
 | `GetKeyboardState` in a new thread | Right |
 | `GetKeyboardState` in the long-lived thread | **One change behind** |
 
+## With Guacamole, by the Owner
+
+A second stack of the same day, also with a Japanese keyboard; Guacamole from the commits of ADR-020, Edge, client B with the Microsoft IME.
+
+| Did | Result |
+|---|---|
+| Typed user name and password on the sign-in screen | Signed in |
+| `@ : + * = & ( )`, input language Japanese, IME off | All eight right |
+| The Japanese keys, one after the other, three rounds | **Only the IME of the client reacts. Nothing arrives at the server**: its log has no unmapped key, while 0xff25 sent once by a script through the same Guacamole was logged |
+| Text by the client's IME, server's IME off: `日本語を入力する`, `今日は、GuacamoleでABCと打つ。` | Both lines right by code points, without extra key presses. This is the normal input, not *text input* |
+| `ka` by the client's IME, server's IME on | か once, but Enter twice: the server's IME takes the character into a composition of its own |
+
+In P1 the same five keys arrived as 0xff25, with Guacamole 1.6.0. Whether the version makes the difference was not looked into.
+
+**Trial: characters as keys.** A throw-away helper sent every character that has a key on the layout as that key. The server's IME was switched with the mouse, the client's was off.
+
+| Typed | Text |
+|---|---|
+| `nihongo`, Space, Enter | 日本語 |
+| `kyouhaiitenkidesu`, Space, Enter | 今日はいい天気です |
+| `(abc) @ : + * = &`, IME on | （あｂｃ）＠：＋＊＝＆, as the IME does it |
+| `Hello, World! (test) @:`, IME off | the same |
+
+Client and server had the same layout, so no state of Shift was wrong.
+
+## The IME did not turn on, cause unknown
+
+Once, in the first session on the second stack, `VK_IME_ON` had no effect: five presses over several minutes, and one of `VK_KANJI`. Windows refused none of them, the input language was Japanese, no key was held. After `k`, `a`, Enter were sent as keys (the `k` was lost) it worked. A script on the first stack had shown the same picture; it was taken for a fault of the script then.
+
+It did not come back: in a new window, after Unicode text, after a new sign-in, with the same steps repeated by hand, or in the first session of a new user profile. Whether scan codes fail in that state too is not known.
+
 ## What follows
 
 1. **With a Japanese keyboard at the server, the scan codes of the Japanese keys need no replacing.** They do what the keys say, and 0x29 and 0x79 have effects that `VK_IME_ON` and `VK_IME_OFF` do not have.
 2. A replacement is a question only for a server with a US keyboard, where 0x29 types `` ` `` and 0x70 does nothing. Only the helper sees which keyboard Windows has. The proposal comes with the specifications.
 3. **`GetKeyState` can read Caps Lock**; `GetKeyboardState` in a thread that lives on must not be used. To be confirmed in the helper.
-4. Kana lock changes what keys type while the IME is on. How the table treats it is settled with the specifications.
+4. **Characters sent as keys make the server's IME usable from Guacamole**, as ADR-009 expects.
+5. **But 0xff25 cannot be counted on to turn it on**: with this Guacamole and a Japanese IME at the client it never arrives. Text by the client's IME works already. What this means for ADR-009 and the exit criterion is put to the Owner.
+6. Kana lock changes what keys type while the IME is on. How the table treats it is settled with the specifications.
 
 ## Not shown
 
 - `GetKeyState` in the helper, which runs as LocalSystem, on its input thread; the script ran as the signed-in user.
-- Guacamole with a Japanese keyboard at the server; the tests with it above were not repeated.
+- `VK_IME_ON` and `VK_IME_OFF` sent by the helper.
+- Guacamole with another browser, or without a Japanese IME at the client.
 - Windows 11, and a real Japanese keyboard at the server: P4 stage 6, on B.
 - Programs other than Notepad.
