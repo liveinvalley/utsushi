@@ -4,7 +4,7 @@ Date: 2026-12-28, part 1 revised on 2026-12-29. Stage 1 has three pull requests;
 
 | Part | Role | Status |
 |---|---|---|
-| 1. Security review of the Ctrl+Alt+Del process | Architect | **Draft.** The documentation is read; the measurements below are open. ADR-016 and design §17 item 9 change after them. |
+| 1. Security review of the Ctrl+Alt+Del process | Architect | **Draft.** Documentation read; the measurement tool is built (CI green); the measurements on EC2 are open. ADR-016 and design §17 item 9 change after them. |
 | 2. Keyboard tests on a Japanese keyboard | Implementer | Not started |
 | 3. Specifications | Implementer | Not started |
 
@@ -18,6 +18,7 @@ The question of ADR-016: what can other processes of the same user do to a proce
 2. **What is gained is the UIAccess flag, not administrator rights.** With it a program can send messages and input to windows of a higher integrity level on the user's desktop, such as the window of an elevated program.
 3. **A descriptor alone does not close this.** Four protections are needed together (question 3). Whether `SendSAS` still works with them is measured (M4).
 4. **Two ways are left, B and E.** B starts the protected process for the console and for RDP sessions alike. E starts it for RDP sessions only, and the service calls `SendSAS(FALSE)` for the console. **Proposed: M3 decides between them** (question 5).
+5. **The measurements are built and run read-only.** `utsushi-probe` gained `protect-target`, `hold` and `access-check` (CI green). They confirm that an open is *refused*; they never write to memory, run anything with a copied token, or send input. Two vectors are left to a separate step: the hook (vector 7) and the sweep for a leaked handle (vector 8).
 
 Sources are named by number, [S1] to [S19], and listed at the end. "Expected" marks a conclusion that no page states.
 
@@ -99,6 +100,30 @@ The process is created suspended in any case, to be put into its job before it r
 
 The four protections are built in both cases. If M1 fails, E is out. If M4 fails, D is what is left, or a way with a known weakness; that is the Owner's decision (P4 instruction §3.4).
 
+## Adversarial coverage
+
+Every way a process of `tester` could reach the target P, and whether a protection closes it and a measurement confirms it. Attacker: another process of the same user, medium integrity. P: the user's token with the UIAccess flag, no window, about 5 s.
+
+| # | Vector | Closed by | Confirmed by |
+|---|---|---|---|
+| 1 | Open with write, inject code | Descriptor 1 | M2 / M4 (`access-check`) |
+| 2 | Open → `CreateRemoteThread` | Descriptor 1 | M4 (`create_thread`) |
+| 3 | Open → `OpenProcessToken` → copy | Descriptor 1 | M4 (`TOKEN_DUPLICATE`) |
+| 4 | `OpenThread` → `SetThreadContext` / APC | Thread descriptor | M4 (`set_context`) |
+| 5 | Open with `DUP_HANDLE`, steal a handle P holds | Descriptor 1 | M4 (`dup_handle`) |
+| 6 | Global hook | Extension-point policy (protection 2) | Documentation only [S7] |
+| 7 | Thread hook (DLL injection) | Integrity step (protection 2) | **Not measured here** — ships separately |
+| 8 | A third party holds a handle to P (conhost, WER) | Protections 3, 4 | **Not measured here** — handle sweep ships separately |
+| 9 | Redirect which DLL P loads | Environment, folder rights, DOS-device names [S1, S8] | Documentation only |
+| 10 | AppInit DLLs, LSP, legacy IME | Extension-point policy (protection 2) | Documentation only [S7] |
+| 11 | Window messages (shatter) | P creates no window | — |
+| 12 | `SeDebugPrivilege` bypass | — (an administrator already) | Out of a user's reach |
+| 13 | Open during creation (the suspended window) | Descriptor applied at creation, not after | M4 (`--suspended`) |
+
+Folded into the design from this review: the descriptor is applied at creation for both process and thread, so there is no window (13); `access-check` tries `TOKEN_DUPLICATE`, `PROCESS_CREATE_THREAD` and `PROCESS_DUP_HANDLE` by name, not only a read open (2, 3, 5).
+
+**What the measurements cannot settle.** The checks confirm that access is *refused* (1–5, 13), and vector 8 is confirmable the same read-only way once its sweep is added. Vectors 6, 7, 9, 10 and the *use* (not the mere reach) of a copied token in M3 would each need the attack itself to be reproduced and run. This review does not do that. They rest on the documentation and on Forshaw [S4], and are marked so. So "no way to more rights that cannot be closed" holds for the open-and-copy family; for the rest it is argued, not demonstrated.
+
 ## Measurements
 
 They need a signed-in user who is not an administrator. The stack of part 2 has one (`tester`), so they run there, in the same session of work.
@@ -107,11 +132,11 @@ They need a signed-in user who is not an administrator. The stack of part 2 has 
 |---|---|---|
 | M1 | `SendSAS(FALSE)` by the service, console locked and unlocked with a user signed in | Whether E is possible. The locked case was never tried. |
 | M2 | A program of `tester` asks for write access to the process of way A and for its token; whether a copy still has the flag after the process has ended, and after its integrity level was lowered to that of the user | Questions 1 and 2: whether the weakness is real |
-| M3 | The same requests for the token of a UIAccess program that comes with Windows | **B or E** |
-| M4 | Way B, on the console (also locked) and in an RDP session, with the protections added one after the other: the desktop changes; the requests of M2 are refused for the process, the thread and the token; a hook on its thread does not load a DLL | Whether B and E work, and which protections `SendSAS` tolerates |
+| M3 | Read-only: open the token of a UIAccess program that ships with Windows and read its flag and integrity | **B or E.** It shows the flag is *reachable*; that a copy is *usable* rests on [S4] |
+| M4 | Way B, on the console (also locked) and in an RDP session, with the protections added one after the other: the desktop changes; every open of the process, the thread and the token is refused | Whether B and E work, and which protections `SendSAS` tolerates |
 
 - **M1 needs no new code**: `utsushi-probe sas --token none`.
-- **M2 to M4 need a small measuring program** in `tools/`, to be approved before it is written. It asks for access and notes the answer. For the hook it has a DLL that only notes that it was loaded, set on the thread of our own process alone. It changes no other process and starts nothing with a copied token. It is no product code and is removed after the review.
+- **M2 to M4 use the measurement subcommands** of `utsushi-probe` (`protect-target`, `hold`, `access-check`), written in this stage, CI green. They are read-only: each reports whether an open was refused, with the error. They never write to another process, run anything with a copied token, or send input. Throw-away; removed after the review. The hook check (vector 7) and the system-handle sweep (vector 8) are not part of them and are a separate step.
 - **M4 needs an RDP session on the test stack**, through a forwarded port, without a port open to the internet.
 
 ## Also found
