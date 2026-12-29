@@ -1,12 +1,8 @@
 //! P4: the messages of codec version 4 that differ from version 3, with their
 //! encodings, and the transfer of clipboard texts in parts.
 //!
-//! Stage 3 of P4 moves them into `control`: [`InputMessage`] replaces `Key`,
-//! `Pointer`, `ConnectionClosed` and `ReleaseAll` of `ServiceMessage`, and a
-//! [`Part`] is added in both directions.
-
-// The bodies come with the proofs.
-#![allow(unused_variables, dead_code)]
+//! The codec of [`crate::control`] carries an [`InputMessage`] to the helper,
+//! and a [`Part`] in both directions.
 
 #[allow(unused_imports)]
 use crate::bytes::*;
@@ -162,7 +158,12 @@ impl Assembler {
     )]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        unimplemented!()
+        let r = Assembler {
+            serial: None,
+            bytes: Vec::new(),
+        };
+        proof! { assert(r.bytes@ =~= Seq::empty()); }
+        r
     }
 
     #[verus_spec(r =>
@@ -185,6 +186,71 @@ impl Assembler {
             },
     )]
     pub fn push(&mut self, part: Part) -> Joined {
-        unimplemented!()
+        let goes_on = match self.serial {
+            Some(serial) => serial == part.serial,
+            None => false,
+        };
+        if !goes_on {
+            // What was there of another text is dropped.
+            self.bytes = Vec::new();
+        }
+        proof! { assert(self.bytes@ + part.bytes@ =~= joined(old(self)@, part)); }
+        if part.bytes.len() > MAX_CLIPBOARD_TEXT - self.bytes.len() {
+            return Joined::TooLong;
+        }
+        self.bytes.extend_from_slice(part.bytes.as_slice());
+        proof! { assert(self.bytes@ =~= joined(old(self)@, part)); }
+        if part.last {
+            self.serial = None;
+            let mut text = Vec::new();
+            std::mem::swap(&mut text, &mut self.bytes);
+            Joined::Text(text)
+        } else {
+            self.serial = Some(part.serial);
+            Joined::More
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(serial: u32, last: bool, bytes: &[u8]) -> Part {
+        Part {
+            serial,
+            last,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_new_serial_drops_the_unfinished_text() {
+        let mut a = Assembler::new();
+        assert_eq!(a.push(part(1, false, b"lost ")), Joined::More);
+        assert_eq!(a.push(part(2, false, b"kept ")), Joined::More);
+        assert_eq!(
+            a.push(part(2, true, b"text")),
+            Joined::Text(b"kept text".to_vec())
+        );
+        // The same serial after the last part is a text of its own.
+        assert_eq!(a.push(part(2, true, b"")), Joined::Text(Vec::new()));
+    }
+
+    #[test]
+    fn the_longest_text_and_one_byte_more() {
+        let full = vec![b'a'; MAX_PART];
+        for over in [false, true] {
+            let mut a = Assembler::new();
+            for _ in 0..MAX_CLIPBOARD_TEXT / MAX_PART {
+                assert_eq!(a.push(part(7, false, &full)), Joined::More);
+            }
+            let end = a.push(part(7, true, if over { b"b" } else { b"" }));
+            if over {
+                assert_eq!(end, Joined::TooLong);
+            } else {
+                assert!(matches!(end, Joined::Text(t) if t.len() == MAX_CLIPBOARD_TEXT));
+            }
+        }
     }
 }

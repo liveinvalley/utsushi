@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod helper;
+pub mod rig;
 pub mod source;
 
 use std::net::SocketAddr;
@@ -17,13 +18,14 @@ use tokio::sync::watch;
 use utsushi::net::{
     Bound, ConnectionId, ConnectionIds, FrameHub, InputSink, Screen, ServerConfig, serve,
 };
+use utsushi_ipc::input::KeyCode;
+use utsushi_os::service::desk::Member;
 
 pub const PASSWORD: &[u8] = b"secret12";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    Key(ConnectionId, u32, bool),
-    ExtendedKey(ConnectionId, u32, u32, bool),
+    Key(ConnectionId, KeyCode, bool),
     Pointer(ConnectionId, u16, u16, u8),
     Released(ConnectionId),
     Closed(ConnectionId),
@@ -55,12 +57,10 @@ impl RecordingSink {
 }
 
 impl InputSink for RecordingSink {
-    fn key(&self, conn: ConnectionId, keysym: u32, down: bool) {
-        self.push(Input::Key(conn, keysym, down));
-    }
+    fn connection_opened(&self, _: ConnectionId, _: Member) {}
 
-    fn extended_key(&self, conn: ConnectionId, keysym: u32, scancode: u32, down: bool) {
-        self.push(Input::ExtendedKey(conn, keysym, scancode, down));
+    fn key(&self, conn: ConnectionId, key: KeyCode, down: bool) {
+        self.push(Input::Key(conn, key, down));
     }
 
     fn pointer(&self, conn: ConnectionId, x: u16, y: u16, buttons: u8) {

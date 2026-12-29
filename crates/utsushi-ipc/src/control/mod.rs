@@ -5,8 +5,7 @@
 //! little-endian. `flags` is 0 in P2; any other value is refused. `length` is
 //! the payload's length, at most the type's limit. Each direction has its own
 //! type numbers. The encoding of each message is unique: booleans are 0 or 1,
-//! no padding, and an absent scancode is 0 with its flag clear (P2
-//! specifications §2.2).
+//! and what is unused is 0 (P2 specifications §2.2).
 
 pub mod decode;
 pub mod encode;
@@ -14,6 +13,7 @@ pub mod stream;
 
 use utsushi_fb::cursor::PointerShapeInfo;
 // Used by the `spec fn`s only, which normal builds erase.
+use crate::input::*;
 #[allow(unused_imports)]
 use utsushi_fb::cursor::PointerShapeType;
 use utsushi_fb::rect::*;
@@ -27,7 +27,7 @@ pub const FRAME_HEADER: usize = 8;
 
 /// The version of this codec, sent in `Hello`.
 #[verus_verify]
-pub const CODEC_VERSION: u32 = 3;
+pub const CODEC_VERSION: u32 = 4;
 
 /// The longest pointer shape buffer: 256 × 256 pixels of 4 bytes. A larger
 /// shape is not sent (P2 instruction §3.1).
@@ -42,13 +42,13 @@ pub const MAX_LOG_TEXT: usize = 4096;
 #[verus_verify]
 pub const CURSOR_SHAPE_FIXED: usize = 24;
 
-/// The most keys of a `ReleaseAll`. No one holds as many.
+/// Bytes of a `Key` payload.
 #[verus_verify]
-pub const MAX_HELD_KEYS: usize = 256;
+pub const KEY_LEN: usize = 20;
 
-/// Bytes of one key of a `ReleaseAll`.
+/// Bytes of a `Clipboard` payload before the text.
 #[verus_verify]
-pub const HELD_KEY_LEN: usize = 9;
+pub const PART_FIXED: usize = 8;
 
 /// The most outputs of an `Arranged`, and so the most capture threads of a
 /// helper.
@@ -108,19 +108,6 @@ pub enum LogLevel {
     Trace,
 }
 
-/// A key that a connection held when its helper ended, with what the next
-/// helper needs to release it the way it was pressed.
-#[verus_verify]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldKey {
-    /// As in the `Key` message that pressed it.
-    pub keysym: u32,
-    /// As in the `Key` message that pressed it.
-    pub scancode: Option<u32>,
-    /// Control, Alt or Super was held when it was pressed.
-    pub shortcut: bool,
-}
-
 verus! {
 
 /// Helper to service. Type numbers in brackets.
@@ -158,6 +145,8 @@ pub enum HelperMessage {
     /// \[9\] A failure the helper cannot recover from, before it exits: an
     /// error code (an `HRESULT` or a Win32 error) and a description.
     Error { code: u32, text: Vec<u8> },
+    /// \[10\] A part of the session's clipboard text.
+    Clipboard(Part),
 }
 
 /// Service to helper. Type numbers in brackets.
@@ -169,24 +158,15 @@ pub enum ServiceMessage {
     Section { handle: u64, generation: u32, width: u32, height: u32, arrangement: u32 },
     /// \[2\]
     Ping,
-    /// \[3\]
-    StartCapture,
-    /// \[4\]
-    StopCapture,
     /// \[5\] Publish the whole frame next.
     RequestFull,
-    /// \[6\] An RFB key event as received: the keysym, the scancode of a QEMU
-    /// Extended Key Event if there was one, and down or up.
-    Key { connection: u64, keysym: u32, scancode: Option<u32>, down: bool },
-    /// \[7\] An RFB pointer event, in frame coordinates.
-    Pointer { connection: u64, x: u16, y: u16, buttons: u8 },
-    /// \[8\] Release what this connection holds.
-    ConnectionClosed { connection: u64 },
-    /// \[9\] Release what the last helper held when it ended, and nothing
-    /// else: these keys, in this order, and the mouse buttons of this mask.
-    ReleaseAll { keys: Vec<HeldKey>, buttons: u8 },
+    /// \[3\], \[4\], \[6\], \[7\], \[8\] What the arbiter of a session tells its
+    /// helper.
+    Input(InputMessage),
     /// \[10\]
     Shutdown,
+    /// \[11\] A part of a client's clipboard text.
+    Clipboard(Part),
 }
 
 // ---- Encodings (fixed by approval) -------------------------------------------
@@ -247,6 +227,7 @@ pub open spec fn helper_type(m: HelperMessage) -> int {
         HelperMessage::CursorPos { .. } => 7,
         HelperMessage::Log { .. } => 8,
         HelperMessage::Error { .. } => 9,
+        HelperMessage::Clipboard(_) => 10,
     }
 }
 
@@ -287,6 +268,7 @@ pub open spec fn helper_payload(m: HelperMessage) -> Seq<u8> {
             + crate::bytes::le_i32_bytes(y as int) + crate::bytes::le32(bool_byte(visible)),
         HelperMessage::Log { level, text } => crate::bytes::le32(level_code(level)) + text@,
         HelperMessage::Error { code, text } => crate::bytes::le32(code as int) + text@,
+        HelperMessage::Clipboard(part) => part_payload(part),
     }
 }
 
@@ -295,45 +277,36 @@ pub open spec fn helper_encoding(m: HelperMessage) -> Seq<u8> {
     frame(helper_type(m), helper_payload(m))
 }
 
+pub open spec fn input_type(m: InputMessage) -> int {
+    match m {
+        InputMessage::StartCapture => 3,
+        InputMessage::StopCapture => 4,
+        InputMessage::Key { .. } => 6,
+        InputMessage::Pointer { .. } => 7,
+        InputMessage::ConnectionClosed { .. } => 8,
+    }
+}
+
+/// Type 9 was `ReleaseAll` until version 3.
 pub open spec fn service_type(m: ServiceMessage) -> int {
     match m {
         ServiceMessage::Section { .. } => 1,
         ServiceMessage::Ping => 2,
-        ServiceMessage::StartCapture => 3,
-        ServiceMessage::StopCapture => 4,
         ServiceMessage::RequestFull => 5,
-        ServiceMessage::Key { .. } => 6,
-        ServiceMessage::Pointer { .. } => 7,
-        ServiceMessage::ConnectionClosed { .. } => 8,
-        ServiceMessage::ReleaseAll { .. } => 9,
+        ServiceMessage::Input(i) => input_type(i),
         ServiceMessage::Shutdown => 10,
+        ServiceMessage::Clipboard(_) => 11,
     }
 }
 
-/// The flags byte of `Key`: bit 0 down, bit 1 scancode present.
-pub open spec fn key_flags(scancode: Option<u32>, down: bool) -> int {
-    bool_byte(down) + 2 * bool_byte(scancode is Some)
-}
-
-/// One key of `ReleaseAll`: `HELD_KEY_LEN` bytes. The flags byte is that of
-/// `Key`, with bit 0 for `shortcut`.
-pub open spec fn held_key_bytes(k: HeldKey) -> Seq<u8> {
-    crate::bytes::le32(k.keysym as int) + crate::bytes::le32(
-        match k.scancode {
-            Some(s) => s as int,
-            None => 0,
-        },
-    ) + seq![key_flags(k.scancode, k.shortcut) as u8]
-}
-
-/// The keys of `ReleaseAll`, one after another.
-pub open spec fn held_keys_bytes(keys: Seq<HeldKey>) -> Seq<u8>
-    decreases keys.len(),
-{
-    if keys.len() == 0 {
-        Seq::empty()
-    } else {
-        held_keys_bytes(keys.drop_last()) + held_key_bytes(keys.last())
+pub open spec fn input_payload(m: InputMessage) -> Seq<u8> {
+    match m {
+        InputMessage::Key { connection, key, down } => key_payload(connection, key, down),
+        InputMessage::Pointer { connection, x, y, buttons } => crate::bytes::le64(
+            connection as int,
+        ) + crate::bytes::le16(x as int) + crate::bytes::le16(y as int) + seq![buttons],
+        InputMessage::ConnectionClosed { connection } => crate::bytes::le64(connection as int),
+        _ => Seq::empty(),
     }
 }
 
@@ -343,19 +316,8 @@ pub open spec fn service_payload(m: ServiceMessage) -> Seq<u8> {
             crate::bytes::le64(handle as int) + crate::bytes::le32(generation as int)
             + crate::bytes::le32(width as int) + crate::bytes::le32(height as int)
             + crate::bytes::le32(arrangement as int),
-        ServiceMessage::Key { connection, keysym, scancode, down } => crate::bytes::le64(
-            connection as int,
-        ) + crate::bytes::le32(keysym as int) + crate::bytes::le32(
-            match scancode {
-                Some(s) => s as int,
-                None => 0,
-            },
-        ) + seq![key_flags(scancode, down) as u8],
-        ServiceMessage::Pointer { connection, x, y, buttons } => crate::bytes::le64(
-            connection as int,
-        ) + crate::bytes::le16(x as int) + crate::bytes::le16(y as int) + seq![buttons],
-        ServiceMessage::ConnectionClosed { connection } => crate::bytes::le64(connection as int),
-        ServiceMessage::ReleaseAll { keys, buttons } => seq![buttons] + held_keys_bytes(keys@),
+        ServiceMessage::Input(i) => input_payload(i),
+        ServiceMessage::Clipboard(part) => part_payload(part),
         _ => Seq::empty(),
     }
 }
@@ -368,7 +330,7 @@ pub open spec fn service_encoding(m: ServiceMessage) -> Seq<u8> {
 // ---- Types and limits --------------------------------------------------------
 
 pub open spec fn helper_type_defined(t: int) -> bool {
-    1 <= t <= 9
+    1 <= t <= 10
 }
 
 /// The longest payload of a helper message of type `t`.
@@ -385,13 +347,15 @@ pub open spec fn helper_limit(t: int) -> int {
         CURSOR_SHAPE_FIXED + MAX_CURSOR_BUFFER
     } else if t == 7 {
         12
+    } else if t == 10 {
+        PART_FIXED + MAX_PART
     } else {
         4 + MAX_LOG_TEXT
     }
 }
 
 pub open spec fn service_type_defined(t: int) -> bool {
-    1 <= t <= 10
+    1 <= t <= 11 && t != 9
 }
 
 /// The longest payload of a service message of type `t`.
@@ -399,13 +363,13 @@ pub open spec fn service_limit(t: int) -> int {
     if t == 1 {
         24
     } else if t == 6 {
-        17
+        KEY_LEN as int
     } else if t == 7 {
         13
     } else if t == 8 {
         8
-    } else if t == 9 {
-        1 + HELD_KEY_LEN * MAX_HELD_KEYS
+    } else if t == 11 {
+        PART_FIXED + MAX_PART
     } else {
         0
     }
@@ -433,6 +397,7 @@ pub open spec fn helper_valid(m: HelperMessage) -> bool {
         HelperMessage::CursorShape { buffer, .. } => buffer@.len() <= MAX_CURSOR_BUFFER,
         HelperMessage::Log { text, .. } => text@.len() <= MAX_LOG_TEXT,
         HelperMessage::Error { text, .. } => text@.len() <= MAX_LOG_TEXT,
+        HelperMessage::Clipboard(part) => part_ok(part),
         _ => true,
     }
 }
@@ -440,9 +405,14 @@ pub open spec fn helper_valid(m: HelperMessage) -> bool {
 /// `m` is within the limits, so that it can be sent.
 pub open spec fn service_valid(m: ServiceMessage) -> bool {
     match m {
-        ServiceMessage::ReleaseAll { keys, .. } => keys@.len() <= MAX_HELD_KEYS,
+        ServiceMessage::Input(InputMessage::Key { key, .. }) => key_code_ok(key),
+        ServiceMessage::Clipboard(part) => part_ok(part),
         _ => true,
     }
+}
+
+pub open spec fn same_part(a: Part, b: Part) -> bool {
+    a.serial == b.serial && a.last == b.last && a.bytes@ == b.bytes@
 }
 
 /// `a` and `b` are the same message: equal fields, and equal contents of their
@@ -471,10 +441,12 @@ pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool
             == l2 && t1@ == t2@,
         (HelperMessage::Error { code: c1, text: t1 }, HelperMessage::Error { code: c2, text: t2 }) => c1
             == c2 && t1@ == t2@,
+        (HelperMessage::Clipboard(p1), HelperMessage::Clipboard(p2)) => same_part(p1, p2),
         (HelperMessage::Arranged { .. }, _) => false,
         (HelperMessage::CursorShape { .. }, _) => false,
         (HelperMessage::Log { .. }, _) => false,
         (HelperMessage::Error { .. }, _) => false,
+        (HelperMessage::Clipboard(_), _) => false,
         _ => a == b,
     }
 }
@@ -482,11 +454,8 @@ pub open spec fn same_helper_message(a: HelperMessage, b: HelperMessage) -> bool
 /// As [`same_helper_message`], for service messages.
 pub open spec fn same_service_message(a: ServiceMessage, b: ServiceMessage) -> bool {
     match (a, b) {
-        (
-            ServiceMessage::ReleaseAll { keys: k1, buttons: b1 },
-            ServiceMessage::ReleaseAll { keys: k2, buttons: b2 },
-        ) => k1@ == k2@ && b1 == b2,
-        (ServiceMessage::ReleaseAll { .. }, _) => false,
+        (ServiceMessage::Clipboard(p1), ServiceMessage::Clipboard(p2)) => same_part(p1, p2),
+        (ServiceMessage::Clipboard(_), _) => false,
         _ => a == b,
     }
 }

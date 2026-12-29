@@ -111,7 +111,7 @@ mod tests {
     /// Two messages.
     fn two() -> Vec<u8> {
         let mut bytes = Vec::new();
-        ServiceMessage::StartCapture.encode(&mut bytes);
+        ServiceMessage::Ping.encode(&mut bytes);
         ServiceMessage::Shutdown.encode(&mut bytes);
         bytes
     }
@@ -134,10 +134,7 @@ mod tests {
         let interrupted = || Err(io::ErrorKind::Interrupted.into());
         let bytes = two().into_iter().flat_map(|b| [interrupted(), Ok(vec![b])]);
         let (got, end) = run(bytes, 9);
-        assert_eq!(
-            got,
-            [ServiceMessage::StartCapture, ServiceMessage::Shutdown]
-        );
+        assert_eq!(got, [ServiceMessage::Ping, ServiceMessage::Shutdown]);
         assert!(matches!(end, ReaderEnd::Closed), "{end:?}");
     }
 
@@ -146,14 +143,14 @@ mod tests {
         let mut bytes = two();
         bytes.pop();
         let (got, end) = run([Ok(bytes)], 9);
-        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert_eq!(got, [ServiceMessage::Ping]);
         assert!(matches!(end, ReaderEnd::Truncated), "{end:?}");
     }
 
     #[test]
     fn nothing_is_read_after_a_refusal_or_an_invalid_message() {
         let (got, end) = run([Ok(two()), Ok(two())], 1);
-        assert_eq!(got, [ServiceMessage::StartCapture]);
+        assert_eq!(got, [ServiceMessage::Ping]);
         assert!(matches!(end, ReaderEnd::Flooded), "{end:?}");
 
         let (got, end) = run([Ok(vec![0xff; 64]), Ok(two())], 9);

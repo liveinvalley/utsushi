@@ -12,7 +12,8 @@
 //! - **capture 0**, **capture 1**, …: one for each output (P3 instruction
 //!   §3.7); they capture into the one frame and the section, and never write a
 //!   pipe.
-//! - **input**: injects (§3.5).
+//! - **input**: injects (§3.5), and notes what is down in the section of notes
+//!   (P4 specifications §3.2).
 //!
 //! The helper exits on `Shutdown`, when its input pipe closes, and on any
 //! fault, with an exit code that says which ([`EXIT_QUEUE_FULL`] …).
@@ -21,7 +22,7 @@ mod handles;
 mod log;
 mod manage;
 mod publish;
-mod section;
+pub(crate) mod section;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 use utsushi::helper::{OUTBOX_CAPACITY, Outbox, ReaderEnd, run_reader, run_writer};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
+use utsushi_ipc::input::InputMessage;
 use utsushi_os::service::supervisor::SHUTDOWN_WAIT;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -40,6 +42,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use crate::capture::Geometry;
 use crate::input::{self, InputCounts};
 use crate::input_queue::InputQueue;
+use crate::notes::Notes;
 use manage::{Command, Manager};
 use publish::{Flags, NewSection, Shared, State, push};
 
@@ -92,7 +95,15 @@ pub fn main() -> ExitCode {
         event,
         input,
         output,
+        notes,
     } = inherited;
+    let notes = match section::Places::open(notes) {
+        Ok(places) => Notes::new(places),
+        Err(e) => {
+            eprintln!("utsushi-helper: the section of notes: {e}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
 
     // The outbound queue: everything to the service, `Pong` in the slot.
     let outbox = Arc::new(Outbox::<HelperMessage>::new(OUTBOX_CAPACITY));
@@ -140,7 +151,7 @@ pub fn main() -> ExitCode {
 
     let geometry = Geometry::default();
     let input_counts = Arc::new(InputCounts::default());
-    let injector = match input::spawn(geometry.clone(), Arc::clone(&input_counts)) {
+    let injector = match input::spawn(geometry.clone(), notes, Arc::clone(&input_counts)) {
         Ok(i) => i,
         Err(e) => {
             error!("input thread: {e}");
@@ -243,17 +254,20 @@ fn deliver(
                 arrangement,
             }),
         ),
-        ServiceMessage::StartCapture => to_manager(commands, Command::StartCapture),
-        ServiceMessage::StopCapture => to_manager(commands, Command::StopCapture),
+        ServiceMessage::Input(InputMessage::StartCapture) => {
+            to_manager(commands, Command::StartCapture)
+        }
+        ServiceMessage::Input(InputMessage::StopCapture) => {
+            to_manager(commands, Command::StopCapture)
+        }
         ServiceMessage::RequestFull => to_manager(commands, Command::RequestFull),
         ServiceMessage::Shutdown => {
             *shutdown = true;
             let _ = to_manager(commands, Command::Shutdown);
             false
         }
-        ServiceMessage::Key { .. }
-        | ServiceMessage::Pointer { .. }
-        | ServiceMessage::ConnectionClosed { .. }
-        | ServiceMessage::ReleaseAll { .. } => injector.queue(m),
+        ServiceMessage::Input(m) => injector.queue(m),
+        // The clipboard thread is stage 4 of P4; the service sends none yet.
+        ServiceMessage::Clipboard(_) => true,
     }
 }

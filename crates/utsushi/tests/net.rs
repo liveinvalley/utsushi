@@ -10,6 +10,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use utsushi::net::{ConnectionId, FrameHub, SourceEvent};
 use utsushi_fb::rect::Rect;
+use utsushi_ipc::input::KeyCode;
+use utsushi_os::service::desk::Member;
 
 use support::client::{Client, FORMATS, Refused, TIMEOUT, Version};
 use support::source::{Controller, color_cursor};
@@ -172,6 +174,13 @@ async fn cursor_is_sent_only_to_clients_that_listed_it() {
     assert_eq!(with.cursor.as_ref().unwrap().pixels.len(), 5 * 3 * 4);
 }
 
+fn scan(code: u8) -> KeyCode {
+    KeyCode::Scan {
+        code,
+        extended: false,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn input_reaches_the_sink_and_is_released_on_close() {
     let (ctl, source) = Controller::new(16, 16, 5);
@@ -180,6 +189,8 @@ async fn input_reaches_the_sink_and_is_released_on_close() {
     c.key(0x61, true).await;
     c.pointer(3, 4, 0b101).await;
     c.cut_text(b"dropped").await;
+    // Longer than any message, and no reason to close the connection.
+    c.cut_text(&vec![b'x'; 3 << 20]).await;
     c.key(0x61, false).await;
     // Acknowledged in the first update, so type 255 is accepted now.
     c.extended_key(0xff0d, 0x1c, true).await;
@@ -190,10 +201,10 @@ async fn input_reaches_the_sink_and_is_released_on_close() {
     assert_eq!(
         events,
         [
-            Input::Key(id, 0x61, true),
+            Input::Key(id, KeyCode::Character(0x61), true),
             Input::Pointer(id, 3, 4, 0b101),
-            Input::Key(id, 0x61, false),
-            Input::ExtendedKey(id, 0xff0d, 0x1c, true),
+            Input::Key(id, KeyCode::Character(0x61), false),
+            Input::Key(id, scan(0x1c), true),
         ]
     );
     drop(c);
@@ -215,7 +226,7 @@ async fn extended_key_event_needs_the_acknowledgement() {
     acked.extended_key(0x41, 0x1e, true).await;
     assert!(matches!(
         sink.wait_for(1).await.as_slice(),
-        [Input::ExtendedKey(_, 0x41, 0x1e, true)]
+        [Input::Key(_, KeyCode::Scan { code: 0x1e, .. }, true)]
     ));
 
     // Listed, but not acknowledged yet: no update was requested.
@@ -570,10 +581,10 @@ async fn parallel_connections_of_a_trusted_source_are_not_serialised() {
 struct PanickingSink(std::sync::Mutex<Vec<ConnectionId>>);
 
 impl utsushi::net::InputSink for PanickingSink {
-    fn key(&self, _: ConnectionId, _: u32, _: bool) {
+    fn connection_opened(&self, _: ConnectionId, _: Member) {}
+    fn key(&self, _: ConnectionId, _: KeyCode, _: bool) {
         panic!("deliberate panic in a connection task");
     }
-    fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
     fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
     fn release(&self, _: ConnectionId) {}
     fn connection_closed(&self, conn: ConnectionId) {
@@ -630,13 +641,12 @@ impl Logged {
 }
 
 impl utsushi::net::InputSink for Logged {
-    fn connection_opened(&self, _: ConnectionId) {
+    fn connection_opened(&self, _: ConnectionId, _: Member) {
         self.log("opened");
     }
-    fn key(&self, _: ConnectionId, _: u32, _: bool) {
+    fn key(&self, _: ConnectionId, _: KeyCode, _: bool) {
         panic!("deliberate panic in a connection task");
     }
-    fn extended_key(&self, _: ConnectionId, _: u32, _: u32, _: bool) {}
     fn pointer(&self, _: ConnectionId, _: u16, _: u16, _: u8) {}
     fn release(&self, _: ConnectionId) {}
     fn connection_closed(&self, _: ConnectionId) {

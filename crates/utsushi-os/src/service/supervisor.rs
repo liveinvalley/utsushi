@@ -10,6 +10,8 @@ mod turn;
 
 #[allow(unused_imports)]
 use super::follower::*;
+#[allow(unused_imports)]
+use super::notes::*;
 use super::os::*;
 use super::spawn::Helper;
 use super::status::Accepting;
@@ -39,6 +41,15 @@ struct Current<O: ServiceOs> {
     helper: Helper<O>,
 }
 
+/// The section of notes of a slot. A key that is still down when a helper dies is
+/// released by the next one, which finds it here (Z-1).
+#[verus_verify]
+struct Notes<O: ServiceOs> {
+    section: O::Handle,
+    /// The first helper that got it.
+    first: Ghost<u64>,
+}
+
 /// One session, with its restart state.
 #[verus_verify]
 struct Slot<O: ServiceOs> {
@@ -47,6 +58,8 @@ struct Slot<O: ServiceOs> {
     current: Option<Current<O>>,
     /// When the follower asked to be woken.
     wake: Option<Millis>,
+    /// Made for the first helper.
+    notes: Option<Notes<O>>,
 }
 
 #[verus_verify]
@@ -72,6 +85,7 @@ pub struct SlotView {
     /// The helper that exists: its id and its job.
     pub current: Option<(u64, int)>,
     pub wake: Option<Millis>,
+    pub notes: Option<SlotNotes>,
 }
 
 spec fn slot_view<O: ServiceOs>(s: Slot<O>) -> SlotView {
@@ -83,6 +97,10 @@ spec fn slot_view<O: ServiceOs>(s: Slot<O>) -> SlotView {
             None => None,
         },
         wake: s.wake,
+        notes: match s.notes {
+            Some(n) => Some(SlotNotes { handle: O::handle_id(&n.section), first: n.first@ }),
+            None => None,
+        },
     }
 }
 
@@ -128,9 +146,28 @@ pub open spec fn kept(s: SupervisorView, id: u64, job: int) -> bool {
     exists|i: int| 0 <= i < s.slots.len() && (#[trigger] s.slots[i]).current == Some((id, job))
 }
 
+/// Z-1: each slot keeps the notes that all its helpers got. Two slots do not share
+/// them, and they stay open.
+pub open spec fn notes_ok(s: SupervisorView, w: World) -> bool {
+    &&& w.given.dom() == w.processes.dom()
+    &&& forall|i: int|
+        0 <= i < s.slots.len() ==> match (#[trigger] s.slots[i]).notes {
+            Some(n) => {
+                &&& w.handles.dom().contains(n.handle)
+                &&& n.first <= s.next_id
+                &&& z1_same_notes(w, w.given, s.slots[i].session, n)
+            },
+            None => s.slots[i].current is None,
+        }
+    &&& forall|i: int, j: int|
+        0 <= i < j < s.slots.len() ==> ((#[trigger] s.slots[i]).notes matches Some(m) ==> ((
+        #[trigger] s.slots[j]).notes matches Some(n) ==> m.handle != n.handle))
+}
+
 /// The supervisor's record agrees with what it has done.
 pub open spec fn agrees(s: SupervisorView, w: World) -> bool {
     &&& l3_nothing_inheritable(w)
+    &&& notes_ok(s, w)
     &&& forall|id: u64| #[trigger]
         w.processes.dom().contains(id) ==> id < s.next_id
     // At most one slot for a session, and no more slots than the limit.
@@ -601,6 +638,12 @@ proof fn lemma_failures_same(p: Run, r: Run, n: int)
     decreases n,
 {
     if n > 0 {
+        assert forall|i: int| 0 <= i < n - 1 implies #[trigger] r.inputs[i] == p.inputs[i]
+            && r.states[i] == p.states[i] && r.times[i] == p.times[i] by {
+            assert(r.inputs[i] == p.inputs[i]);
+            assert(r.states[i] == p.states[i]);
+            assert(r.times[i] == p.times[i]);
+        }
         lemma_failures_same(p, r, n - 1);
         assert(r.inputs[n - 1] == p.inputs[n - 1]);
     }
@@ -732,6 +775,7 @@ impl<O: ServiceOs> Supervisor<O> {
     #[verus_spec(r =>
         requires
             old(os).world().processes.dom() == Set::<u64>::empty(),
+            old(os).world().given.dom() == Set::<u64>::empty(),
             old(os).world().jobs == Map::<int, JobModel>::empty(),
             old(os).world().sessions.len() == 0,
             l3_nothing_inheritable(old(os).world()),
@@ -773,89 +817,6 @@ impl<O: ServiceOs> Supervisor<O> {
     )]
     fn admitted(&self, now: Millis) -> Vec<u32> {
         self.living(now)
-    }
-
-    /// Carries out one [`Action::Start`] for slot `i`. Only for a start its
-    /// follower asked for just now: in a session of the list just read, and not
-    /// while that is marked as ending (L-8).
-    ///
-    /// The result says whether the helper runs. If not, the caller reads the
-    /// list again and tells the follower `StartFailed`.
-    #[verus_spec(r =>
-        requires
-            old(self).wf(),
-            i < old(self).view().slots.len(),
-            old(self).view().slots[i as int].current is None,
-            agrees(old(self).view(), old(os).world()),
-            !old(os).world().stopping,
-            old(self).view().next_id < u64::MAX,
-            l4_l8_session_just_read(old(os).world(), old(self).view().slots[i as int].session),
-            ({
-                let slot = old(self).view().slots[i as int];
-                &&& slot.follower.console == Some(slot.session)
-                &&& !marked(slot.follower, old(os).world().now)
-                &&& slot.follower.state == (State::Running {
-                    session: slot.session,
-                    since: old(os).world().now,
-                })
-            }),
-        ensures
-            final(self).wf(),
-            agrees(final(self).view(), final(os).world()),
-            final(self).view().slots.len() == old(self).view().slots.len(),
-            r <==> final(self).view().slots[i as int].current is Some,
-            old(os).world().refused <= final(os).world().refused,
-            !r ==> old(os).world().refused < final(os).world().refused,
-            // The helpers there were stay as they were.
-            forall|id: u64| #[trigger]
-                old(os).world().processes.dom().contains(id) ==> {
-                    &&& final(os).world().processes.dom().contains(id)
-                    &&& final(os).world().processes[id] == old(os).world().processes[id]
-                },
-            final(self).view().next_id == old(self).view().next_id + 1,
-            // Nothing else changes: not the other sessions, and not what the
-            // follower knows.
-            final(self).view() == (SupervisorView {
-                slots: old(self).view().slots.update(
-                    i as int,
-                    SlotView {
-                        current: final(self).view().slots[i as int].current,
-                        ..old(self).view().slots[i as int]
-                    },
-                ),
-                next_id: final(self).view().next_id,
-                ..old(self).view()
-            }),
-            final(os).world() == (World {
-                processes: final(os).world().processes,
-                jobs: final(os).world().jobs,
-                handles: final(os).world().handles,
-                refused: final(os).world().refused,
-                ..old(os).world()
-            }),
-    )]
-    fn start(&mut self, os: &mut O, i: usize) -> bool {
-        proof_decl! {
-            let ghost before = self.view();
-            let ghost w = os.world();
-        }
-        let id = self.next_id;
-        self.next_id = id + 1;
-        match super::spawn::spawn(os, id, self.slots[i].session) {
-            Ok(helper) => {
-                proof_decl! { let ghost job = O::job_id(&helper.job); }
-                self.slots[i].current = Some(Current { id, helper });
-                proof! {
-                    lemma_started(before, w, self.view(), os.world(), i as int, id, job);
-                    assert(self.view().slots =~= before.slots.update(i as int, SlotView { current: Some((id, job)), ..before.slots[i as int] }));
-                }
-                true
-            }
-            Err(_) => {
-                proof! { lemma_not_started(before, w, self.view(), os.world(), i as int, id); }
-                false
-            }
-        }
     }
 
     /// Does what is due: reads the list if a second has passed or a start is

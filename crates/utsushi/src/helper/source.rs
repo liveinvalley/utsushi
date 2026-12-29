@@ -246,6 +246,11 @@ impl<H: Helpers> SectionSource<H> {
             HelperMessage::CursorPos { x, y, visible } => {
                 Some(SourceEvent::CursorPosition { x, y, visible })
             }
+            HelperMessage::Clipboard(part) => {
+                // Stage 4 of P4 reads the clipboard; no helper sends it yet.
+                debug!(bytes = part.bytes.len(), "clipboard text dropped");
+                None
+            }
             HelperMessage::Log { level, text } => {
                 let text = String::from_utf8_lossy(&text);
                 match level {

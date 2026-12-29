@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 
 use super::*;
+use crate::service::notes::SlotNotes;
 use crate::service::status::{Report, Status, StatusOs};
 
 const FAILED: OsError = OsError { code: 5 };
@@ -247,6 +248,10 @@ impl ServiceOs for Fake {
         self.fails(40)
     }
 
+    fn create_notes(&mut self) -> Result<(), OsError> {
+        self.fails(40)
+    }
+
     fn create_pipe(&mut self) -> Result<((), ()), OsError> {
         Ok(((), ()))
     }
@@ -275,6 +280,8 @@ impl ServiceOs for Fake {
         _: &(),
         _: &(),
         _: &(),
+        _: &(),
+        _: Ghost<SlotNotes>,
     ) -> Result<Pid, OsError> {
         assert!(!self.stopping);
         let list = self.list.as_ref().expect("a start without a reading");

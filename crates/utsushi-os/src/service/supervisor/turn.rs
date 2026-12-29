@@ -122,6 +122,34 @@ impl<O: ServiceOs> Supervisor<O> {
         proof! { assert(self.view().slots =~= without_helper(before, i as int).slots); }
     }
 
+    /// Closes the notes of slot `i`, which has no helper.
+    #[verus_spec(
+        requires
+            old(self).wf(),
+            agrees(old(self).view(), old(os).world()),
+            i < old(self).view().slots.len(),
+            old(self).view().slots[i as int].current is None,
+        ensures
+            final(self).wf(),
+            final(self).now == old(self).now,
+            final(self).view() == without_notes(old(self).view(), i as int),
+            agrees(final(self).view(), final(os).world()),
+            final(os).world() == (World {
+                handles: final(os).world().handles,
+                ..old(os).world()
+            }),
+    )]
+    pub(super) fn close_notes(&mut self, os: &mut O, i: usize) {
+        proof_decl! { let ghost (before, w) = (self.view(), os.world()); }
+        if let Some(n) = self.slots[i].notes.take() {
+            os.close(n.section);
+        }
+        proof! {
+            assert(self.view().slots =~= without_notes(before, i as int).slots);
+            lemma_without_notes(before, w, os.world(), i as int);
+        }
+    }
+
     /// The service is to stop. Every helper gets `Shutdown`, and all share one
     /// wait.
     #[verus_spec(
@@ -1189,6 +1217,7 @@ pub(super) open spec fn told_one(
 ) -> bool {
     &&& b.session == a.session
     &&& b.current == a.current
+    &&& b.notes == a.notes
     &&& follower_ok(b.follower, now)
     &&& follower_step(a.follower, now, input, b.follower, asked(action))
     &&& on_time(a.follower, now, b.follower)
@@ -1240,7 +1269,7 @@ pub(super) open spec fn same_helpers(a: SupervisorView, b: SupervisorView) -> bo
     &&& b.slots.len() == a.slots.len()
     &&& forall|i: int|
         0 <= i < a.slots.len() ==> (#[trigger] b.slots[i]).session == a.slots[i].session
-            && b.slots[i].current == a.slots[i].current
+            && b.slots[i].current == a.slots[i].current && b.slots[i].notes == a.slots[i].notes
 }
 
 pub(super) proof fn lemma_same_helpers(a: SupervisorView, v: World, b: SupervisorView, w: World)
@@ -1530,6 +1559,7 @@ pub(super) proof fn lemma_unheard(
         lemma_later(a.slots[i].follower, v.now, w.now);
     }
     assert(agrees(b, w)) by {
+        assert(w.processes.dom() =~= v.processes.dom());
         assert forall|id: u64| #[trigger] w.processes.dom().contains(id) implies id < b.next_id && (
         gone(w.processes[id]) || (w.processes[id].job matches Some(job) && kept(b, id, job))) by {
             assert(v.processes.dom().contains(id));
@@ -1556,6 +1586,41 @@ pub(super) proof fn lemma_unheard(
 
 pub(super) open spec fn without_helper(s: SupervisorView, i: int) -> SupervisorView {
     SupervisorView { slots: s.slots.update(i, SlotView { current: None, ..s.slots[i] }), ..s }
+}
+
+pub(super) open spec fn without_notes(s: SupervisorView, i: int) -> SupervisorView {
+    SupervisorView { slots: s.slots.update(i, SlotView { notes: None, ..s.slots[i] }), ..s }
+}
+
+pub(super) proof fn lemma_without_notes(s: SupervisorView, v: World, w: World, i: int)
+    requires
+        agrees(s, v),
+        0 <= i < s.slots.len(),
+        s.slots[i].current is None,
+        w == (World { handles: w.handles, ..v }),
+        w.handles == match s.slots[i].notes {
+            Some(n) => v.handles.remove(n.handle),
+            None => v.handles,
+        },
+    ensures
+        agrees(without_notes(s, i), w),
+{
+    let b = without_notes(s, i);
+    assert forall|j: int| 0 <= j < b.slots.len() implies (#[trigger] b.slots[j]).session
+        == s.slots[j].session && b.slots[j].current == s.slots[j].current && (j != i ==> b.slots[j]
+        == s.slots[j]) by {}
+    assert forall|id: u64, k: int| #[trigger] kept(s, id, k) implies kept(b, id, k) by {
+        let j = choose|j: int|
+            0 <= j < s.slots.len() && (#[trigger] s.slots[j]).current == Some((id, k));
+        assert(b.slots[j].current == Some((id, k)));
+    }
+    assert forall|j: int| 0 <= j < s.slots.len() && j != i implies ((
+    #[trigger] s.slots[j]).notes matches Some(m) ==> (s.slots[i].notes matches Some(n) ==> m.handle
+        != n.handle)) by {
+        if j < i {
+            assert(s.slots[j].notes == s.slots[j].notes && s.slots[i] == s.slots[i]);
+        }
+    }
 }
 
 /// The record after the job of slot `i`, whose helper is gone, was closed.
@@ -1618,6 +1683,7 @@ pub(super) proof fn lemma_closed(s: SupervisorView, w: World, i: int)
 /// [`agrees`], but that exits may have been reported that are not dealt with.
 pub(super) open spec fn all_but_exits(s: SupervisorView, w: World) -> bool {
     &&& l3_nothing_inheritable(w)
+    &&& notes_ok(s, w)
     &&& forall|id: u64| #[trigger] w.processes.dom().contains(id) ==> id < s.next_id
     &&& s.slots.len() <= MAX_HELPERS
     &&& forall|i: int, j: int|
@@ -1783,6 +1849,65 @@ pub(super) proof fn lemma_over(s: SupervisorView, w: World)
     }
 }
 
+/// The notes after a start in slot `i`, whether it failed or not.
+pub(super) proof fn lemma_notes_started(
+    a: SupervisorView,
+    v: World,
+    b: SupervisorView,
+    w: World,
+    i: int,
+    id: u64,
+    n: SlotNotes,
+)
+    requires
+        agrees(a, v),
+        0 <= i < a.slots.len(),
+        id == a.next_id,
+        b.next_id == id + 1,
+        b.slots.len() == a.slots.len(),
+        forall|j: int| 0 <= j < a.slots.len() && j != i ==> #[trigger] b.slots[j] == a.slots[j],
+        b.slots[i].session == a.slots[i].session,
+        match b.slots[i].notes {
+            Some(m) => m == n && w.handles.dom().contains(n.handle),
+            None => b.slots[i].current is None,
+        },
+        n.first <= id,
+        z1_same_notes(v, v.given, a.slots[i].session, n),
+        forall|j: int|
+            0 <= j < a.slots.len() && j != i ==> ((#[trigger] a.slots[j]).notes matches Some(m)
+                ==> m.handle != n.handle),
+        crate::service::spawn::notes_given(v, w, id, a.slots[i].session, n.handle),
+        forall|p: u64| #[trigger]
+            v.processes.dom().contains(p) ==> w.processes[p].session == v.processes[p].session,
+        forall|h: int| #[trigger]
+            v.handles.dom().contains(h) && h != n.handle ==> w.handles.dom().contains(h),
+    ensures
+        notes_ok(b, w),
+{
+    assert forall|j: int| 0 <= j < b.slots.len() implies ((#[trigger] b.slots[j]).notes matches Some(
+        m,
+    ) ==> z1_same_notes(w, w.given, b.slots[j].session, m)) by {
+        if j != i {
+            assert(a.slots[j].session != a.slots[i].session) by {
+                if j < i {
+                    assert(a.slots[j].session != a.slots[i].session);
+                } else {
+                    assert(a.slots[i].session != a.slots[j].session);
+                }
+            }
+        }
+    }
+    assert forall|j: int, k: int| 0 <= j < k < b.slots.len() implies ((
+    #[trigger] b.slots[j]).notes matches Some(m) ==> ((#[trigger] b.slots[k]).notes matches Some(
+        o,
+    ) ==> m.handle != o.handle)) by {
+        if j != i && k != i {
+            assert(a.slots[j] == b.slots[j] && a.slots[k] == b.slots[k]);
+        }
+    }
+    assert(w.given.dom() =~= w.processes.dom());
+}
+
 pub(super) proof fn lemma_started(
     a: SupervisorView,
     v: World,
@@ -1800,7 +1925,11 @@ pub(super) proof fn lemma_started(
         l3_nothing_inheritable(w),
         crate::service::spawn::helper_added(v, w, id, a.slots[i].session, job),
         b.next_id == id + 1,
-        b.slots =~= a.slots.update(i, SlotView { current: Some((id, job)), ..a.slots[i] }),
+        b.slots =~= a.slots.update(
+            i,
+            SlotView { current: Some((id, job)), notes: b.slots[i].notes, ..a.slots[i] },
+        ),
+        notes_ok(b, w),
     ensures
         agrees(b, w),
 {
@@ -1844,13 +1973,18 @@ pub(super) proof fn lemma_not_started(
         l3_nothing_inheritable(w),
         crate::service::spawn::start_undone(v, w, id),
         b.next_id == id + 1,
-        b.slots =~= a.slots,
+        b.slots =~= a.slots.update(i, SlotView { notes: b.slots[i].notes, ..a.slots[i] }),
+        notes_ok(b, w),
     ensures
         agrees(b, w),
-        b.slots =~= a.slots.update(i, SlotView { current: None, ..a.slots[i] }),
 {
-    assert(b.slots == a.slots);
-    assert forall|x: u64, k: int| #[trigger] kept(a, x, k) implies kept(b, x, k) by {}
+    assert forall|q: int| 0 <= q < b.slots.len() implies (#[trigger] b.slots[q]).session
+        == a.slots[q].session && b.slots[q].current == a.slots[q].current by {}
+    assert forall|x: u64, k: int| #[trigger] kept(a, x, k) implies kept(b, x, k) by {
+        let q = choose|q: int|
+            0 <= q < a.slots.len() && (#[trigger] a.slots[q]).current == Some((x, k));
+        assert(b.slots[q].current == Some((x, k)));
+    }
     assert forall|p: u64| #[trigger] w.processes.dom().contains(p) implies p < b.next_id && (gone(
         w.processes[p],
     ) || (w.processes[p].job matches Some(k) && kept(b, p, k))) by {
@@ -2261,7 +2395,7 @@ impl<O: ServiceOs> Supervisor<O> {
         let ghost a1 = self.view();
         self.tell_all(os, event, &list, timed, Ghost(w.refused - v.refused));
         let ghost (m, mw) = (self.view(), os.world());
-        self.drop_dead(Ghost(os.world()), Ghost(list is Some), Ghost(timed));
+        self.drop_dead(os, Ghost(list is Some), Ghost(timed));
         proof {
             if list is None {
                 assert forall|x: u32| #[trigger] interactive(mw.sessions, x) implies has_slot(
@@ -2279,7 +2413,7 @@ impl<O: ServiceOs> Supervisor<O> {
                 }
             }
         }
-        let ghost dropped = self.view();
+        let ghost (dropped, dw) = (self.view(), os.world());
         if let Some(list) = &list {
             self.add_new(os, event, list, timed);
         }
@@ -2544,6 +2678,7 @@ impl<O: ServiceOs> Supervisor<O> {
             }),
             final(self).view().slots[i as int].session == old(self).view().slots[i as int].session,
             final(self).view().slots[i as int].current == old(self).view().slots[i as int].current,
+            final(self).view().slots[i as int].notes == old(self).view().slots[i as int].notes,
             told_ok(final(self).view().slots[i as int], final(os).world(), fresh, timed),
             old_slot && here is Some ==> came(
                 old(self).view().slots[i as int].session,
@@ -2739,16 +2874,20 @@ impl<O: ServiceOs> Supervisor<O> {
 
     /// Drops the slots whose session and helper are gone: the restart state
     /// ends with the session.
-    pub(super) fn drop_dead(&mut self, w: Ghost<World>, fresh: Ghost<bool>, timed: Ghost<bool>)
+    pub(super) fn drop_dead(&mut self, os: &mut O, fresh: Ghost<bool>, timed: Ghost<bool>)
         requires
             old(self).wf(),
-            turning(old(self).view(), w@),
-            told_all(old(self).view(), w@, old(self).view().slots.len() as int, fresh@, timed@),
+            turning(old(self).view(), old(os).world()),
+            told_all(old(self).view(), old(os).world(), old(self).view().slots.len() as int, fresh@, timed@),
         ensures
             final(self).now == old(self).now,
             final(self).wf(),
-            turning(final(self).view(), w@),
-            told_all(final(self).view(), w@, final(self).view().slots.len() as int, fresh@, timed@),
+            final(os).world() == (World {
+                handles: final(os).world().handles,
+                ..old(os).world()
+            }),
+            turning(final(self).view(), final(os).world()),
+            told_all(final(self).view(), final(os).world(), final(self).view().slots.len() as int, fresh@, timed@),
             final(self).view().next_id == old(self).view().next_id,
             final(self).view().read_at == old(self).view().read_at,
             final(self).view().beyond == old(self).view().beyond,
@@ -2772,6 +2911,7 @@ impl<O: ServiceOs> Supervisor<O> {
         }
         while i < self.slots.len()
             invariant
+                os.world() == (World { handles: os.world().handles, ..old(os).world() }),
                 self.view().beyond == old(self).view().beyond,
                 forall|j: int|
                     0 <= j < old(self).view().slots.len() && !dead(
@@ -2779,8 +2919,8 @@ impl<O: ServiceOs> Supervisor<O> {
                     ) ==> kept_slot(self.view(), old(self).view().slots[j]),
                 self.now == old(self).now,
                 self.wf(),
-                turning(self.view(), w@),
-                told_all(self.view(), w@, self.view().slots.len() as int, fresh@, timed@),
+                turning(self.view(), os.world()),
+                told_all(self.view(), os.world(), self.view().slots.len() as int, fresh@, timed@),
                 self.view().next_id == old(self).view().next_id,
                 self.view().read_at == old(self).view().read_at,
                 i <= self.slots@.len(),
@@ -2790,13 +2930,19 @@ impl<O: ServiceOs> Supervisor<O> {
             let ghost a = self.view();
             assert(a.slots[i as int] == slot_view(self.slots@[i as int]));
             if self.slots[i].current.is_none() && self.slots[i].follower.console().is_none() {
+                self.close_notes(os, i);
+                let ghost c = self.view();
                 let ghost was = self.slots@;
                 let _ = self.slots.remove(i);
                 proof {
                     let b = self.view();
                     assert(self.slots@ =~= was.remove(i as int));
-                    assert(b.slots =~= a.slots.remove(i as int));
-                    lemma_removed(a, b, w@, i as int);
+                    assert(b.slots =~= c.slots.remove(i as int));
+                    assert(c.slots.remove(i as int) =~= a.slots.remove(i as int)) by {
+                        assert forall|j: int| 0 <= j < c.slots.len() && j != i implies c.slots[j]
+                            == a.slots[j] by {}
+                    }
+                    lemma_removed(c, b, os.world(), i as int);
                     assert forall|x: SlotView| #[trigger]
                         kept_slot(a, x) && !dead(x) implies kept_slot(b, x) by {
                         let j = choose|j: int| 0 <= j < a.slots.len() && #[trigger] a.slots[j] == x;
@@ -2808,7 +2954,7 @@ impl<O: ServiceOs> Supervisor<O> {
                     }
                     assert forall|j: int| 0 <= j < b.slots.len() implies told_ok(
                         #[trigger] b.slots[j],
-                        w@,
+                        os.world(),
                         fresh@,
                         timed@,
                     ) by {
@@ -2923,11 +3069,12 @@ impl<O: ServiceOs> Supervisor<O> {
                         follower: follower@,
                         current: None,
                         wake: None,
+                        notes: None,
                     };
                     proof {
                         lemma_later(follower@, 0, u.now);
                     }
-                    self.slots.push(Slot { session, follower, current: None, wake: None });
+                    self.slots.push(Slot { session, follower, current: None, wake: None, notes: None });
                     let ghost b = self.view();
                     let n = self.slots.len() - 1;
                     proof {
@@ -2993,6 +3140,127 @@ impl<O: ServiceOs> Supervisor<O> {
                 assert(list@.contains(session));
                 let j = choose|j: int| 0 <= j < list@.len() && list@[j] == session;
                 assert(list@[j] == session);
+            }
+        }
+    }
+
+    /// Carries out one [`Action::Start`] for slot `i`. Only for a start its
+    /// follower asked for just now: in a session of the list just read, and not
+    /// while that is marked as ending (L-8).
+    ///
+    /// The result says whether the helper runs. If not, the caller reads the
+    /// list again and tells the follower `StartFailed`.
+    pub(super) fn start(&mut self, os: &mut O, i: usize) -> (r: bool)
+        requires
+            old(self).wf(),
+            i < old(self).view().slots.len(),
+            old(self).view().slots[i as int].current is None,
+            agrees(old(self).view(), old(os).world()),
+            !old(os).world().stopping,
+            old(self).view().next_id < u64::MAX,
+            l4_l8_session_just_read(old(os).world(), old(self).view().slots[i as int].session),
+            ({
+                let slot = old(self).view().slots[i as int];
+                &&& slot.follower.console == Some(slot.session)
+                &&& !marked(slot.follower, old(os).world().now)
+                &&& slot.follower.state == (State::Running {
+                    session: slot.session,
+                    since: old(os).world().now,
+                })
+            }),
+        ensures
+            final(self).wf(),
+            agrees(final(self).view(), final(os).world()),
+            final(self).view().slots.len() == old(self).view().slots.len(),
+            r <==> final(self).view().slots[i as int].current is Some,
+            old(os).world().refused <= final(os).world().refused,
+            !r ==> old(os).world().refused < final(os).world().refused,
+            // The helpers there were stay as they were.
+            forall|id: u64| #[trigger]
+                old(os).world().processes.dom().contains(id) ==> {
+                    &&& final(os).world().processes.dom().contains(id)
+                    &&& final(os).world().processes[id] == old(os).world().processes[id]
+                },
+            final(self).view().next_id == old(self).view().next_id + 1,
+            // Nothing else changes: not the other sessions, and not what the
+            // follower knows.
+            final(self).view() == (SupervisorView {
+                slots: old(self).view().slots.update(
+                    i as int,
+                    SlotView {
+                        current: final(self).view().slots[i as int].current,
+                        notes: final(self).view().slots[i as int].notes,
+                        ..old(self).view().slots[i as int]
+                    },
+                ),
+                next_id: final(self).view().next_id,
+                ..old(self).view()
+            }),
+            final(os).world() == (World {
+                processes: final(os).world().processes,
+                jobs: final(os).world().jobs,
+                handles: final(os).world().handles,
+                given: final(os).world().given,
+                refused: final(os).world().refused,
+                ..old(os).world()
+            }),
+    {
+        let ghost (before, w) = (self.view(), os.world());
+        let id = self.next_id;
+        let session = self.slots[i].session;
+        self.next_id = id + 1;
+        let notes = match self.slots[i].notes.take() {
+            Some(n) => n,
+            None => match os.create_notes() {
+                Ok(section) => Notes {
+                    section,
+                    first: Ghost(id),
+                },
+                Err(_) => {
+                    proof {
+                        assert(self.view().slots =~= before.slots);
+                        assert(self.view().slots =~= before.slots.update(
+                            i as int,
+                            before.slots[i as int],
+                        ));
+                        lemma_not_started(before, w, self.view(), os.world(), i as int, id);
+                    }
+                    return false;
+                },
+            },
+        };
+        let first = notes.first;
+        let ghost n = SlotNotes { handle: O::handle_id(&notes.section), first: notes.first@ };
+        let ghost v = os.world();
+        proof {
+            assert(before.slots[i as int].notes matches Some(m) ==> m == n);
+            assert(z1_same_notes(v, v.given, session, n));
+            assert(agrees(before, v));
+        }
+        let (section, started) =
+            crate::service::spawn::spawn(os, id, session, notes.section, Ghost(n));
+        self.slots[i].notes = match section {
+            Some(section) => Some(Notes { section, first }),
+            None => None,
+        };
+        match started {
+            Ok(helper) => {
+                let ghost job = O::job_id(&helper.job);
+                self.slots[i].current = Some(Current { id, helper });
+                proof {
+                    assert(self.view().slots =~= before.slots.update(i as int, SlotView { current: Some((id, job)), notes: Some(n), ..before.slots[i as int] }));
+                    lemma_notes_started(before, v, self.view(), os.world(), i as int, id, n);
+                    lemma_started(before, v, self.view(), os.world(), i as int, id, job);
+                }
+                true
+            }
+            Err(_) => {
+                proof {
+                    assert(self.view().slots =~= before.slots.update(i as int, SlotView { notes: self.view().slots[i as int].notes, ..before.slots[i as int] }));
+                    lemma_notes_started(before, v, self.view(), os.world(), i as int, id, n);
+                    lemma_not_started(before, v, self.view(), os.world(), i as int, id);
+                }
+                false
             }
         }
     }
@@ -3065,6 +3333,7 @@ impl<O: ServiceOs> Supervisor<O> {
                     processes: os.world().processes,
                     jobs: os.world().jobs,
                     handles: os.world().handles,
+                    given: os.world().given,
                     refused: os.world().refused,
                     ..v
                 }),
@@ -3138,6 +3407,33 @@ impl<O: ServiceOs> Supervisor<O> {
                         if j != i {
                             assert(c.slots[j] == b.slots[j]);
                         }
+                        assert(sound(c.slots[j], presence(w.sessions, c.slots[j].session), w));
+                    }
+                }
+            } else if self.slots[i].current.is_none() && self.slots[i].notes.is_some()
+                && self.slots[i].follower.ending(now).is_some() {
+                // The session signs out, and its desktop goes: what was held
+                // there is nobody's any more.
+                self.close_notes(os, i);
+                proof {
+                    let (c, w) = (self.view(), os.world());
+                    assert(c.slots[i as int] == SlotView { notes: None, ..b.slots[i as int] });
+                    assert forall|j: int| 0 <= j < c.slots.len() implies sound(
+                        #[trigger] c.slots[j],
+                        presence(w.sessions, c.slots[j].session),
+                        w,
+                    ) by {
+                        assert(told_part(b.slots[j], u, j < i, fresh@, timed@, failed));
+                    }
+                    assert forall|j: int| 0 <= j < c.slots.len() implies told_part(
+                        #[trigger] c.slots[j],
+                        w,
+                        j < i + 1,
+                        fresh@,
+                        timed@,
+                        failed,
+                    ) by {
+                        assert(told_part(b.slots[j], u, j < i, fresh@, timed@, failed));
                         assert(sound(c.slots[j], presence(w.sessions, c.slots[j].session), w));
                     }
                 }
@@ -3471,6 +3767,7 @@ pub(super) proof fn lemma_pushed(a: SupervisorView, b: SupervisorView, w: World,
         a.slots.len() < MAX_HELPERS,
         !has_slot(a, slot.session),
         slot.current is None,
+        slot.notes is None,
         b.next_id == a.next_id,
         b.slots == a.slots.push(slot),
     ensures
@@ -3509,6 +3806,7 @@ pub(super) proof fn lemma_exit_at_stop(
         w.processes == v.processes.insert(id, ProcessModel { exited: true, ..v.processes[id] }),
         w.jobs == v.jobs,
         w.handles == v.handles,
+        w.given == v.given,
     ensures
         l6_may_close(w, (a.slots[i].current->0).1),
         agrees(without_helper(b, i), job_closed(w, (a.slots[i].current->0).1)),

@@ -2,6 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utsushi_ipc::input::KeyCode;
+use utsushi_os::service::desk::Member;
+
 /// Identifies one connection for its whole life, also when it moves to another
 /// session. Never used again by a service, whichever listener it came to: the
 /// helper of a session keeps what is held by this id.
@@ -33,16 +36,11 @@ impl Default for ConnectionIds {
 /// connection tasks, so each call should return quickly.
 pub trait InputSink: Send + Sync + 'static {
     /// A connection is bound to this session from now on. Called before any
-    /// other call for it.
-    fn connection_opened(&self, conn: ConnectionId) {
-        let _ = conn;
-    }
+    /// other call for it. `member` is the same for all connections of a listener.
+    fn connection_opened(&self, conn: ConnectionId, member: Member);
 
-    /// RFB KeyEvent.
-    fn key(&self, conn: ConnectionId, keysym: u32, down: bool);
-
-    /// QEMU Extended Key Event: the keysym and the scancode the client sent.
-    fn extended_key(&self, conn: ConnectionId, keysym: u32, scancode: u32, down: bool);
+    /// A key event, as `utsushi_rfb::keys` maps it.
+    fn key(&self, conn: ConnectionId, key: KeyCode, down: bool);
 
     /// RFB PointerEvent, in the coordinates of the session's whole frame. Bit `n` of `buttons` is button
     /// `n + 1`.

@@ -26,14 +26,12 @@ select        = ["rdp:active", "console"]
 | `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
 | `max_clients` | Connections at once, at least 1 | 8 |
 | `trusted_sources` | List of IP addresses whose failed logins are never delayed | `[]` |
-| `view_only` * | `true`: clients only watch. They send no input and have no clipboard | `false` |
-| `input` * | Who may operate: `"shared"`, everyone; `"exclusive"`, the client that operated last; `"first"`, the one that has been connected longest | `"shared"` |
-| `shared_flag` * | What happens if a client asks for exclusive access: `"always_shared"`, nothing; `"honor"`, the other clients of the listener are closed; `"refuse_exclusive"`, it is refused while others are connected | `"always_shared"` |
+| `view_only` | `true`: clients only watch. They send no input and have no clipboard | `false` |
+| `input` | Who may operate: `"shared"`, everyone; `"exclusive"`, the client that operated last; `"first"`, the one that has been connected longest | `"shared"` |
+| `shared_flag` | What happens if a client asks for exclusive access: `"always_shared"`, nothing; `"honor"`, the other clients of the listener are closed; `"refuse_exclusive"`, it is refused while others are connected | `"always_shared"` |
 | `keyboard` | Only `"auto"`: the keyboard layout is that of the window in front | `"auto"` |
-| `keysym_overrides` * | Keys to replace, see below | none |
-| `keysym_toggle_debounce_ms` * | For entries with `repeat = false`, see below. 0 or more | 50 |
-
-\* This version reads the key, but **starts only with its default**.
+| `keysym_overrides` | Keys to replace, see below | none |
+| `keysym_toggle_debounce_ms` | For entries with `repeat = false`, see below. 0 or more | 50 |
 
 ## Keyboard
 

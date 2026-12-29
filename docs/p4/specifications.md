@@ -162,7 +162,7 @@ Why G: the service no longer knows which key Windows got, since the helper choos
 - One for each slot of the supervisor, made before its first helper: from the paging file, without a name, 1024 places. Its first contents are zero, which names nothing.
 - **The next helper of the slot gets the same section** (`z1_same_notes`), and only after the last one has exited (L-5). So no two write into it.
 - It ends with the slot. A new session with an old id gets a new one.
-- **L-3** now names five handles (`create_suspended_with_notes`). L-4, L-5 and L-8 stay as they are.
+- **L-3** now names five handles (`create_suspended`). L-4, L-5 and L-8 stay as they are.
 - A place is written in one aligned store. If all are taken, the press is dropped and counts as refused. At most 256 keys of two items each and three buttons can be held by a connection, so this needs several clients that hold everything.
 
 ### 3.3 The text

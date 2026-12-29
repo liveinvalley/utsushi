@@ -493,8 +493,8 @@ async fn the_service_survives_its_helper() {
     eprintln!("helper {second} after the kill");
     shift_is(false).await;
     assert!(
-        log(&log_path).contains("what the last one held keys=1 buttons=0"),
-        "one key and no button in ReleaseAll"
+        log(&log_path).contains("releasing what the last helper left down keys=1 buttons=0"),
+        "one key and no button in the notes"
     );
     picture(&mut client, Duration::from_secs(30), "after the kill").await;
 

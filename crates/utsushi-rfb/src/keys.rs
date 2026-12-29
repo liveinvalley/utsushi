@@ -6,14 +6,15 @@
 //! language has an entry of its own here: a Japanese key works only by an
 //! override, or by the scan code of a client that sends one.
 
-mod pairs;
 #[cfg(test)]
 mod tests;
 
-use pairs::Pairs;
-#[cfg(verus_only)]
-use pairs::{keyed, lemma_map_of, once};
 use utsushi_ipc::input::*;
+use utsushi_ipc::pairs::Pairs;
+#[cfg(verus_only)]
+pub use utsushi_ipc::pairs::map_of;
+#[cfg(verus_only)]
+use utsushi_ipc::pairs::{keyed, lemma_map_of, once};
 use vstd::prelude::*;
 
 /// Milliseconds since the service started.
@@ -317,17 +318,6 @@ pub struct KeyPath {
 }
 
 verus! {
-
-/// A list of pairs as a map; the last pair of a key counts.
-pub open spec fn map_of<K, V>(pairs: Seq<(K, V)>) -> Map<K, V>
-    decreases pairs.len(),
-{
-    if pairs.len() == 0 {
-        Map::empty()
-    } else {
-        map_of(pairs.drop_last()).insert(pairs.last().0, pairs.last().1)
-    }
-}
 
 impl View for KeyPath {
     type V = KeyPathView;

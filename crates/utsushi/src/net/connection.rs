@@ -12,7 +12,9 @@ use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::pixel::{self, ValidPixelFormat, convert};
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::strips::strips;
+use utsushi_rfb::clipboard::{Stream, Taken as Piece};
 use utsushi_rfb::handshake::Authenticated;
+use utsushi_rfb::keys::{KeyPath, Mapped};
 use utsushi_rfb::messages::{
     ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
     ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
@@ -22,7 +24,7 @@ use utsushi_rfb::server::{
     Rectangle, SERVER_PIXEL_FORMAT, write_copy_rect, write_framebuffer_update,
     write_rectangle_header, write_server_init,
 };
-use utsushi_rfb::stream::{MAX_READ, receive};
+use utsushi_rfb::stream::MAX_READ;
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
@@ -108,6 +110,8 @@ struct Connection<'a> {
     parser: ParserConfig,
     format: ValidPixelFormat,
     encodings: Encodings,
+    /// The keys of the client, wherever the connection moves.
+    keys: KeyPath,
     /// The QEMU Extended Key Event acknowledgement is due in the next update.
     ack_due: bool,
     /// A FramebufferUpdateRequest is waiting for an answer.
@@ -130,6 +134,7 @@ pub(crate) async fn run(
     let mut seat = Seat::take(
         shared.bound.screen(),
         shared.config.monitor,
+        shared.config.member,
         &shared.stills,
         id,
     );
@@ -158,16 +163,19 @@ pub(crate) async fn run(
         auth,
         format: validate(&SERVER_PIXEL_FORMAT).expect("the server's format is valid"),
         encodings: Encodings::default(),
+        keys: KeyPath::new(
+            shared.config.keysym_overrides.clone(),
+            shared.config.debounce,
+        ),
         ack_due: false,
         requested: false,
     };
-    // P-6: between reads the buffer holds fewer than `MAX_CLIENT_MESSAGE`
-    // bytes, so it never holds more than that plus one read (`MAX_READ`).
-    let mut buffer: Vec<u8> = Vec::new();
+    // P-6: it never keeps more than one unfinished message.
+    let mut input = Stream::new();
     let mut chunk = vec![0u8; MAX_READ];
     let result: Result<(), Close> = async {
         // At most 60 bytes (the handshake's read size), so within `MAX_READ`.
-        connection.handle_input(&mut buffer, &leftover)?;
+        connection.handle_input(&mut input, &leftover)?;
         loop {
             if connection.requested
                 && let Some(update) = connection.update()?
@@ -187,7 +195,7 @@ pub(crate) async fn run(
                     if n == 0 {
                         return Ok(());
                     }
-                    connection.handle_input(&mut buffer, &chunk[..n])?;
+                    connection.handle_input(&mut input, &chunk[..n])?;
                 }
                 // Also when no request waits: what the client holds is released
                 // as soon as it no longer sees the output.
@@ -226,6 +234,7 @@ impl Connection<'_> {
         let seat = self.seat.insert(Seat::take(
             screen,
             shared.config.monitor,
+            shared.config.member,
             &shared.stills,
             self.id,
         ));
@@ -257,17 +266,49 @@ impl Connection<'_> {
         }
     }
 
-    /// Adds one read to the buffer and handles every complete message.
-    fn handle_input(&mut self, buffer: &mut Vec<u8>, data: &[u8]) -> Result<(), Close> {
-        let received = receive(buffer, data, &self.parser);
-        for message in received.messages {
-            self.handle_message(message)?;
+    /// Takes one read, and handles every complete message.
+    fn handle_input(&mut self, input: &mut Stream, data: &[u8]) -> Result<(), Close> {
+        // The server does not list the extended clipboard yet (P4 stage 4), so no
+        // client may use its messages.
+        let extended = false;
+        let mut got = input.receive(data, &self.parser, extended);
+        loop {
+            for piece in got.taken {
+                match piece {
+                    Piece::Message(message) => self.handle_message(message)?,
+                    Piece::Skipped(bytes) => debug!(bytes, "client cut text skipped"),
+                    Piece::Extended(_) => {}
+                }
+            }
+            if let Some(reason) = got.invalid {
+                return Err(Close::Protocol(format!(
+                    "invalid client message: {reason:?}"
+                )));
+            }
+            if !got.again {
+                return Ok(());
+            }
+            got = input.receive(&[], &self.parser, extended);
         }
-        match received.invalid {
-            None => Ok(()),
-            Some(reason) => Err(Close::Protocol(format!(
-                "invalid client message: {reason:?}"
-            ))),
+    }
+
+    /// One key event. The client's keys are followed also while its input goes
+    /// nowhere.
+    fn key(&mut self, keysym: u32, scancode: Option<u32>, down: bool) {
+        let now = self.shared.now_ms();
+        let key = match self.keys.event(keysym, scancode, down, now) {
+            Mapped::Key(key) => key,
+            // Never which one: it may be typed text.
+            Mapped::Unmapped => {
+                debug!("a key of the client has no equal here");
+                return;
+            }
+            Mapped::Repeated => return,
+        };
+        let id = self.id;
+        self.refresh();
+        if let Some(input) = self.seat().input() {
+            input.key(id, key, down);
         }
     }
 
@@ -300,35 +341,12 @@ impl Connection<'_> {
                 }
                 self.requested = true;
             }
-            ClientMessage::KeyEvent { down, keysym } => {
-                if self.shared.config.log_keys {
-                    info!(down, keysym = format_args!("{keysym:#x}"), "key");
-                }
-                let id = self.id;
-                self.refresh();
-                if let Some(input) = self.seat().input() {
-                    input.key(id, keysym, down);
-                }
-            }
+            ClientMessage::KeyEvent { down, keysym } => self.key(keysym, None, down),
             ClientMessage::ExtendedKeyEvent {
                 down,
                 keysym,
                 keycode,
-            } => {
-                if self.shared.config.log_keys {
-                    info!(
-                        down,
-                        keysym = format_args!("{keysym:#x}"),
-                        scancode = format_args!("{keycode:#x}"),
-                        "extended key"
-                    );
-                }
-                let id = self.id;
-                self.refresh();
-                if let Some(input) = self.seat().input() {
-                    input.extended_key(id, keysym, keycode, down);
-                }
-            }
+            } => self.key(keysym, Some(keycode), down),
             ClientMessage::PointerEvent { button_mask, x, y } => {
                 let id = self.id;
                 self.refresh();

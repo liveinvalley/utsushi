@@ -6,6 +6,7 @@
 
 use crate::control::decode::*;
 use crate::control::*;
+use crate::input::*;
 use proptest::prelude::*;
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::rect::Rect;
@@ -18,14 +19,27 @@ fn shape_type() -> impl Strategy<Value = PointerShapeType> {
     ]
 }
 
-fn held_key() -> impl Strategy<Value = HeldKey> {
-    (any::<u32>(), any::<Option<u32>>(), any::<bool>()).prop_map(|(keysym, scancode, shortcut)| {
-        HeldKey {
-            keysym,
-            scancode,
-            shortcut,
-        }
-    })
+/// Every key that can be injected.
+fn key_code() -> impl Strategy<Value = KeyCode> {
+    prop_oneof![
+        (1..=0x7Fu8, any::<bool>()).prop_map(|(code, extended)| KeyCode::Scan { code, extended }),
+        (1..=254u8).prop_map(KeyCode::Virtual),
+        prop_oneof![0x20..=0x7Eu32, 0xA0..=0xD7FFu32, 0xE000..=0x10_FFFFu32]
+            .prop_map(KeyCode::Character),
+    ]
+}
+
+fn part() -> impl Strategy<Value = Part> {
+    (
+        any::<u32>(),
+        any::<bool>(),
+        prop::collection::vec(any::<u8>(), 0..=4096),
+    )
+        .prop_map(|(serial, last, bytes)| Part {
+            serial,
+            last,
+            bytes,
+        })
 }
 
 /// Every `Arranged` within the limits: up to `MAX_OUTPUTS` outputs anywhere in
@@ -115,6 +129,7 @@ fn helper_message() -> impl Strategy<Value = HelperMessage> {
         )
             .prop_map(|(level, text)| HelperMessage::Log { level, text }),
         (any::<u32>(), text()).prop_map(|(code, text)| HelperMessage::Error { code, text }),
+        part().prop_map(HelperMessage::Clipboard),
     ]
 }
 
@@ -131,35 +146,30 @@ fn service_message() -> impl Strategy<Value = ServiceMessage> {
             }
         ),
         Just(ServiceMessage::Ping),
-        Just(ServiceMessage::StartCapture),
-        Just(ServiceMessage::StopCapture),
+        Just(ServiceMessage::Input(InputMessage::StartCapture)),
+        Just(ServiceMessage::Input(InputMessage::StopCapture)),
         Just(ServiceMessage::RequestFull),
-        (
-            any::<u64>(),
-            any::<u32>(),
-            any::<Option<u32>>(),
-            any::<bool>()
-        )
-            .prop_map(|(connection, keysym, scancode, down)| ServiceMessage::Key {
+        (any::<u64>(), key_code(), any::<bool>()).prop_map(|(connection, key, down)| {
+            ServiceMessage::Input(InputMessage::Key {
                 connection,
-                keysym,
-                scancode,
+                key,
                 down,
-            }),
+            })
+        }),
         (any::<u64>(), any::<u16>(), any::<u16>(), any::<u8>()).prop_map(
-            |(connection, x, y, buttons)| ServiceMessage::Pointer {
-                connection,
-                x,
-                y,
-                buttons,
+            |(connection, x, y, buttons)| {
+                ServiceMessage::Input(InputMessage::Pointer {
+                    connection,
+                    x,
+                    y,
+                    buttons,
+                })
             }
         ),
-        any::<u64>().prop_map(|connection| ServiceMessage::ConnectionClosed { connection }),
-        (
-            prop::collection::vec(held_key(), 0..=MAX_HELD_KEYS),
-            any::<u8>()
-        )
-            .prop_map(|(keys, buttons)| ServiceMessage::ReleaseAll { keys, buttons }),
+        any::<u64>().prop_map(|connection| {
+            ServiceMessage::Input(InputMessage::ConnectionClosed { connection })
+        }),
+        part().prop_map(ServiceMessage::Clipboard),
         Just(ServiceMessage::Shutdown),
     ]
 }
@@ -260,4 +270,45 @@ fn arranged_out_of_range() {
     assert_eq!(decoded(100, 50, &many), length(MAX_OUTPUTS + 1));
     let most = decoded(100, 50, &many[..MAX_OUTPUTS]);
     assert!(matches!(most, Decoded::Message(..)));
+}
+
+/// A `Key` that names no key, and a type that is gone, are refused.
+#[test]
+fn service_out_of_range() {
+    let key = |kind: u8, prefix: u8, value: u32, down: u32| {
+        let mut buf = vec![6, 0, 0, 0, KEY_LEN as u8, 0, 0, 0];
+        buf.extend_from_slice(&5u64.to_le_bytes());
+        buf.extend_from_slice(&[kind, prefix, 0, 0]);
+        buf.extend_from_slice(&value.to_le_bytes());
+        buf.extend_from_slice(&down.to_le_bytes());
+        buf
+    };
+    let refused = |buf: &[u8]| {
+        decode_service_message(buf) == Decoded::Invalid(InvalidReason::Value { message_type: 6 })
+    };
+    assert!(!refused(&key(0, 1, 0x7F, 1)));
+    for buf in [
+        key(0, 0, 0, 1),
+        key(0, 0, 0x80, 1),
+        key(0, 2, 1, 1),
+        key(0, 0, 0x101, 1),
+        key(1, 0, 0, 1),
+        key(1, 0, 255, 1),
+        key(1, 1, 1, 1),
+        key(2, 0, 0x1F, 1),
+        key(2, 0, 0x7F, 1),
+        key(2, 0, 0xD800, 1),
+        key(2, 0, 0x11_0000, 1),
+        key(3, 0, 1, 1),
+        key(1, 0, 1, 2),
+    ] {
+        assert!(refused(&buf), "{buf:?}");
+    }
+    let mut padded = key(1, 0, 1, 1);
+    padded[8 + 10] = 1;
+    assert!(refused(&padded));
+    assert_eq!(
+        decode_service_message(&[9, 0, 0, 0, 1, 0, 0, 0, 0]),
+        Decoded::Invalid(InvalidReason::UnknownType(9))
+    );
 }

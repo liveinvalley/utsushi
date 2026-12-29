@@ -1,225 +1,22 @@
-//! P3 stage 4: several listeners on several sessions, with fake helpers. The
-//! test plays the supervisor: it hands readings of the session list and helpers
-//! to `Sessions`, as `os/supervisor.rs` does.
+//! P3 stage 4: several listeners on several sessions, see `support/rig.rs`.
 
 mod support;
 
-use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use utsushi::config::{DEFAULT_DEBOUNCE, Listener, Monitor, SharedFlag};
 use utsushi::helper::{Fault, PINGS_WITHOUT_PROGRESS};
-use utsushi::sessions::{Sessions, bind, serve_all};
-use utsushi_fb::placeholder::placeholder;
-use utsushi_fb::rect::FrameSize;
-use utsushi_ipc::control::{HelperMessage, ServiceMessage};
-use utsushi_os::service::desk::Policy;
+use utsushi_ipc::control::HelperMessage;
+use utsushi_ipc::input::InputMessage;
 use utsushi_session::binding::Rebind;
 use utsushi_session::reading::{
     ConnectState, Protocol, Reading, SessionInfo, interactive_sessions,
 };
 use utsushi_session::select::Selector;
 
-use support::PASSWORD;
-use support::client::{Client, FORMATS, TIMEOUT};
-use support::helper::{FakeHelper, FakeLink, helper};
-use support::source::{Model, color_cursor};
-
-const RAW: i32 = 0;
-const COPY_RECT: i32 = 1;
-const DESKTOP_SIZE: i32 = -223;
-const CURSOR: i32 = -239;
-
-const CONSOLE: u32 = 1;
-const RDP: u32 = 2;
-
-fn listener(name: &str, select: &[Selector], rebind: Rebind) -> Listener {
-    Listener {
-        name: name.into(),
-        bind: "127.0.0.1:0".parse().unwrap(),
-        password: PASSWORD.to_vec(),
-        select: select.to_vec(),
-        rebind,
-        monitor: Monitor::All,
-        max_clients: 8,
-        trusted_sources: Vec::new(),
-        view_only: false,
-        input: Policy::Shared,
-        shared_flag: SharedFlag::AlwaysShared,
-        keysym_overrides: Vec::new(),
-        debounce: DEFAULT_DEBOUNCE,
-    }
-}
-
-/// The RDP session if there is one, else the console.
-fn rdp_or_console(name: &str) -> Listener {
-    let select = [Selector::RdpActive, Selector::Console];
-    listener(name, &select, Rebind::Follow)
-}
-
-struct Rig {
-    sessions: Sessions<FakeLink>,
-    now: u64,
-    next_id: u64,
-    /// Of each listener.
-    addr: Vec<SocketAddr>,
-}
-
-impl Rig {
-    fn new(listeners: Vec<Listener>) -> Self {
-        let sessions = Sessions::new(&listeners);
-        let sockets: Vec<_> = listeners
-            .into_iter()
-            .map(|l| {
-                let socket = bind(l.bind).unwrap();
-                (l, socket)
-            })
-            .collect();
-        let addr = sockets
-            .iter()
-            .map(|(_, s)| s.local_addr().unwrap())
-            .collect();
-        tokio::spawn(serve_all(sessions.bindings(), sockets));
-        Self {
-            sessions,
-            now: 0,
-            next_id: 1,
-            addr,
-        }
-    }
-
-    /// A reading with the console's session, signed in, and the RDP session in
-    /// this state, if any.
-    fn read(&mut self, rdp: Option<ConnectState>) {
-        let info = |id, state, protocol| SessionInfo {
-            id,
-            state,
-            protocol,
-            user: None,
-        };
-        let mut sessions = vec![info(CONSOLE, ConnectState::Active, Protocol::Console)];
-        sessions.extend(rdp.map(|state| info(RDP, state, Protocol::Rdp)));
-        let reading = Reading {
-            console: Some(CONSOLE),
-            sessions,
-        };
-        self.now += 1000;
-        self.sessions
-            .publish(&reading, &interactive_sessions(&reading), self.now)
-            .unwrap();
-    }
-
-    /// Starts a helper. It has published nothing yet.
-    fn start(&mut self, session: u32, width: u32, height: u32) -> (u64, FakeHelper) {
-        let id = self.next_id;
-        self.next_id += 1;
-        let new = helper(session, width, height, 77 * id);
-        self.sessions
-            .started(id, session, new.sender, new.heartbeat, new.link);
-        (id, new.helper)
-    }
-
-    /// Starts a helper, which publishes its first picture.
-    fn show(&mut self, session: u32, width: u32, height: u32) -> (u64, FakeHelper) {
-        let (id, mut helper) = self.start(session, width, height);
-        helper.take_section();
-        helper.publish(&[]);
-        (id, helper)
-    }
-}
-
-/// Connects once the listener listens, and receives the first frame.
-async fn client_with(addr: SocketAddr, encodings: &[i32]) -> Client {
-    let deadline = Instant::now() + TIMEOUT;
-    while TcpStream::connect(addr).await.is_err() {
-        assert!(Instant::now() < deadline, "nobody listens");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let mut c = Client::connect(addr, PASSWORD).await.unwrap();
-    c.set_pixel_format(FORMATS[0]).await;
-    c.set_encodings(encodings).await;
-    c.request(false).await;
-    c.read_update().await.expect("first update");
-    c
-}
-
-async fn client(addr: SocketAddr) -> Client {
-    client_with(addr, &[COPY_RECT, DESKTOP_SIZE, CURSOR, RAW]).await
-}
-
-fn same(c: &Client, model: &Model) -> bool {
-    (c.width, c.height) == (model.width, model.height) && c.frame == c.format.convert(model)
-}
-
-/// Asks for updates until the client shows `model`.
-async fn until_shows(c: &mut Client, model: &Model) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !same(c, model) {
-        assert!(Instant::now() < deadline, "the frame never came");
-        c.request(true).await;
-        c.read_update().await.expect("an update");
-    }
-}
-
-/// Changes the helper's screen some times. After every update the client shows
-/// the screen as it is, or as it was before the last change if the update was
-/// for something else, such as the cursor.
-async fn follows(c: &mut Client, helper: &mut FakeHelper) {
-    until_shows(c, &helper.model).await;
-    for _ in 0..8 {
-        let before = helper.model.clone();
-        helper.step();
-        shows_next(c, &before, &helper.model).await;
-    }
-}
-
-async fn shows_next(c: &mut Client, before: &Model, now: &Model) {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        c.request(true).await;
-        c.read_update().await.expect("an update");
-        if same(c, now) {
-            return;
-        }
-        assert!(same(c, before), "neither the old nor the new screen");
-        assert!(Instant::now() < deadline, "the change never came");
-    }
-}
-
-fn still(width: u32, height: u32) -> Model {
-    let copy = placeholder(FrameSize::new(width, height)).unwrap();
-    Model {
-        width,
-        height,
-        pixels: copy.as_frame_ref().pixels().to_vec(),
-    }
-}
-
-fn black(width: u32, height: u32) -> Model {
-    Model {
-        width,
-        height,
-        pixels: vec![0; (width * height * 4) as usize],
-    }
-}
-
-/// Presses `keysym`; returns the connection id that the helper is told.
-async fn press(c: &mut Client, helper: &mut FakeHelper, keysym: u32) -> u64 {
-    c.key(keysym, true).await;
-    loop {
-        if let ServiceMessage::Key {
-            connection,
-            keysym: k,
-            down,
-            ..
-        } = helper.next()
-        {
-            assert_eq!((k, down), (keysym, true));
-            return connection;
-        }
-    }
-}
+use support::client::TIMEOUT;
+use support::rig::*;
+use support::source::color_cursor;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_listener_shows_its_own_session() {
@@ -247,8 +44,8 @@ async fn each_listener_shows_its_own_session() {
     // Each is told to capture once, however many listeners show it.
     let mut c = client(rig.addr[2]).await;
     follows(&mut c, &mut one).await;
-    assert_eq!(one.rest(), [ServiceMessage::StartCapture]);
-    assert_eq!(two.rest(), [ServiceMessage::StartCapture]);
+    assert_eq!(one.rest(), [InputMessage::StartCapture]);
+    assert_eq!(two.rest(), [InputMessage::StartCapture]);
 
     // Input goes to the session that is shown, under an id of its own in the
     // whole service.
@@ -259,13 +56,13 @@ async fn each_listener_shows_its_own_session() {
 
     // Capture stops with the last connection of any listener.
     drop(a);
-    let closed = |connection| ServiceMessage::ConnectionClosed { connection };
+    let closed = |connection| InputMessage::ConnectionClosed { connection };
     assert_eq!(one.next(), closed(id_a));
     c.key(0x64, true).await;
-    assert!(matches!(one.next(), ServiceMessage::Key { .. }));
+    assert!(matches!(one.next(), InputMessage::Key { .. }));
     drop(c);
     assert_eq!(one.next(), closed(id_c));
-    assert_eq!(one.next(), ServiceMessage::StopCapture);
+    assert_eq!(one.next(), InputMessage::StopCapture);
     assert_eq!(two.rest(), []);
 }
 
@@ -289,14 +86,14 @@ async fn follow_moves_the_clients_there_and_back() {
     until_shows(&mut c, &black(64, 48)).await;
     assert_eq!(
         one.next(),
-        ServiceMessage::ConnectionClosed { connection: id }
+        InputMessage::ConnectionClosed { connection: id }
     );
-    assert_eq!(one.next(), ServiceMessage::StopCapture);
+    assert_eq!(one.next(), InputMessage::StopCapture);
     // No shape is known there, and the old one does not stay.
     assert_eq!(c.cursor.as_ref().unwrap().width, 0);
     let (_, mut two) = rig.show(RDP, 80, 30);
     follows(&mut c, &mut two).await;
-    assert_eq!(two.next(), ServiceMessage::StartCapture);
+    assert_eq!(two.next(), InputMessage::StartCapture);
     assert_eq!(press(&mut c, &mut two, 0x62).await, id);
     let other = color_cursor(4, 4);
     two.say(HelperMessage::CursorShape {
@@ -315,9 +112,9 @@ async fn follow_moves_the_clients_there_and_back() {
     rig.read(Some(ConnectState::Disconnected));
     assert_eq!(
         two.next(),
-        ServiceMessage::ConnectionClosed { connection: id }
+        InputMessage::ConnectionClosed { connection: id }
     );
-    assert_eq!(two.next(), ServiceMessage::StopCapture);
+    assert_eq!(two.next(), InputMessage::StopCapture);
     c.request(true).await;
     let info = c.read_update().await.unwrap();
     assert_eq!(info.desktop_size, Some((64, 48)));
@@ -330,9 +127,9 @@ async fn follow_moves_the_clients_there_and_back() {
     drop(c);
     assert_eq!(
         one.next(),
-        ServiceMessage::ConnectionClosed { connection: id }
+        InputMessage::ConnectionClosed { connection: id }
     );
-    assert_eq!(one.next(), ServiceMessage::StopCapture);
+    assert_eq!(one.next(), InputMessage::StopCapture);
     assert_eq!(two.rest(), []);
 }
 
@@ -358,9 +155,9 @@ async fn a_move_releases_only_what_the_connection_held() {
     until_shows(&mut a, &two.model).await;
     assert_eq!(
         one.rest(),
-        [ServiceMessage::ConnectionClosed { connection: moves }]
+        [InputMessage::ConnectionClosed { connection: moves }]
     );
-    assert_eq!(two.rest(), [ServiceMessage::StartCapture]);
+    assert_eq!(two.rest(), [InputMessage::StartCapture]);
     follows(&mut b, &mut one).await;
 }
 
@@ -388,7 +185,7 @@ async fn a_client_that_does_not_read_is_moved_too() {
     }
 
     rig.read(Some(ConnectState::Active));
-    assert_eq!(one.next(), ServiceMessage::ConnectionClosed { connection });
+    assert_eq!(one.next(), InputMessage::ConnectionClosed { connection });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -411,7 +208,7 @@ async fn without_a_session_the_placeholder_is_shown() {
     rig.read(Some(ConnectState::Active));
     let (id, mut two) = rig.show(RDP, 40, 30);
     follows(&mut c, &mut two).await;
-    assert_eq!(two.rest(), [ServiceMessage::StartCapture]);
+    assert_eq!(two.rest(), [InputMessage::StartCapture]);
 
     // Disconnected, and later gone: the size stays that of the last frame.
     rig.read(Some(ConnectState::Disconnected));
@@ -444,11 +241,12 @@ async fn a_new_session_with_an_old_id_starts_afresh() {
     let mut c = client(rig.addr[0]).await;
     until_shows(&mut c, &old.model).await;
     press(&mut c, &mut old, 0xffe1).await;
-    // A helper that dies leaves the key down, for the next one to release.
+    // A helper that dies leaves the key down. The next one finds it on the
+    // notes, and is told nothing of it.
     old.exit();
     rig.sessions.exited(id);
     let (id, mut second) = rig.show(RDP, 40, 30);
-    assert!(matches!(second.next(), ServiceMessage::ReleaseAll { .. }));
+    assert_eq!(second.next(), InputMessage::StartCapture);
     until_shows(&mut c, &second.model).await;
     press(&mut c, &mut second, 0xffe1).await;
     second.exit();
@@ -462,11 +260,11 @@ async fn a_new_session_with_an_old_id_starts_afresh() {
     until_shows(&mut c, &black(40, 30)).await;
     let (_, mut new) = rig.show(RDP, 40, 30);
     follows(&mut c, &mut new).await;
-    assert_eq!(new.rest(), [ServiceMessage::StartCapture]);
+    assert_eq!(new.rest(), [InputMessage::StartCapture]);
 }
 
 /// With the whole session list, a session that the console leaves keeps its
-/// entry: its helper, its picture, and the record of what is down there. Until
+/// entry: its helper, its picture, and what the clients hold there. Until
 /// P3 stage 5 the list had the console's session only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_console_goes_to_another_session_and_back() {
@@ -526,14 +324,10 @@ async fn the_console_goes_to_another_session_and_back() {
     read(&mut rig, Some(OTHER));
     follows(&mut c, &mut two).await;
 
-    // The next helper releases it, although the console is elsewhere.
+    // The next helper is not told of a client that has left. What is down is on
+    // the notes.
     let (_, mut next) = rig.show(CONSOLE, 64, 48);
-    match next.next() {
-        ServiceMessage::ReleaseAll { keys, buttons } => {
-            assert_eq!((keys.len(), buttons), (1, 0));
-        }
-        other => panic!("{other:?} instead of the release"),
-    }
+    assert_eq!(next.rest(), []);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -621,19 +415,24 @@ async fn a_helper_that_hangs_stops_nobody_else() {
     assert_eq!(one.faults(), [Fault::Stalled]);
     assert_eq!(two.faults(), []);
 
-    // What is pressed while no helper runs reaches none, so the next one has
-    // only the key from before to release.
+    // What is pressed while no helper runs reaches none, and so its release
+    // does not either; nor does that of the key from before.
     rig.sessions.exited(id);
     a.key(0x62, true).await;
     a.request(false).await;
     a.read_update().await.unwrap();
     let (_, mut next) = rig.show(CONSOLE, 64, 48);
-    match next.next() {
-        ServiceMessage::ReleaseAll { keys, buttons } => {
-            assert_eq!((keys.len(), buttons), (1, 0));
-        }
-        other => panic!("{other:?} instead of the release"),
-    }
+    a.key(0x61, false).await;
+    a.key(0x62, false).await;
+    press(&mut a, &mut next, 0x63).await;
+    assert_eq!(
+        next.received
+            .iter()
+            .filter(|m| matches!(m, utsushi_ipc::control::ServiceMessage::Input(_)))
+            .count(),
+        2,
+        "capture, and one key"
+    );
     // Its frame thread is free again: the next helper's picture arrives.
     follows(&mut a, &mut next).await;
     follows(&mut b, &mut two).await;

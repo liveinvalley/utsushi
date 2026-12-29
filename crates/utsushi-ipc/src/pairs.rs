@@ -1,27 +1,37 @@
-//! A small map as a list of pairs, each key once.
+//! A small map as a list of pairs, each key once. For what a connection or a
+//! session holds: a few entries, looked through one after another.
 
-#[cfg(verus_only)]
-use super::map_of;
 use vstd::prelude::*;
 
 #[verus_verify]
-pub(super) struct Pairs<K, V> {
+pub struct Pairs<K, V> {
     list: Vec<(K, V)>,
 }
 
 verus! {
 
-pub(super) open spec fn once<K, V>(list: Seq<(K, V)>) -> bool {
+/// A list of pairs as a map; the last pair of a key counts.
+pub open spec fn map_of<K, V>(pairs: Seq<(K, V)>) -> Map<K, V>
+    decreases pairs.len(),
+{
+    if pairs.len() == 0 {
+        Map::empty()
+    } else {
+        map_of(pairs.drop_last()).insert(pairs.last().0, pairs.last().1)
+    }
+}
+
+pub open spec fn once<K, V>(list: Seq<(K, V)>) -> bool {
     forall|i: int, j: int|
         0 <= i < j < list.len() ==> (#[trigger] list[i]).0 != (#[trigger] list[j]).0
 }
 
-pub(super) open spec fn keyed<K, V>(list: Seq<(K, V)>, k: K) -> bool {
+pub open spec fn keyed<K, V>(list: Seq<(K, V)>, k: K) -> bool {
     exists|i: int| 0 <= i < list.len() && (#[trigger] list[i]).0 == k
 }
 
 /// [`map_of`] says what the list says.
-pub(super) proof fn lemma_map_of<K, V>(list: Seq<(K, V)>)
+pub proof fn lemma_map_of<K, V>(list: Seq<(K, V)>)
     requires
         once(list),
     ensures
@@ -75,11 +85,11 @@ impl<K, V> Pairs<K, V> {
         once(self.list@)
     }
 
-    pub(super) closed spec fn list(self) -> Seq<(K, V)> {
+    pub closed spec fn list(self) -> Seq<(K, V)> {
         self.list@
     }
 
-    pub(super) open spec fn map(self) -> Map<K, V> {
+    pub open spec fn map(self) -> Map<K, V> {
         map_of(self.list())
     }
 }
@@ -92,7 +102,8 @@ impl<K, V> Pairs<K, V> {
         ensures
             r.list() == Seq::<(K, V)>::empty(),
     )]
-    pub(super) fn new() -> Self {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         Pairs { list: Vec::new() }
     }
 
@@ -101,7 +112,7 @@ impl<K, V> Pairs<K, V> {
             r@ == self.list(),
             once(r@),
     )]
-    pub(super) fn as_list(&self) -> &[(K, V)] {
+    pub fn as_list(&self) -> &[(K, V)] {
         proof! {
             use_type_invariant(self);
         }
@@ -119,7 +130,7 @@ impl<K, V> Pairs<K, V> {
             final(self).map() == old(self).map().insert(k, v),
             final(self).list().len() == old(self).list().len() + if at is None { 1int } else { 0int },
     )]
-    pub(super) fn insert(&mut self, at: Option<usize>, k: K, v: V) {
+    pub fn insert(&mut self, at: Option<usize>, k: K, v: V) {
         proof! {
             use_type_invariant(&*self);
         }
@@ -160,7 +171,7 @@ impl<K, V> Pairs<K, V> {
         ensures
             final(self).map() == old(self).map().remove(old(self).list()[i as int].0),
     )]
-    pub(super) fn remove(&mut self, i: usize) {
+    pub fn remove(&mut self, i: usize) {
         proof! {
             use_type_invariant(&*self);
         }

@@ -19,17 +19,19 @@ pub struct Inherited {
     pub input: File,
     /// The pipe to the service.
     pub output: File,
+    /// The section of notes of this session's helpers.
+    pub notes: OwnedHandle,
 }
 
 /// The usage line, for the error message of a bad command line.
-pub const USAGE: &str =
-    "usage: utsushi-helper --mutex <handle> --event <handle> --input <handle> --output <handle>";
+pub const USAGE: &str = "usage: utsushi-helper --mutex <handle> --event <handle> \
+     --input <handle> --output <handle> --notes <handle>";
 
-/// The values of the four handles, from the arguments after the program
+/// The values of the five handles, from the arguments after the program
 /// name.
-fn values(args: impl IntoIterator<Item = String>) -> Result<[u64; 4], String> {
-    let mut found = [None; 4];
-    let names = ["--mutex", "--event", "--input", "--output"];
+fn values(args: impl IntoIterator<Item = String>) -> Result<[u64; 5], String> {
+    let mut found = [None; 5];
+    let names = ["--mutex", "--event", "--input", "--output", "--notes"];
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let i = names
@@ -45,7 +47,7 @@ fn values(args: impl IntoIterator<Item = String>) -> Result<[u64; 4], String> {
             return Err(format!("{arg}: given twice, the same as another, or 0"));
         }
     }
-    let mut out = [0; 4];
+    let mut out = [0; 5];
     for (i, v) in found.into_iter().enumerate() {
         out[i] = v.ok_or_else(|| format!("{} is required", names[i]))?;
     }
@@ -107,12 +109,13 @@ fn checked(value: u64, what: &str, kind: &str) -> Result<OwnedHandle, String> {
 
 /// Parses the command line and checks every handle.
 pub fn inherited(args: impl IntoIterator<Item = String>) -> Result<Inherited, String> {
-    let [mutex, event, input, output] = values(args)?;
+    let [mutex, event, input, output, notes] = values(args)?;
     Ok(Inherited {
         mutex: Mutex(checked(mutex, "--mutex", "Mutant")?),
         event: Event(checked(event, "--event", "Event")?),
         input: File::from(checked(input, "--input", "File")?),
         output: File::from(checked(output, "--output", "File")?),
+        notes: checked(notes, "--notes", "Section")?,
     })
 }
 
@@ -167,15 +170,15 @@ mod tests {
     #[test]
     fn handle_values() {
         let a = args(&[
-            "--event", "2", "--mutex", "1", "--output", "4", "--input", "3",
+            "--event", "2", "--mutex", "1", "--notes", "5", "--output", "4", "--input", "3",
         ]);
-        assert_eq!(values(a), Ok([1, 2, 3, 4]));
+        assert_eq!(values(a), Ok([1, 2, 3, 4, 5]));
         assert!(values(args(&["--mutex", "1"])).is_err());
         assert!(values(args(&["--mutex", "x"])).is_err());
         assert!(values(args(&["--mutex", "1", "--mutex", "1"])).is_err());
         assert!(values(args(&["--frobnicate"])).is_err());
         let same = args(&[
-            "--mutex", "1", "--event", "2", "--input", "5", "--output", "5",
+            "--mutex", "1", "--event", "2", "--input", "5", "--output", "5", "--notes", "6",
         ]);
         assert!(values(same).is_err());
     }

@@ -110,11 +110,10 @@ impl<L: HelperLink> Sessions<L> {
         heartbeat: Arc<Heartbeat>,
         link: L,
     ) {
-        self.watched
-            .watch(id, session, sender.clone(), Arc::clone(&heartbeat));
+        self.watched.watch(id, session, sender.clone(), heartbeat);
         let entry = self.entries.iter().find(|s| s.id == session);
         if let Some(entry) = entry {
-            span(session).in_scope(|| entry.sink.attach(sender.clone(), heartbeat));
+            span(session).in_scope(|| entry.sink.attach(sender.clone()));
             // The thread of the hub lives as long as the entry.
             let _ = entry.links.send(link);
         } else {

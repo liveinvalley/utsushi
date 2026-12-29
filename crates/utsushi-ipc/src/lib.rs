@@ -12,6 +12,7 @@ pub mod input;
 pub mod layout;
 mod lemmas;
 pub mod memory;
+pub mod pairs;
 pub mod raw;
 pub mod reader;
 pub mod sync;
