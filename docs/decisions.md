@@ -237,15 +237,33 @@ Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are e
 | Table with compensation, as decided first | Also right, but a refused input in the middle leaves Shift up, each repeat has to compensate again, and nothing was found that needs it |
 | Scancodes only | Guacamole sends none |
 
+**Amended (2026-12-29, P4 stage 1).** Measurements on servers with a Japanese and with a US keyboard ([keyboard-tests.md](p4/keyboard-tests.md)), and one principle of the Owner: **what belongs to a language works only if the configuration says so.** The text is in the [P4 specifications](p4/specifications.md) §2.
+
+1. **No Japanese keysym is built in.** This replaces rule 2, also its entry for 0xff25. Built in are only keys that mean the same on every keyboard; the documentation lists them, and carries a table for Japanese as a sample. A Japanese key without an entry is dropped, unless the client sends its scan code.
+2. **`keysym_overrides`** maps a keysym to a virtual key or a scan code, and goes before the scan code of a client that sends both. This changes the handling order: override → scan code → named key → character.
+3. **The debounce belongs to an entry**: `repeat = false`. The default is 50 ms, not 200: Guacamole's own repeats have less than 1 ms between a release and the next press, a fast double press by hand 113 ms or more. This replaces the attribute of rule 6 and the default of rule 7. Caps Lock, Num Lock and Scroll Lock have no debounce unless an entry gives them one.
+4. **No fixed layout tables.** The helper asks Windows for each character which key the layout has for it, and whether that key types it now. `keyboard` has the one value `auto`.
+5. **The state of the keyboard is asked of Windows**, not of what utsushi pressed: at a lock and at a UAC prompt Windows lets go of held keys itself.
+6. **An extension of Guacamole**, in a repository of its own, passes the Japanese keys on, which the IME of the client takes otherwise. A switch leaves the client's IME in use. utsushi does not need it for text that is entered with the client's IME.
+
+| Alternative | Why not |
+|---|---|
+| Japanese keysyms built in, as rule 2 had it | utsushi would guess the language; other languages would need the same |
+| `VK_IME_ON` for 0xff25 | It sets a state and is right for one key, but a table built in for one gateway is the guess again |
+| The scan code of Hankaku/Zenkaku | It types a backtick, or does nothing, where Windows has a US keyboard. `VK_KANJI` works on both |
+| Fixed tables `ja-jp` and `en-us` | For sessions whose layout is read wrongly; none was found, and `ToUnicodeEx` was right for five layouts |
+
 ---
 
 ## ADR-010: Several clients per session: session-wide input arbiter, per-connection CopyRect
 
 **Context.** The OS has one key state per session. Clients differ in speed.
 
-**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Whether a modifier is held is asked of the whole session (ADR-009 no longer compensates). CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
+**Decision.** An `InputArbiter` per session reference-counts held keys and buttons per connection. Whether a modifier is held is asked of Windows when a key is injected (ADR-009), and of the whole session for Ctrl+Alt+Del. CopyRect is used for a connection only if the source does not intersect its pending damage. Defaults: `input = "shared"` for operating listeners, `shared_flag = "always_shared"`. Clipboard never goes to view-only listeners.
 
 **Consequences.** No stuck keys when a client disappears; no corruption for slow clients.
+
+**Amended (2026-12-29, P4 stage 1).** The arbiter is in two parts that share their definitions, both in `utsushi-os`: the service decides who may operate and what is held, the helper which items of Windows are down. The helper notes these in memory that outlives it, and the next helper releases what is noted. The service no longer tells a new helper what to release ([P4 specifications](p4/specifications.md) §3 and §4).
 
 ---
 

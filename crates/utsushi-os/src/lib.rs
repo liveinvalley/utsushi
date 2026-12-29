@@ -31,4 +31,5 @@
 
 pub mod arranged;
 pub mod helper;
+pub mod holding;
 pub mod service;

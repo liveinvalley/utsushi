@@ -4,5 +4,7 @@ pub mod capture;
 pub mod desktop;
 pub mod input;
 pub mod keymap;
+pub mod noted;
 pub mod outputs;
 pub mod pending;
+pub mod typing;

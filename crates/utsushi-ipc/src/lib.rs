@@ -8,6 +8,7 @@
 
 pub mod bytes;
 pub mod control;
+pub mod input;
 pub mod layout;
 mod lemmas;
 pub mod memory;

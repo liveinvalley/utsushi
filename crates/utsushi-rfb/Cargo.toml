@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # The trusted cipher of P1 instruction §4.3, used only in src/des.rs.
 des = "0.9.0"
+# The key of the control pipe that a key event becomes.
+utsushi-ipc = { path = "../utsushi-ipc" }
 # Must match the Verus release in .devcontainer/install-verification-tools.sh.
 vstd = "=0.0.0-2026-12-06-0432"
 
@@ -18,6 +20,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # Marks the crate for scripts/verify.sh.
 [package.metadata.verus]
 verify = true
+
+# P4 stage 1: specifications without proofs, until stages 2 (keys) and 3.
+[package.metadata.utsushi]
+proofs-pending-modules = ["clipboard", "keys"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

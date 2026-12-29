@@ -169,3 +169,52 @@ It did not come back: in a new window, after Unicode text, after a new sign-in, 
 - The extension with a server that has a US keyboard, where the scan code 0x29 types `` ` ``.
 - Windows 11, and a real Japanese keyboard at the server: P4 stage 6, on B.
 - Programs other than Notepad.
+
+# Measurements for the specifications (P4 stage 1)
+
+Date: 2026-12-29, by the Architect, with scripts and a measuring probe on the second stack; the parts in Edge with the Owner. They decided the mapping of the [specifications](specifications.md) §2. Runs that went wrong (a window that was not in front, two runs at once, the wrong layout in Notepad) were repeated, and only valid ones count.
+
+## A. The virtual keys of the Japanese keys
+
+Sent with `SendInput`; the state of the IME was read after each step. **The results were the same on a Japanese (type 7) and on a US keyboard (type 4).**
+
+| Virtual key | IME off before | IME on before |
+|---|---|---|
+| `VK_KANJI` (0x19) | on | off. Two presses 30, 60, 100 and 150 ms apart count as two |
+| `VK_IME_ON`, `VK_IME_OFF` | set the state | set the state |
+| `VK_CONVERT` (0x1C) | on | hiragana stays |
+| `VK_NONCONVERT` (0x1D) | nothing | full-width katakana, then half-width |
+| 0xF2 | on, hiragana | hiragana |
+| 0xF1 | on, katakana | katakana |
+
+The scan code 0x29 switches the IME only with the Japanese keyboard. With the US one and the Japanese layout it does nothing.
+
+## B. Repeats of a held Hankaku/Zenkaku
+
+| Measured | Result |
+|---|---|
+| The key held, in Edge | After about 0.5 s a new `keydown` every 31 ms (74 ms at most). Its `repeat` flag is false |
+| A fast double press by hand | 113 to 228 ms between the presses |
+| Guacamole's own repeats, as the server gets them | Period 50 ms; from a release to the next press 0.11 ms, at most 0.64 ms |
+| With the third trial of the extension, which sends a press and a release for each `keydown`, on a server with a US keyboard, and `VK_KANJI` | One press and a fast double press are right. A held key toggled 49 times, so its result was chance |
+
+So the server drops a press less than 50 ms after the last release, and the extension drops a `keydown` less than 80 ms after the one before. A key held for longer than 0.5 s then still toggles twice.
+
+## C. A Shift held across a desktop switch
+
+Shift was pressed with `SendInput`, then the session was locked, or a UAC prompt came up. **Windows lets go of Shift itself**: it was still down at the switch, and up about 0.3 s later or on the return. An `a` sent afterwards was lower case. A release sent later changed nothing.
+
+## D. What a key types
+
+- `ToUnicodeEx`, with the flag that leaves the state of the keyboard alone, gave what Notepad then received: for the layouts 0411, 0409, 0407, 040C and 0419, with every state of Shift, AltGr and Caps Lock.
+- `GetKeyState(VK_CAPITAL)` followed changes by other processes, in a long-lived thread of a LocalSystem process that reads no messages.
+
+## E. Swapped mouse buttons
+
+With the buttons swapped in Windows, the left button of `SendInput` arrived as the right one, and the right one as the left.
+
+## Not shown
+
+- Whether the state read right after a `SendInput` already shows what it pressed: the first test of stage 4.
+- `GetAsyncKeyState` in the helper. It answers 0 without certain rights on the desktop; the helper opens it with all.
+- Windows 11, and programs other than Notepad.
