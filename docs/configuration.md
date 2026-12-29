@@ -1,0 +1,93 @@
+# Configuration file
+
+For administrators of utsushi. The service reads the file named by `--config` when it starts. A mistake in the file stops the start; the message names the listener and the key, or the line if the file is not TOML.
+
+The file is [TOML](https://toml.io/), in UTF-8. It has one `[[listener]]` block for each address that clients connect to:
+
+```toml
+[[listener]]
+name          = "operate"
+bind          = "127.0.0.1:5900"
+password_file = 'C:\ProgramData\utsushi\operate.pw'
+select        = ["rdp:active", "console"]
+```
+
+**VNC traffic is not encrypted**, keystrokes and passwords typed in the session included. Listen on `127.0.0.1` or on a network that you trust.
+
+## Keys of a listener
+
+| Key | Value | Default |
+|---|---|---|
+| `name` | The name that clients see. No two listeners share one | required |
+| `bind` | Address and port | required |
+| `password_file` | File with the VNC password. Only its first 8 bytes count | required |
+| `select` | Which session to show: a list, and the first entry that matches counts. `console`, `rdp:active`, `rdp:signin`, `rdp:user=<name>`, `rdp:user=<domain>\<name>`, `session=<id>` ([meaning](design.md#61-select)) | `["console"]` |
+| `rebind` | `"follow"`: clients move to another session when `select` gives another one. `"on_connect"`: they stay until the last one leaves | `"follow"` |
+| `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
+| `max_clients` | Connections at once, at least 1 | 8 |
+| `trusted_sources` | List of IP addresses whose failed logins are never delayed | `[]` |
+| `view_only` * | `true`: clients only watch. They send no input and have no clipboard | `false` |
+| `input` * | Who may operate: `"shared"`, everyone; `"exclusive"`, the client that operated last; `"first"`, the one that has been connected longest | `"shared"` |
+| `shared_flag` * | What happens if a client asks for exclusive access: `"always_shared"`, nothing; `"honor"`, the other clients of the listener are closed; `"refuse_exclusive"`, it is refused while others are connected | `"always_shared"` |
+| `keyboard` | Only `"auto"`: the keyboard layout is that of the window in front | `"auto"` |
+| `keysym_overrides` * | Keys to replace, see below | none |
+| `keysym_toggle_debounce_ms` * | For entries with `repeat = false`, see below. 0 or more | 50 |
+
+\* This version reads the key, but **starts only with its default**.
+
+## Keyboard
+
+A client sends either the key that was pressed (a scan code, as TigerVNC and noVNC do) or what is printed on it (a *keysym*, as Guacamole does). utsushi looks for the key in this order:
+
+1. an entry of `keysym_overrides`;
+2. the scan code, if the client sent one;
+3. a named key from the list below;
+4. a character. It is typed with the key that the current layout has for it, so that an IME in the session can be used, or else sent as the character itself.
+
+If none applies, the key is dropped.
+
+### Named keys
+
+These work without an entry, by their X11 names:
+
+| Group | Keysyms |
+|---|---|
+| Editing | `BackSpace`, `Tab`, `Return`, `Escape`, `Insert`, `Delete` |
+| Moving | `Home`, `End`, `Prior` (Page Up), `Next` (Page Down), `Left`, `Up`, `Right`, `Down` |
+| Function keys | `F1` to `F12` |
+| Modifiers | `Shift_L`, `Shift_R`, `Control_L`, `Control_R`, `Alt_L`, `Alt_R`; `Super_L`, `Super_R`, `Meta_L`, `Meta_R` (the Windows keys) |
+| Locks | `Caps_Lock`, `Num_Lock`, `Scroll_Lock` |
+| Keypad | `KP_0` to `KP_9`, `KP_Add`, `KP_Subtract`, `KP_Multiply`, `KP_Divide`, `KP_Decimal`, `KP_Separator`, `KP_Enter`, `KP_Home`, `KP_End`, `KP_Prior`, `KP_Next`, `KP_Left`, `KP_Up`, `KP_Right`, `KP_Down`, `KP_Begin`, `KP_Insert`, `KP_Delete` |
+| Others | `Pause`, `Print`, `Menu` |
+
+**Keys that belong to one language are not in the list.** They work with a client that sends scan codes, if Windows has a keyboard with that key, or by an entry of `keysym_overrides`.
+
+### `keysym_overrides`
+
+The left side is a keysym, by its X11 name (as in [keysymdef.h](https://gitlab.freedesktop.org/xorg/proto/xorgproto/-/blob/master/include/X11/keysymdef.h), without `XK_`) or by its number in hexadecimal, such as `0xff23`. The right side is the key that Windows gets:
+
+| Written as | Means |
+|---|---|
+| `"VK_CONVERT"` | The [virtual key](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes) with that name |
+| `0xF2` | The virtual key with that number, 1 to 254 |
+| `{ scancode = 0x29 }`, `{ scancode = 0xE05D }` | A scan code of set 1; `0xE0` in front for an extended key |
+| `{ key = "VK_KANJI", repeat = false }` | The same, for a key that switches something on and off; also with `scancode` |
+
+- An entry also applies to clients that send a scan code.
+- A keysym may have only one entry.
+- **`repeat = false`**: Guacamole may repeat a key that was pressed once, or is held, as if it were pressed again and again. With `repeat = false`, a press does not count while the key is down, or less than `keysym_toggle_debounce_ms` after its last release. With 0, only the first of the two rules is left.
+
+### Sample for Japanese
+
+These entries make the keys of a Japanese keyboard work with a client that sends keysyms, also if Windows has a US keyboard. Put them below the other keys of the listener:
+
+```toml
+[listener.keysym_overrides]
+Zenkaku_Hankaku   = { key = "VK_KANJI", repeat = false }
+Muhenkan          = "VK_NONCONVERT"
+0xff23            = "VK_CONVERT"    # Henkan
+Hiragana_Katakana = 0xF2            # Hiragana key
+0xff25            = 0xF2            # the Hiragana key as Guacamole sends it
+```
+
+If the client's own IME is on, a browser may keep these keys to itself, and nothing arrives at utsushi.

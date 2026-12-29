@@ -1,5 +1,6 @@
 //! The configuration file of the service (P3 instruction §3.8, P3
-//! specifications §3). Platform-independent, so that it is tested on Linux.
+//! specifications §3, P4 instruction §3.6); `docs/configuration.md` describes it
+//! for its readers. Platform-independent, so that it is tested on Linux.
 //!
 //! A message names the listener and the key, or the line where the file is not
 //! TOML, and nothing else of the file: no value, and nothing of a password file.
@@ -7,11 +8,15 @@
 
 #![forbid(unsafe_code)]
 
+mod keys;
+
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use toml::{Table, Value};
+use utsushi_os::service::desk::Policy;
+use utsushi_rfb::keys::{Millis, Override};
 use utsushi_session::binding::Rebind;
 use utsushi_session::folded::Folded;
 use utsushi_session::select::Selector;
@@ -20,6 +25,22 @@ use crate::cli;
 use crate::net::DEFAULT_MAX_CLIENTS;
 
 pub use utsushi_os::service::monitor::Monitor;
+
+/// The interval of `keysym_toggle_debounce_ms` if the file does not say.
+/// Guacamole's own repeats have less than 1 ms between a release and the next
+/// press, a fast double press by hand has more than 100 ms (measured).
+pub const DEFAULT_DEBOUNCE: Millis = 50;
+
+/// What a client may ask for with the shared flag of its `ClientInit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedFlag {
+    /// The flag does not count.
+    AlwaysShared,
+    /// A client that asks for exclusive access closes the others of its listener.
+    Honor,
+    /// Such a client is refused while others are connected.
+    RefuseExclusive,
+}
 
 /// One `[[listener]]`. No `Debug`, since it holds the password.
 #[derive(Clone)]
@@ -34,6 +55,31 @@ pub struct Listener {
     pub monitor: Monitor,
     pub max_clients: usize,
     pub trusted_sources: Vec<IpAddr>,
+    pub view_only: bool,
+    pub input: Policy,
+    pub shared_flag: SharedFlag,
+    /// Meets `table_ok` of `utsushi_rfb::keys`.
+    pub keysym_overrides: Vec<Override>,
+    /// For the entries with `repeat = false`.
+    pub debounce: Millis,
+}
+
+/// A key of the file whose value has no effect yet, if it is not the default: the
+/// service would do something else than the file says. Stage 3 of P4 removes it.
+fn not_yet(l: &Listener) -> Option<&'static str> {
+    if l.view_only {
+        Some("view_only")
+    } else if l.input != Policy::Shared {
+        Some("input")
+    } else if l.shared_flag != SharedFlag::AlwaysShared {
+        Some("shared_flag")
+    } else if !l.keysym_overrides.is_empty() {
+        Some("keysym_overrides")
+    } else if l.debounce != DEFAULT_DEBOUNCE {
+        Some("keysym_toggle_debounce_ms")
+    } else {
+        None
+    }
 }
 
 /// Reads the configuration file and the password files it names. `Err` carries
@@ -42,7 +88,16 @@ pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
     let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
-    parse(text, |path| std::fs::read(path))
+    let listeners = parse(text, |path| std::fs::read(path))?;
+    for l in &listeners {
+        if let Some(key) = not_yet(l) {
+            return Err(format!(
+                "listener {:?}: {key}: only the default works in this version",
+                l.name
+            ));
+        }
+    }
+    Ok(listeners)
 }
 
 /// The listeners of a command line.
@@ -66,6 +121,11 @@ pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
         monitor: Monitor::All,
         max_clients: one.max_clients,
         trusted_sources: one.trusted_sources.clone(),
+        view_only: false,
+        input: Policy::Shared,
+        shared_flag: SharedFlag::AlwaysShared,
+        keysym_overrides: Vec::new(),
+        debounce: DEFAULT_DEBOUNCE,
     }])
 }
 
@@ -149,7 +209,7 @@ fn clash(a: &Listener, b: &Listener) -> Option<&'static str> {
     }
 }
 
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 14] = [
     "name",
     "bind",
     "password_file",
@@ -158,6 +218,12 @@ const KEYS: [&str; 8] = [
     "monitor",
     "max_clients",
     "trusted_sources",
+    "view_only",
+    "input",
+    "shared_flag",
+    "keyboard",
+    "keysym_toggle_debounce_ms",
+    "keysym_overrides",
 ];
 
 /// `Err`: the key, and what is wrong with it.
@@ -213,6 +279,43 @@ fn parse_listener(
             .and_then(|list| list.into_iter().map(|s| s.parse().ok()).collect())
             .ok_or("trusted_sources: must be a list of IP addresses")?,
     };
+    let view_only = match table.get("view_only") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("view_only: must be true or false")?,
+    };
+    let input = match table.get("input").map(Value::as_str) {
+        None | Some(Some("shared")) => Policy::Shared,
+        Some(Some("exclusive")) => Policy::Exclusive,
+        Some(Some("first")) => Policy::First,
+        Some(_) => return Err("input: must be \"shared\", \"exclusive\" or \"first\"".into()),
+    };
+    let shared_flag = match table.get("shared_flag").map(Value::as_str) {
+        None | Some(Some("always_shared")) => SharedFlag::AlwaysShared,
+        Some(Some("honor")) => SharedFlag::Honor,
+        Some(Some("refuse_exclusive")) => SharedFlag::RefuseExclusive,
+        Some(_) => {
+            return Err(
+                "shared_flag: must be \"always_shared\", \"honor\" or \"refuse_exclusive\"".into(),
+            );
+        }
+    };
+    // There are no fixed layouts (ADR-009), so nothing to keep.
+    if !matches!(
+        table.get("keyboard").map(Value::as_str),
+        None | Some(Some("auto"))
+    ) {
+        return Err("keyboard: must be \"auto\"".into());
+    }
+    let debounce = match table.get("keysym_toggle_debounce_ms") {
+        None => Some(DEFAULT_DEBOUNCE),
+        Some(value) => value.as_integer().and_then(|n| Millis::try_from(n).ok()),
+    }
+    .ok_or("keysym_toggle_debounce_ms: must be an integer of at least 0")?;
+    let keysym_overrides = match table.get("keysym_overrides") {
+        None => Vec::new(),
+        Some(value) => keys::parse_overrides(value)
+            .map_err(|message| format!("keysym_overrides: {message}"))?,
+    };
     Ok(Listener {
         name: name.into(),
         bind,
@@ -222,6 +325,11 @@ fn parse_listener(
         monitor,
         max_clients,
         trusted_sources,
+        view_only,
+        input,
+        shared_flag,
+        keysym_overrides,
+        debounce,
     })
 }
 
@@ -317,6 +425,11 @@ mod tests {
         assert_eq!(l.monitor, Monitor::All);
         assert_eq!(l.max_clients, 8);
         assert!(l.trusted_sources.is_empty());
+        assert!(!l.view_only);
+        assert_eq!(l.input, Policy::Shared);
+        assert_eq!(l.shared_flag, SharedFlag::AlwaysShared);
+        assert!(l.keysym_overrides.is_empty());
+        assert_eq!(l.debounce, 50);
     }
 
     #[test]
@@ -334,6 +447,22 @@ mod tests {
         let expected: [IpAddr; 2] = ["192.0.2.10".parse().unwrap(), "::1".parse().unwrap()];
         assert_eq!(l.trusted_sources, expected);
         assert!(listener("trusted_sources = []").trusted_sources.is_empty());
+        assert!(listener("view_only = true").view_only);
+        assert_eq!(listener("input = 'shared'").input, Policy::Shared);
+        assert_eq!(listener("input = 'exclusive'").input, Policy::Exclusive);
+        assert_eq!(listener("input = 'first'").input, Policy::First);
+        for (value, flag) in [
+            ("always_shared", SharedFlag::AlwaysShared),
+            ("honor", SharedFlag::Honor),
+            ("refuse_exclusive", SharedFlag::RefuseExclusive),
+        ] {
+            let l = listener(&format!("shared_flag = '{value}'"));
+            assert_eq!(l.shared_flag, flag);
+        }
+        listener("keyboard = 'auto'");
+        assert_eq!(listener("keysym_toggle_debounce_ms = 0").debounce, 0);
+        let l = listener("[listener.keysym_overrides]\nMuhenkan = 'VK_NONCONVERT'");
+        assert_eq!(l.keysym_overrides.len(), 1);
     }
 
     #[test]
@@ -399,6 +528,9 @@ mod tests {
         const MONITOR: &str = r#"monitor: must be "all", "primary" or an integer of at least 0"#;
         const MAX_CLIENTS: &str = "max_clients: must be an integer of at least 1";
         const TRUSTED: &str = "trusted_sources: must be a list of IP addresses";
+        const INPUT: &str = r#"input: must be "shared", "exclusive" or "first""#;
+        const FLAG: &str = r#"shared_flag: must be "always_shared", "honor" or "refuse_exclusive""#;
+        const DEBOUNCE: &str = "keysym_toggle_debounce_ms: must be an integer of at least 0";
         const BIND: &str = "bind: must be an address and a port";
         for (line, message) in [
             ("bind = 'localhost:5900'", BIND),
@@ -429,9 +561,25 @@ mod tests {
             ("trusted_sources = ['host']", TRUSTED),
             ("trusted_sources = ['192.0.2.0/24']", TRUSTED),
             ("trusted_sources = '192.0.2.10'", TRUSTED),
+            ("view_only = 1", "view_only: must be true or false"),
+            ("input = 'last'", INPUT),
+            ("input = true", INPUT),
+            ("shared_flag = 'never'", FLAG),
+            ("keyboard = 'ja-jp'", r#"keyboard: must be "auto""#),
+            ("keyboard = 1", r#"keyboard: must be "auto""#),
+            ("keysym_toggle_debounce_ms = -1", DEBOUNCE),
+            ("keysym_toggle_debounce_ms = '50'", DEBOUNCE),
+            (
+                "keysym_overrides = 'hidden'",
+                "keysym_overrides: must be written [listener.keysym_overrides]",
+            ),
+            (
+                "keysym_overrides = { a = 'hidden' }",
+                r#"keysym_overrides: "a": the key must be the name of a virtual key, or a number from 1 to 254"#,
+            ),
             // Of a later phase, and mistyped.
             ("password = 'hidden'", r#""password": unknown key"#),
-            ("view_only = true", r#""view_only": unknown key"#),
+            ("scale = 3", r#""scale": unknown key"#),
             ("max_client = 3", r#""max_client": unknown key"#),
         ] {
             let key = line.split(' ').next().unwrap();
@@ -579,6 +727,17 @@ mod tests {
             std::fs::write(&config, format!("{text}monitor = {value}\n")).unwrap();
             monitors.push(load(&config).ok().unwrap()[0].monitor);
         }
+        let mut refused = Vec::new();
+        for line in [
+            "view_only = true",
+            "input = 'first'",
+            "shared_flag = 'honor'",
+            "keysym_toggle_debounce_ms = 0",
+            "keysym_overrides = { a = 1 }",
+        ] {
+            std::fs::write(&config, format!("{text}{line}\n")).unwrap();
+            refused.push((line, load(&config).err()));
+        }
         let one = cli::One {
             bind: "127.0.0.1:5900".parse().unwrap(),
             password_file: password.clone(),
@@ -598,6 +757,14 @@ mod tests {
             monitors,
             [Monitor::All, Monitor::Primary, Monitor::Index(0)]
         );
+        // Until stage 3 of P4.
+        for (line, message) in refused {
+            let key = line.split(' ').next().unwrap();
+            assert_eq!(
+                message.unwrap(),
+                format!("listener \"operate\": {key}: only the default works in this version")
+            );
+        }
         let one = one.ok().unwrap().remove(0);
         assert_eq!((one.name.as_str(), one.max_clients), ("desk", 3));
         assert_eq!(one.password, b"secret");

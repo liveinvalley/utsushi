@@ -5,12 +5,7 @@
 //! character (`VkKeyScanExW`), and what that key types now (`ToUnicodeEx`).
 //! utsushi has no table of a layout.
 
-// The bodies come with the proofs.
-#![allow(unused_variables, dead_code)]
-
-#[cfg(verus_only)]
 use super::keymap::Item;
-#[cfg(verus_only)]
 use utsushi_ipc::input::*;
 use vstd::prelude::*;
 
@@ -197,4 +192,128 @@ pub proof fn k3_a_character_is_typed_as_itself(r: Reading, c: u32, vk: u16)
 {
 }
 
+/// One reading of the keyboard, as the code asks it. The implementation is
+/// trusted (ADR-019): it answers from what Windows says about one moment.
+pub trait KeyboardRead {
+    spec fn reading(&self) -> Reading;
+
+    /// A layout could be read, and the desktop is not `Winlogon`.
+    fn has_layout(&self) -> (r: bool)
+        ensures
+            r <==> self.reading().layout is Some,
+    ;
+
+    fn state(&self) -> (r: KeyState)
+        ensures
+            r == self.reading().state,
+    ;
+
+    /// `VkKeyScanExW`. No page limits the virtual key (finding F21), so
+    /// neither does this.
+    fn find(&self, unit: u16) -> (r: Option<Found>)
+        requires
+            self.reading().layout is Some,
+        ensures
+            r == (self.reading().layout->0.find)(unit),
+    ;
+
+    /// `ToUnicodeEx` with the state of this reading, which stays as it is.
+    fn types(&self, vk: u8) -> (r: Option<u16>)
+        requires
+            self.reading().layout is Some,
+        ensures
+            r == (self.reading().layout->0.types)(vk, self.reading().state),
+    ;
+}
+
 } // verus!
+
+/// [`items`], for the implementation of `NotedOs::items`.
+#[verus_spec(r =>
+    requires
+        key_code_ok(key),
+    ensures
+        r@ == items(keyboard.reading(), key),
+        items_ok(r@),
+)]
+pub fn items_of<K: KeyboardRead>(keyboard: &K, key: KeyCode) -> Vec<Item> {
+    proof! {
+        k1_items_can_be_sent(keyboard.reading(), key);
+    }
+    let mut r: Vec<Item> = Vec::new();
+    match key {
+        KeyCode::Scan { code, extended } => r.push(Item::Scancode {
+            code: code as u16,
+            extended,
+        }),
+        KeyCode::Virtual(vk) => r.push(Item::Virtual(vk as u16)),
+        KeyCode::Character(c) if c < 0x1_0000 => match choice_of(keyboard, c as u16) {
+            Choice::Key(vk) => r.push(Item::Virtual(vk as u16)),
+            Choice::Unicode => r.push(Item::Unicode(c as u16)),
+            Choice::Drop => {}
+        },
+        KeyCode::Character(c) => {
+            r.push(Item::Unicode((0xD800 + (c - 0x1_0000) / 0x400) as u16));
+            r.push(Item::Unicode((0xDC00 + (c - 0x1_0000) % 0x400) as u16));
+        }
+    }
+    proof! {
+        assert(r@ =~= items(keyboard.reading(), key));
+    }
+    r
+}
+
+/// [`choice`]: K-3.
+#[verus_spec(r =>
+    ensures
+        r == choice(keyboard.reading(), unit),
+)]
+fn choice_of<K: KeyboardRead>(keyboard: &K, unit: u16) -> Choice {
+    if !keyboard.has_layout() {
+        return Choice::Unicode;
+    }
+    let st = keyboard.state();
+    let held = st.ctrl || st.alt || st.win;
+    let found = keyboard.find(unit);
+    if let Some(f) = found {
+        if 1 <= f.vk && f.vk <= 254 && (!held || st.ctrl && st.alt && !st.win) {
+            if let Some(typed) = keyboard.types(f.vk) {
+                if typed == unit {
+                    return Choice::Key(f.vk);
+                }
+            }
+        }
+    }
+    if !held {
+        return Choice::Unicode;
+    }
+    match found {
+        Some(f) if 1 <= f.vk && f.vk <= 254 => {
+            if !f.ctrl && !f.alt && (f.shift == st.shift || f.letter) {
+                Choice::Key(f.vk)
+            } else {
+                Choice::Drop
+            }
+        }
+        // The layout has no key for it. Programs know the Latin letters all the
+        // same.
+        _ => match unit {
+            0x41..=0x5A => Choice::Key(unit as u8),
+            0x61..=0x7A => Choice::Key((unit - 0x20) as u8),
+            _ => Choice::Unicode,
+        },
+    }
+}
+
+/// [`button_item`]. `button` is 1, 2 or 4.
+#[verus_spec(r =>
+    ensures
+        r == button_item(swapped, button),
+)]
+pub fn button_item_of(swapped: bool, button: u8) -> Item {
+    match button {
+        1 if swapped => Item::Button(4),
+        4 if swapped => Item::Button(1),
+        _ => Item::Button(button),
+    }
+}

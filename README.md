@@ -10,7 +10,7 @@ Planned: Windows 11 (24H2 or later) and Windows Server 2025, minimum build 26100
 
 ## Design
 
-See [docs/design.md](docs/design.md).
+See [docs/design.md](docs/design.md). The configuration file is described in [docs/configuration.md](docs/configuration.md).
 
 ## Licence
 
