@@ -6,7 +6,7 @@ Date: 2026-12-28, part 1 revised on 2026-12-29. Stage 1 has three pull requests;
 |---|---|---|
 | 1. Security review of the Ctrl+Alt+Del process | Architect | **Done**, approved with pull request #74. Way B decided on 2026-12-29; ADR-016, design §12.3 and §17 item 9 changed. |
 | 2. Keyboard tests on a Japanese keyboard | Implementer | **Done**, pull request #75 |
-| 3. Specifications | Implementer | **For approval**: [specifications.md](specifications.md) |
+| 3. Specifications | Implementer | **Done**, approved with pull request #76: [specifications.md](specifications.md) |
 
 # Part 1: security review
 
@@ -220,7 +220,7 @@ Open, for the proposals before part 3:
 
 # Part 3: specifications
 
-The formal text of every property of §4 is written, without proofs, and [specifications.md](specifications.md) maps the words to it. **For approval; §1.1 there lists what goes beyond the decisions already taken.**
+The formal text of every property of §4 is written, without proofs, and [specifications.md](specifications.md) maps the words to it. **Approved by the Owner on 2026-12-29; §1.1 there lists what goes beyond the decisions taken before.**
 
 ## Decided by the Owner on 2026-12-29
 

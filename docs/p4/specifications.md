@@ -1,6 +1,6 @@
 # P4 specifications
 
-Version 1.0, draft (2026-12-29), proposed with P4 stage 1.
+Version 1.0 (2026-12-29), approved by the Owner on 2026-12-29 with pull request #76.
 
 This document maps each property of the [P4 instruction](../instructions/p4.md) §4 to its formal text and says how the text expresses the words. It also gives the mapping of keys (§2), what is noted for the next helper (§3), the right to operate (§4), Ctrl+Alt+Del (§5), the clipboard (§6), the messages (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -27,9 +27,9 @@ The new text stands beside the code of today, which stays in use until the stage
 
 The modules without proofs are listed as `proofs-pending-modules` in the `Cargo.toml` of their crates. `scripts/verify.sh` checks their text and proves all others.
 
-### 1.1 For the Owner to look at
+### 1.1 Beyond the earlier decisions
 
-The decisions of 2026-12-29 are carried out as decided. The formal text needed answers beyond them. **These are new and part of what is approved:**
+The decisions of 2026-12-29 are carried out as decided. The formal text needed answers beyond them. **These were approved with this document:**
 
 | # | Point | Where |
 |---|---|---|
