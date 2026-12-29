@@ -8,12 +8,13 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use utsushi::config::{Listener, Monitor};
+use utsushi::config::{DEFAULT_DEBOUNCE, Listener, Monitor, SharedFlag};
 use utsushi::helper::{Fault, PINGS_WITHOUT_PROGRESS};
 use utsushi::sessions::{Sessions, bind, serve_all};
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::FrameSize;
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
+use utsushi_os::service::desk::Policy;
 use utsushi_session::binding::Rebind;
 use utsushi_session::reading::{
     ConnectState, Protocol, Reading, SessionInfo, interactive_sessions,
@@ -43,6 +44,11 @@ fn listener(name: &str, select: &[Selector], rebind: Rebind) -> Listener {
         monitor: Monitor::All,
         max_clients: 8,
         trusted_sources: Vec::new(),
+        view_only: false,
+        input: Policy::Shared,
+        shared_flag: SharedFlag::AlwaysShared,
+        keysym_overrides: Vec::new(),
+        debounce: DEFAULT_DEBOUNCE,
     }
 }
 
