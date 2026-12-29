@@ -106,7 +106,7 @@ A second stack of the same day, also with a Japanese keyboard; Guacamole from th
 | Text by the client's IME, server's IME off: `日本語を入力する`, `今日は、GuacamoleでABCと打つ。` | Both lines right by code points, without extra key presses. This is the normal input, not *text input* |
 | `ka` by the client's IME, server's IME on | か once, but Enter twice: the server's IME takes the character into a composition of its own |
 
-In P1 the same five keys arrived as 0xff25, with Guacamole 1.6.0. Whether the version makes the difference was not looked into.
+In P1 the same five keys arrived as 0xff25, with Guacamole 1.6.0. The version is not the likely cause: both ignore a key that the browser marks as handled by the IME (key code 229). See "Why the Japanese keys do not arrive" below.
 
 **Trial: characters as keys.** A throw-away helper sent every character that has a key on the layout as that key. The server's IME was switched with the mouse, the client's was off.
 
@@ -118,6 +118,33 @@ In P1 the same five keys arrived as 0xff25, with Guacamole 1.6.0. Whether the ve
 | `Hello, World! (test) @:`, IME off | the same |
 
 Client and server had the same layout, so no state of Shift was wrong.
+
+## Why the Japanese keys do not arrive, and a trial that changes it
+
+A page of our own recorded what Edge reports for a key, by where the focus is (client B, Microsoft IME):
+
+| Focus | Hankaku/Zenkaku | `k`, `a` | Katakana/Hiragana, Muhenkan, Henkan | IME of the client |
+|---|---|---|---|---|
+| A text field | key code 229, no name | 229 | 229 | reacts |
+| An element that is no text field; a password field | `Hankaku` and `Zenkaku` in turn | `k`, `a` | `Hiragana`, `NonConvert`, `Convert` | **does not react** |
+
+Guacamole takes its keys in a hidden text field. So the IME of the client gets them first.
+
+**Trial.** An extension of Guacamole, which leaves Guacamole itself as it is, put an element that is no text field in its place. The throw-away helper turned the keysyms of the Japanese keys into the scan codes 0x29, 0x70, 0x79 and 0x7B. Without the mouse, by the Owner:
+
+| Did | Result |
+|---|---|
+| Hankaku/Zenkaku, then waited 5 s | The server's IME goes on and stays on; the client's does not react |
+| `nihongo`, Space, Enter | 日本語 |
+| Hankaku/Zenkaku, `abc` | IME off, `abc` |
+| Hankaku/Zenkaku twice, about 1 s apart | Both take effect |
+| Hankaku/Zenkaku twice, fast | **Only one takes effect** |
+| Katakana/Hiragana, `ka`; Muhenkan, `ka` | か; カ |
+
+- **The repeats are real.** The browser reports the release of Hankaku/Zenkaku under the other of its two names, so Guacamole takes the key as held and repeats it every 50 ms. The helper dropped more than 1000 repeats in two minutes: a press less than 200 ms after the last release of the same keysym.
+- That rule probably drops the fast second press too. If the extension sent one press and one release for each key, there would be no repeats. Not tried.
+- With the extension the client's IME cannot be used in Guacamole's window.
+- The first form of the extension, with a password field, did not work: the client's IME still reacted. The cause was not found; the second form also takes the focus back from hidden text fields, which it did not need to do in the test.
 
 ## The IME did not turn on, cause unknown
 
@@ -131,7 +158,7 @@ It did not come back: in a new window, after Unicode text, after a new sign-in, 
 2. A replacement is a question only for a server with a US keyboard, where 0x29 types `` ` `` and 0x70 does nothing. Only the helper sees which keyboard Windows has. The proposal comes with the specifications.
 3. **`GetKeyState` can read Caps Lock**; `GetKeyboardState` in a thread that lives on must not be used. To be confirmed in the helper.
 4. **Characters sent as keys make the server's IME usable from Guacamole**, as ADR-009 expects.
-5. **But 0xff25 cannot be counted on to turn it on**: with this Guacamole and a Japanese IME at the client it never arrives. Text by the client's IME works already. What this means for ADR-009 and the exit criterion is put to the Owner.
+5. **But 0xff25 cannot be counted on to turn it on**: with this Guacamole and a Japanese IME at the client it never arrives. Text by the client's IME works already. With a small extension of Guacamole the Japanese keys arrive, each under a name of its own. The exit criterion stays (Owner, 2026-12-29); what this means for ADR-009 comes with the proposals before the specifications.
 6. Kana lock changes what keys type while the IME is on. How the table treats it is settled with the specifications.
 
 ## Not shown
@@ -139,5 +166,6 @@ It did not come back: in a new window, after Unicode text, after a new sign-in, 
 - `GetKeyState` in the helper, which runs as LocalSystem, on its input thread; the script ran as the signed-in user.
 - `VK_IME_ON` and `VK_IME_OFF` sent by the helper.
 - Guacamole with another browser, or without a Japanese IME at the client.
+- The extension with a server that has a US keyboard, where the scan code 0x29 types `` ` ``.
 - Windows 11, and a real Japanese keyboard at the server: P4 stage 6, on B.
 - Programs other than Notepad.
