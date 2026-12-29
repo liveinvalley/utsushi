@@ -100,6 +100,9 @@ pub open spec fn notes_given(before: World, after: World, id: u64, session: u32,
         // Z-1: the notes that the helper got, if there is one.
         notes_given(old(os).world(), final(os).world(), id, session, slot@.handle),
         r.0 matches Some(h) ==> O::handle_id(&h) == slot@.handle && final(os).world().handles.dom().contains(slot@.handle),
+        // They are lost only if Windows refused to change their inheritance.
+        r.0 is None ==> final(os).world().stuck.contains(slot@.handle),
+        old(os).world().stuck.subset_of(final(os).world().stuck),
         // The notes of the other slots stay open.
         forall|h: int| #[trigger] old(os).world().handles.dom().contains(h) && h != slot@.handle ==> final(os).world().handles.dom().contains(h),
         // Nothing else changes but the handles.
@@ -108,6 +111,7 @@ pub open spec fn notes_given(before: World, after: World, id: u64, session: u32,
             jobs: final(os).world().jobs,
             handles: final(os).world().handles,
             given: final(os).world().given,
+            stuck: final(os).world().stuck,
             refused: final(os).world().refused,
             ..old(os).world()
         }),

@@ -311,8 +311,8 @@ fn states() -> impl Iterator<Item = KeyState> {
 /// The one case in which another character is typed, by the approved `choice`:
 /// Ctrl and Alt are held, the layout has the character on a key without AltGr,
 /// and with AltGr that key types something else. Then the shortcut Ctrl+Alt+key
-/// is that other character, as on a real keyboard of the layout. See the report
-/// of P4 stage 2.
+/// is that other character, as on a real keyboard of the layout (P4
+/// specifications §2.7).
 fn alt_gr_types_another(keyboard: &Keyboard, c: char) -> bool {
     let st = keyboard.state;
     let key = keyboard.keys.iter().find(|k| [k.1, k.2].contains(&c));
@@ -443,7 +443,7 @@ fn shortcuts() {
         (&GERMAN, ctrl, '@', Typed::Nothing),
         (&GERMAN, alt_gr, '@', Typed::Text("@".into())),
         (&GERMAN, alt_gr, 'a', Typed::Shortcut(0x41)),
-        // Not wanted, but what the specification says: `alt_gr_types_another`.
+        // As Ctrl+Alt+Q on a real one: `alt_gr_types_another`.
         (&GERMAN, alt_gr, 'q', Typed::Text("@".into())),
         (
             &US,

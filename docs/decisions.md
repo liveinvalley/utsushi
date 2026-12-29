@@ -253,6 +253,8 @@ Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are e
 | The scan code of Hankaku/Zenkaku | It types a backtick, or does nothing, where Windows has a US keyboard. `VK_KANJI` works on both |
 | Fixed tables `ja-jp` and `en-us` | For sessions whose layout is read wrongly; none was found, and `ToUnicodeEx` was right for five layouts |
 
+**Amended (2026-12-29, after P4 stage 3).** A character that arrives while Ctrl and Alt are held stays a shortcut unless the layout has it on AltGr. Whether it is meant as text cannot be told from the event, so a client that needs it gets an entry in the configuration, not a rule. The form is recorded in the [P4 specifications](p4/specifications.md) §2.7 and is built when such a client turns up.
+
 ---
 
 ## ADR-010: Several clients per session: session-wide input arbiter, per-connection CopyRect

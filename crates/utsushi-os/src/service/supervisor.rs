@@ -487,11 +487,36 @@ pub open spec fn stays(v: World, w: World, session: u32) -> bool {
         v.readings.len() <= k < w.readings.len() ==> interactive(#[trigger] w.readings[k], session)
 }
 
+/// The session signed off.
+pub open spec fn signs_off(reports: Seq<Input>) -> bool {
+    exists|i: int| 0 <= i < reports.len() && #[trigger] reports[i] is Logoff
+}
+
+/// Z-1: slot `a` of the time `from` is `b` now, in `w`, and its follower was told
+/// of `reports`. It still has its notes, whatever became of its helpers, so the
+/// next helper finds what the last one left down. Only two things end them: the
+/// session signs out, or Windows refused to change their inheritance (L-3).
+pub open spec fn notes_kept(
+    a: SlotView,
+    from: Millis,
+    b: SlotView,
+    w: World,
+    reports: Seq<Input>,
+) -> bool {
+    a.notes matches Some(n) ==> {
+        ||| b.notes == Some(n)
+        ||| marked(a.follower, from)
+        ||| signs_off(reports)
+        ||| w.stuck.contains(n.handle)
+    }
+}
+
 /// L-8: one turn, from `a` to `b`, received one event at most. Every session
 /// that was in the list all the time still has its slot, and its restart state
 /// is the one it had, changed only by what the follower was told since: of the
 /// event, if that was about it, and of nothing else that happened. It was told
-/// of no more failed starts than calls failed in this turn.
+/// of no more failed starts than calls failed in this turn. Z-1: the slot still
+/// has its notes ([`notes_kept`]).
 pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: World) -> bool {
     &&& w.events == v.events || w.events == v.events.push(w.events.last())
     &&& forall|i: int|
@@ -509,6 +534,16 @@ pub open spec fn slots_kept(a: SupervisorView, v: World, b: SupervisorView, w: W
                     reports(w, w.events.last(), a.slots[i].session)
                 },
                 w.refused - v.refused,
+            ) && notes_kept(
+                a.slots[i],
+                v.now,
+                b.slots[j],
+                w,
+                if w.events == v.events {
+                    seq![]
+                } else {
+                    reports(w, w.events.last(), a.slots[i].session)
+                },
             )
 }
 

@@ -21,7 +21,7 @@ Exit criterion: `scripts/verify.sh` and the tests pass in the container and in C
 
 ## Changes to approved text
 
-No property is weaker. To be approved with this pull request:
+No property is weaker. Approved by the Owner on 2026-12-29, with the condition of the review below:
 
 | Where | Change | Why |
 |---|---|---|
@@ -65,11 +65,21 @@ No property is weaker. To be approved with this pull request:
 
 `miniz_oxide`, alone. It is Rust only and has no `unsafe`, and it was already in `Cargo.lock`. `flate2` would add a layer around it that offers nothing we use. The limit of 1 MiB does not depend on the library: the proved loop asks for at most one step more than fits (X-1), and the fuzz target checks this on the real one.
 
-## Open questions (Owner)
+## Review after the merge
 
-1. **Are the changes to approved text approved?** (table above)
-2. From stage 2: **AltGr and a character that the layout has without it.** On a German server `q` with Ctrl and Alt held becomes `@`. Proposal: send Unicode there. The code follows the approved text.
-3. From stage 2: **is `KeyboardRead` approved** as written?
+The Owner asked for an adversarial review of the three open questions. It found something in each. Decided on 2026-12-29:
+
+| Question | Found | Decision |
+|---|---|---|
+| 1. The changes to approved text | **Z-1 did not say that a slot keeps its notes.** A supervisor that threw them away at each exit of a helper met the whole text, and all tests in the container passed. A key would then stay down. The text of stage 1 had this gap already; the code was right | Approved with a new condition, `notes_kept` in `slots_kept` |
+| 2. AltGr and a character that the layout has without it | The proposal was wrong: it breaks Ctrl+Alt+Q, E and M on a German server. Guacamole does not need it | `choice` stays. A form for the configuration file is recorded, not built ([specifications](specifications.md) §2.7) |
+| 3. `KeyboardRead` | `VkKeyScanExW` can ask for more than Shift, Ctrl and Alt, such as Kana lock. `Found` cannot say so, and the code ignored it: Ctrl with a half-width kana could become another shortcut | Approved. Such a key counts as none |
+
+**The new condition was tested against three mistakes**, each in a copy of the code: the notes closed at each exit, lost at a failed start, and forgotten without being closed. Verus refuses all three. It accepted the first before.
+
+**New in the text for it**: `World::stuck`, the handles of which Windows refused to change the inheritance, and in `spawn` that the notes are lost only then. `handle_id` now says that it is the handle and not its value, which Windows uses again.
+
+Not tested on Windows: which layouts ask for such a state.
 
 ## For stage 4
 
