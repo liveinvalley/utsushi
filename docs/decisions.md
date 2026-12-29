@@ -342,7 +342,7 @@ Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the
 3. No console (`DETACHED_PROCESS`).
 4. The error mode `SEM_NOGPFAULTERRORBOX`, inherited from the service, so that a crash does not bring in error reporting, which runs as the user.
 
-With all four, every open that was tried from the user's side was refused, and `SendSAS(TRUE)` worked on the console, on the locked console and in an unlocked RDP session. Not measured: hooks (closed by 2, by the documentation), what a copied token can be used for, and a locked RDP session, which P4 stage 6 tests.
+With all four, every open that was tried from the user's side was refused, and `SendSAS(TRUE)` worked on the console, on the locked console and in an unlocked RDP session. Not measured: hooks (closed by 2, by the documentation) and what a copied token can be used for. Not settled: a locked RDP session. Windows Server 2025 showed the password prompt there without asking for Ctrl+Alt+Del, so nothing could be seen, and unlocking did not need it.
 
 By the documentation, `SendSAS` accepts an application only with User Account Control turned on, so decision 1 is not expected to work with it off (not measured); the check at start warns of it as well.
 

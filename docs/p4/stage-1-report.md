@@ -20,7 +20,7 @@ The question of ADR-016: what can other processes of the same user do to a proce
 2. **What is gained is the UIAccess flag, not administrator rights.** With it a program can send messages and input to windows of a higher integrity level on the user's desktop, such as the window of an elevated program.
 3. **With the four protections every open that was tried is refused, and `SendSAS` still works** (M4), on the console, on the locked console and in an RDP session. The descriptor is what refuses the opens; the integrity level alone leaves the token within reach.
 4. **Windows leaves the token of its own on-screen keyboard within reach of the user** (M3). So a gap in our protections would probably give the user nothing new. That speaks for B over E, which avoids the process on the console.
-5. **Not measured:** hooks (vectors 6 and 7), whether a copied token can be *used*, and whether Ctrl+Alt+Del arrives in a **locked** RDP session (M4). The last one belongs to the exit criterion and is tested in stage 6.
+5. **Not measured:** hooks (vectors 6 and 7), whether a copied token can be *used*, and whether Ctrl+Alt+Del of the protected process arrives in a **locked** RDP session (M4). There Windows Server 2025 did not ask for it, so unlocking did not need it.
 
 Sources are named by number, [S1] to [S19], and listed at the end. "Expected" marks a conclusion that no page states.
 
@@ -144,7 +144,12 @@ Run on 2026-12-29 on Windows Server 2025 (build 26100), on the EC2 stack of part
 - Protection 3 (no console) held in every run, so it was not compared with a process that has a console.
 - 2b and 4 are not meant to refuse an open. The table shows only that they do not disturb the call.
 - **Locked console, all protections:** works, seen on pictures before and after.
-- **Locked RDP session, all protections: not settled.** The call ran and the opens were refused, but the session showed the password prompt already before the call, so an effect could not be seen.
+- **Locked RDP session, all protections: not settled.** The call ran and the opens were refused, but the effect cannot be seen. A second run on the same day looked closer, with the setting that asks for Ctrl+Alt+Del in force before the session was opened:
+  - 1 s, 10 s and 25 s after the lock the session showed the password prompt, never the request for Ctrl+Alt+Del. The console showed the request under the same setting.
+  - Text could be typed into the prompt at once.
+  - With text in the prompt, the call changed nothing. That proves nothing: on the console, where `SendSAS(FALSE)` had just worked, a second call at the prompt changed nothing either.
+  - P0 saw the Ctrl+Alt+Del screen come up in a locked RDP session on Windows 11 with the Microsoft client, by the unprotected process ([A-pro](../p0/results/A-pro/matrix.md), seen by the Owner).
+  - Only FreeRDP was tried here. Whether another client or Windows 11 asks for it is seen in stage 6 (test 5).
 - **`handle-sweep`:** in every case only System and `csrss.exe` held handles to the process, both as LocalSystem.
 
 **M3: `osk.exe`, a UIAccess program of Windows, started by `tester`.** Its token could be opened (UIAccess, integrity 0x2010), and the process for query. Memory, a new thread, handles and the thread were refused. This is the picture of protection 2a alone: Windows guards its own program less than way B guards ours. Whether a copy of the token can be used rests on [S4], and a later change of Windows is reported (question 4).
