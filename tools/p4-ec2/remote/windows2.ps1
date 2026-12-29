@@ -1,5 +1,5 @@
 # After the restart: the user's languages, the test user, and utsushi.
-param([string]$Bucket, [string]$WindowsSecret, [string]$VncSecret)
+param([string]$Bucket, [string]$WindowsSecret, [string]$VncSecret, [string]$RdpSecret)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -13,6 +13,14 @@ $secure = ConvertTo-SecureString (Get-SECSecretValue -SecretId $WindowsSecret).S
 if (-not (Get-LocalUser tester -ErrorAction SilentlyContinue)) {
     New-LocalUser -Name tester -Password $secure -PasswordNeverExpires | Out-Null
     Add-LocalGroupMember -Group Users -Member tester
+}
+# A user of its own for RDP: a server gives each user one session, so tester
+# would take the session away from the console.
+if (-not (Get-LocalUser rdptester -ErrorAction SilentlyContinue)) {
+    $secure = ConvertTo-SecureString (Get-SECSecretValue -SecretId $RdpSecret).SecretString -AsPlainText -Force
+    New-LocalUser -Name rdptester -Password $secure -PasswordNeverExpires | Out-Null
+    Add-LocalGroupMember -Group Users -Member rdptester
+    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member rdptester
 }
 
 $program = 'C:\Program Files\utsushi'
