@@ -5,17 +5,19 @@
 //! input. The hook / DLL-injection check of the review (vector 7) is left out
 //! on purpose and ships separately.
 //!
-//! Three subcommands:
-//! - `protect-target` (LocalSystem): starts the short-lived target in a
-//!   session, with the protections, and records its pid. `--unprotected` is
-//!   way A (the baseline, M2); `--suspended` keeps it suspended for the whole
-//!   time, to check that there is no window before the descriptor applies (13).
-//! - `hold` (the target): records its own UIAccess flag, turns Windows Error
-//!   Reporting off for itself (protection 4), and waits.
+//! Four subcommands:
+//! - `protect-target` (LocalSystem): starts the target in a session, with the
+//!   user's token, the UIAccess flag and the chosen protections, and records its
+//!   pid. `--protect none` is way A (M2); `--suspended` keeps it suspended for
+//!   the whole time, to check that there is no window before the descriptor
+//!   applies (13).
+//! - `hold` (the target): records what it runs with, calls `SendSAS(TRUE)` with
+//!   `--sas`, and waits.
 //! - `access-check --pid` (any user, e.g. `tester`): tries to open the target
 //!   with each dangerous right and reports whether it was refused. Pointed at a
 //!   UIAccess program that ships with Windows, it serves M3 (is the flag
 //!   reachable at all).
+//! - `handle-sweep --pid` (LocalSystem): who else holds a handle to it.
 
 use core::ffi::c_void;
 use std::time::Duration;
@@ -27,12 +29,12 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
-    TokenPrimary, TokenUIAccess, TokenUser,
+    GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, PSECURITY_DESCRIPTOR,
+    SECURITY_ATTRIBUTES, SetTokenInformation, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TOKEN_USER, TokenIntegrityLevel, TokenPrimary, TokenUIAccess, TokenUser,
 };
 use windows::Win32::System::Diagnostics::Debug::{
-    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode, THREAD_ERROR_MODE,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -47,6 +49,8 @@ use super::token_information;
 
 /// `NtQuerySystemInformation`'s `SystemExtendedHandleInformation`.
 const SYSTEM_EXTENDED_HANDLE_INFORMATION: i32 = 64;
+/// `PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON`.
+const EXTENSION_POINTS_OFF: u64 = 1 << 32;
 /// The buffer was too small; try again with a bigger one.
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
 
@@ -70,50 +74,122 @@ struct HandleEntry {
     reserved: u32,
 }
 
-/// `protect-target`: start the target in `session`. `protected` adds the
-/// SYSTEM-only descriptor and the UIAccess flag; `suspended` keeps it suspended
-/// for `duration` and then ends it, so the access check has a window against a
-/// process that never ran.
+/// Which protections the target gets. Way A of the review has none of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Protections {
+    /// 1: a descriptor for process and thread that admits only SYSTEM.
+    pub descriptor: bool,
+    /// 2, first part: an integrity level above that of the user's programs.
+    pub integrity: bool,
+    /// 2, second part: no extension points.
+    pub policy: bool,
+    /// 4: no Windows Error Reporting.
+    pub error_mode: bool,
+}
+
+impl Protections {
+    pub const ALL: Self = Self {
+        descriptor: true,
+        integrity: true,
+        policy: true,
+        error_mode: true,
+    };
+    pub const NONE: Self = Self {
+        descriptor: false,
+        integrity: false,
+        policy: false,
+        error_mode: false,
+    };
+
+    /// `none`, `all`, or names with commas between them.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "all" => return Ok(Self::ALL),
+            "none" => return Ok(Self::NONE),
+            _ => {}
+        }
+        let mut chosen = Self::NONE;
+        for part in text.split(',') {
+            match part {
+                "descriptor" => chosen.descriptor = true,
+                "integrity" => chosen.integrity = true,
+                "policy" => chosen.policy = true,
+                "error-mode" => chosen.error_mode = true,
+                other => return Err(format!("bad protection: {other}")),
+            }
+        }
+        Ok(chosen)
+    }
+}
+
+/// `protect-target`: start the target in `session` with the token of its user
+/// and the UIAccess flag, as in ADR-016, and with the chosen protections. It
+/// never has a console (protection 3). With `sas` it calls `SendSAS(TRUE)`
+/// first. `suspended` keeps it suspended for `duration` and then ends it, so
+/// the access check has a window against a process that never ran.
+///
+/// A protection that cannot be set is an error: the target would not be what
+/// the log says.
 pub(super) fn protect_target(
     log: &Log,
     session: u32,
-    protected: bool,
+    protections: Protections,
+    sas: bool,
     suspended: bool,
     duration: Duration,
 ) -> Res<()> {
     let token = launch::user_token(session, TokenPrimary)?;
-    if protected {
-        // The real process carries the UIAccess flag; set it so the target is
-        // faithful. It needs the TCB privilege of LocalSystem; a failure is
-        // logged and does not stop the measurement, as the descriptor is the
-        // barrier under test.
-        log.check(launch::set_ui_access(token));
+    launch::set_ui_access(token)?;
+    if protections.integrity {
+        raise_integrity(token)?;
     }
     let exe = std::env::current_exe().expect("path of this executable");
     let line = format!(
-        "{} hold --duration {}",
+        "{} hold --duration {}{}",
         launch::quote(&exe.display().to_string()),
-        duration.as_secs()
+        duration.as_secs(),
+        if sas { " --sas" } else { "" }
     );
     let mut wide: Vec<u16> = line.encode_utf16().chain([0]).collect();
     let mut desktop: Vec<u16> = r"winsta0\default".encode_utf16().chain([0]).collect();
-    let startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        lpDesktop: PWSTR(desktop.as_mut_ptr()),
-        ..Default::default()
-    };
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
     let mut process = PROCESS_INFORMATION::default();
-    let mut flags = DETACHED_PROCESS;
+    let mut flags = DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT;
     if suspended {
         flags |= CREATE_SUSPENDED;
     }
-    // SAFETY: the strings and the descriptor live until the call returns; the
-    // descriptor is freed and the handles are closed before returning.
+    let policy = EXTENSION_POINTS_OFF;
+    let count = u32::from(protections.policy);
+    // SAFETY: the strings, the descriptor, the policy and the attribute list
+    // live until the call returns; the buffer of the list has the size that
+    // Windows asked for and is aligned; handles are closed before returning.
     unsafe {
+        let mut size = 0;
+        // Fails by design and gives the size.
+        let _ = InitializeProcThreadAttributeList(None, count, None, &mut size);
+        let mut buffer = vec![0u64; size.div_ceil(8)];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(Some(list), count, None, &mut size)
+            .api("InitializeProcThreadAttributeList")?;
+        if protections.policy {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+                Some((&raw const policy).cast()),
+                size_of_val(&policy),
+                None,
+                None,
+            )
+            .api("UpdateProcThreadAttribute")?;
+        }
+        startup.lpAttributeList = list;
+
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        let attributes = if protected {
-            // Only SYSTEM, owner SYSTEM: no interactive user may open it, so
-            // neither its memory nor, through OpenProcessToken, its token.
+        if protections.descriptor {
+            // SYSTEM is the owner too: an owner may always change the list.
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 w!("O:SYG:SYD:P(A;;GA;;;SY)"),
                 SDDL_REVISION_1,
@@ -121,17 +197,22 @@ pub(super) fn protect_target(
                 None,
             )
             .api("ConvertStringSecurityDescriptorToSecurityDescriptorW")?;
-            Some(SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: descriptor.0,
-                bInheritHandle: false.into(),
-            })
-        } else {
-            None
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
         };
-        // The same descriptor for process and thread, applied at creation, so
-        // there is no moment without it, not even while suspended.
-        let pointer = attributes.as_ref().map(|a| a as *const SECURITY_ATTRIBUTES);
+        // For process and thread, given at creation, so there is no moment
+        // without it.
+        let pointer = protections.descriptor.then_some(&raw const attributes);
+        // The child inherits the error mode, so it holds from the start.
+        let mode = if protections.error_mode {
+            SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS
+        } else {
+            THREAD_ERROR_MODE(0)
+        };
+        let previous = SetErrorMode(mode);
         let result = CreateProcessAsUserW(
             Some(token),
             &HSTRING::from(exe.as_os_str()),
@@ -142,10 +223,12 @@ pub(super) fn protect_target(
             flags,
             None,
             None,
-            &startup,
+            &startup.StartupInfo,
             &mut process,
         )
         .api("CreateProcessAsUserW");
+        SetErrorMode(previous);
+        DeleteProcThreadAttributeList(list);
         if !descriptor.0.is_null() {
             let _ = LocalFree(Some(HLOCAL(descriptor.0)));
         }
@@ -155,7 +238,8 @@ pub(super) fn protect_target(
             json!({
                 "session": session,
                 "pid": process.dwProcessId,
-                "protected": protected,
+                "protections": format!("{protections:?}"),
+                "sas": sas,
                 "suspended": suspended,
             }),
         );
@@ -174,20 +258,46 @@ pub(super) fn protect_target(
     Ok(())
 }
 
-/// `hold`: the target. Records its UIAccess flag, turns Windows Error Reporting
-/// off for itself, and waits so the access check can run against it.
-pub(super) fn hold(log: &Log, duration: Duration) -> Res<()> {
-    // Protection 4: "The system does not invoke Windows Error Reporting", so a
-    // crash cannot be served by a user-context handler that holds this process.
-    // SAFETY: no preconditions.
-    let previous = unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS) };
+/// Raises the integrity level of `token` by 16, as Windows does for the
+/// UIAccess programs of normal users. For an administrator with a split token
+/// Windows uses High; the user of these tests is none.
+fn raise_integrity(token: HANDLE) -> Res<()> {
+    let buffer = token_information(token, TokenIntegrityLevel)?;
+    // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL whose SID lies in the
+    // same buffer, so its last sub-authority may be changed in place.
+    unsafe {
+        let label = buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = (*label).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        *GetSidSubAuthority(sid, last) += 16;
+        SetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            label.cast(),
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
+        )
+        .api("SetTokenInformation(TokenIntegrityLevel)")
+    }
+}
+
+/// `hold`: the target. Records what it runs with, calls `SendSAS(TRUE)` if
+/// asked to, and waits so that the checks can run against it.
+pub(super) fn hold(log: &Log, sas: bool, duration: Duration) -> Res<()> {
     let uiaccess = own_uiaccess()
         .map(|on| json!(on))
         .unwrap_or_else(|e| json!({ "error": e.json() }));
+    // SAFETY: no preconditions.
+    let mode = unsafe { GetErrorMode() };
     log.write(
         "target_context",
-        json!({ "uiaccess": uiaccess, "previous_error_mode": format!("{:#X}", previous.0) }),
+        json!({ "uiaccess": uiaccess, "error_mode": format!("{mode:#X}") }),
     );
+    if sas {
+        // SendSAS reports nothing; whether the desktop changed is read from
+        // outside, with desktop-check.
+        let code = launch::send_sas_as_user();
+        log.write("sas_sent", json!({ "exit_code": code }));
+    }
     std::thread::sleep(duration);
     Ok(())
 }
@@ -406,6 +516,15 @@ pub(super) fn handle_sweep(log: &Log, pid: u32) -> Res<()> {
             );
             return Ok(());
         };
+        // Windows may hide the addresses from a caller without the debug
+        // privilege. Then every entry has 0, and nothing can be matched.
+        if object == 0 {
+            log.write(
+                "handle_sweep",
+                json!({ "pid": pid, "located": false, "addresses_hidden": true, "handles": count }),
+            );
+            return Ok(());
+        }
 
         let mut holders = Vec::new();
         for e in entries {

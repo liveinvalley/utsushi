@@ -52,7 +52,7 @@ usage: utsushi-probe <subcommand> [options]
                              its token reached, with each dangerous right
   handle-sweep --pid <pid>   P4 review: who other than SYSTEM holds a handle to
                              the process (LocalSystem; start through the service)
-  hold [--duration <s>]      the target of protect-target; waits (internal)
+  hold [--sas] [--duration <s>]      the target of protect-target; waits (internal)
   service-install | service-uninstall                                  (administrator)
 
 Start arguments of the service UtsushiProbe:
@@ -60,9 +60,10 @@ Start arguments of the service UtsushiProbe:
   sas --session <id|console|rdp> [--delay <s>] [--exit-now]
       [--token <none|system|user|caller|caller-user|winlogon|explorer|
                system-ui|user-ui|helper|helper-user>]
-  protect-target --session <id|console|rdp> [--duration <s>] [--unprotected] [--suspended]
-      P4 review: starts the target with the protections (--unprotected: way A,
-      the baseline; --suspended: held suspended, to check the creation window)
+  protect-target --session <id|console|rdp> [--duration <s>] [--sas] [--suspended]
+      [--protect <none|all|descriptor,integrity,policy,error-mode>]
+      P4 review: starts the target, by default with all protections (none: way A;
+      --sas: it calls SendSAS(TRUE); --suspended: to check the creation window)
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -86,7 +87,8 @@ struct Options {
     pipe: Option<String>,
     as_user: bool,
     detach: bool,
-    unprotected: bool,
+    protections: access::Protections,
+    sas: bool,
     suspended: bool,
     pid: Option<u32>,
     /// Everything after `--`.
@@ -103,9 +105,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "gdi" => &["--duration", "--snap"],
         "launch" => &["--session", "--delay", "--as-user", "--detach", "--"],
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
-        "protect-target" => &["--session", "--duration", "--unprotected", "--suspended"],
+        "protect-target" => &[
+            "--session",
+            "--duration",
+            "--protect",
+            "--sas",
+            "--suspended",
+        ],
         "access-check" | "handle-sweep" => &["--pid"],
-        "hold" => &["--duration"],
+        "hold" => &["--duration", "--sas"],
         "desktop-check" => &["--escape", "--delay"],
         "lock" | "uac-prompt" => &["--delay"],
         "pipe-client" => &["--pipe"],
@@ -127,7 +135,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         pipe: None,
         as_user: false,
         detach: false,
-        unprotected: false,
+        protections: access::Protections::ALL,
+        sas: false,
         suspended: false,
         pid: None,
         child: Vec::new(),
@@ -158,7 +167,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--pipe" => options.pipe = Some(value()?),
             "--as-user" => options.as_user = true,
             "--detach" => options.detach = true,
-            "--unprotected" => options.unprotected = true,
+            "--protect" => options.protections = access::Protections::parse(&value()?)?,
+            "--sas" => options.sas = true,
             "--suspended" => options.suspended = true,
             "--pid" => options.pid = Some(number(value()?)?),
             _ => options.child = args.by_ref().collect(),
@@ -253,7 +263,7 @@ pub fn main() -> ExitCode {
         "input-test" => input::run(&log),
         "access-check" => access::access_check(&log, options.pid.expect("checked by parse")),
         "handle-sweep" => access::handle_sweep(&log, options.pid.expect("checked by parse")),
-        "hold" => access::hold(&log, options.duration),
+        "hold" => access::hold(&log, options.sas, options.duration),
         "lock" => {
             std::thread::sleep(options.delay);
             launch::lock()
@@ -355,7 +365,8 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
         access::protect_target(
             log,
             session,
-            !options.unprotected,
+            options.protections,
+            options.sas,
             options.suspended,
             options.duration,
         )
@@ -550,6 +561,7 @@ mod tests {
             "launch --session 1",
             "launch --session 1 -- sas --session 1",
             "launch --session 1 -- dup --typo",
+            "protect-target --session 1 --protect descriptor,typo",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }

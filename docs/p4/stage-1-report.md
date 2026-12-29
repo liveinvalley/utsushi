@@ -4,7 +4,7 @@ Date: 2026-12-28, part 1 revised on 2026-12-29. Stage 1 has three pull requests;
 
 | Part | Role | Status |
 |---|---|---|
-| 1. Security review of the Ctrl+Alt+Del process | Architect | **Draft.** Documentation read; the measurement tool is built (CI green); the measurements on EC2 are open. ADR-016 and design §17 item 9 change after them. |
+| 1. Security review of the Ctrl+Alt+Del process | Architect | **Draft.** Documentation read; the measuring subcommands are written; no measurement has run yet. ADR-016 and design §17 item 9 change after them. |
 | 2. Keyboard tests on a Japanese keyboard | Implementer | Not started |
 | 3. Specifications | Implementer | Not started |
 
@@ -18,7 +18,7 @@ The question of ADR-016: what can other processes of the same user do to a proce
 2. **What is gained is the UIAccess flag, not administrator rights.** With it a program can send messages and input to windows of a higher integrity level on the user's desktop, such as the window of an elevated program.
 3. **A descriptor alone does not close this.** Four protections are needed together (question 3). Whether `SendSAS` still works with them is measured (M4).
 4. **Two ways are left, B and E.** B starts the protected process for the console and for RDP sessions alike. E starts it for RDP sessions only, and the service calls `SendSAS(FALSE)` for the console. **Proposed: M3 decides between them** (question 5).
-5. **The measurements are built and run read-only.** `utsushi-probe` gained `protect-target`, `hold`, `access-check` and `handle-sweep` (CI green). They confirm that an open is *refused*; they never write to memory, run anything with a copied token, or send input. One vector is left to a separate step: the hook (vector 7).
+5. **Nothing is measured yet.** The subcommands of `utsushi-probe` for it are written: `protect-target`, `hold`, `access-check` and `handle-sweep`. Hooks (vectors 6 and 7) are not measured, nor is what a copied token can be used for.
 
 Sources are named by number, [S1] to [S19], and listed at the end. "Expected" marks a conclusion that no page states.
 
@@ -31,10 +31,10 @@ Sources are named by number, [S1] to [S19], and listed at the end. "Expected" ma
 | Open it with write access, inject code | **Expected: yes**, with the default descriptor. It is "that of the user referenced in the hToken parameter" [S1]. The integrity level does not help: "no write up" [S2] stops lower levels only, and setting the flag as P0 did does not raise the level. | M2 |
 | Take its token | **Expected: yes.** Opening the token needs only `PROCESS_QUERY_LIMITED_INFORMATION` [S3]. Forshaw describes the copy for the UIAccess programs of Windows: "This is allowed as long as you have any access to the process" [S4] (Windows 10 up to RS5). | M2 |
 | Send window messages | Little to reach: the process creates no window. A thread has a message queue only after its first call to a User or GDI function [S5]; whether `sas.dll` makes one is not known. | Code review |
-| Load a DLL into it by a hook | **Expected: yes**, if the process has a message queue and the integrity level of the caller: a hook "can be used to inject a DLL into another process" [S6]. The caller does not open the process for this, so **the descriptor does not stop it**. | M4 |
+| Load a DLL into it by a hook | **Expected: yes**, if the process has a message queue and the integrity level of the caller: a hook "can be used to inject a DLL into another process" [S6]. The caller does not open the process for this, so **the descriptor does not stop it**. | Documentation only |
 | Reach it through its console host | A console program that is started without a console gets a `conhost.exe`, which is expected to run as the user. Whether that holds a handle to the process is not said. | Avoided, question 3 |
 | Reach it through a crash | Error reporting is expected to run as the user and to open the process that crashed. | Avoided, question 3 |
-| Influence its start | Environment: a NULL block is that of the caller, the service [S1], so the user's variables do not count. Program folder: writable by administrators only (P6). **Open:** drive letters belong to the logon session, and a local name hides the global one [S8]. The same page protects names defined at boot. Whether the loader can be led to another `sas.dll` that way is not said. | M4 |
+| Influence its start | Environment: a NULL block is that of the caller, the service [S1], so the user's variables do not count. Program folder: writable by administrators only (P6). **Open:** drive letters belong to the logon session, and a local name hides the global one [S8]. The same page protects names defined at boot. Whether the loader can be led to another `sas.dll` that way is not said. | Open |
 
 ### 2. Does the token stay reachable after the process has ended?
 
@@ -65,7 +65,7 @@ It does not close the hook, the console host and the crash of question 1. **So t
 - **Setting the flag needs `SeTcbPrivilege`** [S4, S12]; a user cannot do it. Our service does it for them.
 - **What the flag allows:** "Drive any application window by using the SendInput function", "Set journal hooks", "Use AttachThreadInput" [S13]. At the level of the user it is less: "the UI Access flag only permits bypassing a limited set of operations such as sending window messages" [S12].
 - **What follows:** a program that runs as the user, without their knowledge, could operate an elevated window on the same desktop, and so act as an administrator. It does not reach the secure desktop, another session, or LocalSystem by the flag alone.
-- **Whether they have it already: not settled by documents.** By [S4] the UIAccess programs that come with Windows give a user such a token too. Then utsushi adds nothing new. But this is described for Windows 10 up to RS5 only. A search result said that Windows now clears the flag when the integrity level of a token is lowered; the page itself could not be read, so this is **not confirmed**. M3 looks at a present system.
+- **Whether they have it already: not settled by documents.** By [S4] the UIAccess programs that come with Windows give a user such a token too. Then utsushi adds nothing new. But this is described for Windows 10 up to RS5 only. A search result said that Windows now clears the flag when the integrity level of a token is lowered; the page itself could not be read, so this is **not confirmed**. M3 looks at a present system, but only at whether the token can be reached.
 - **How Microsoft rates it:** UAC is "defense in depth" in the servicing criteria, not a boundary; UIPI is not named ([page](https://www.microsoft.com/en-us/msrc/windows-security-servicing-criteria)). In Administrator Protection, bypasses by UIAccess were fixed as vulnerabilities [S12]. So the flag should not be given away on the ground that it is worth little.
 
 ### 5. The alternatives
@@ -95,14 +95,14 @@ The process is created suspended in any case, to be put into its job before it r
 
 **Proposed: M3 decides.**
 
-- **A user can still get the flag from a program of Windows: B.** The process then gives the user nothing new, even if a protection has a gap. The main advantage of E falls away, and B is simpler and tested in CI.
+- **A user can still reach the flag of a program of Windows: B**, with the limit named at M3. The process then gives the user nothing new, even if a protection has a gap. The main advantage of E falls away, and B is simpler and tested in CI.
 - **Windows refuses it: E.** utsushi would then hold something that Windows guards, and the default configuration should not create it at all.
 
 The four protections are built in both cases. If M1 fails, E is out. If M4 fails, D is what is left, or a way with a known weakness; that is the Owner's decision (P4 instruction §3.4).
 
 ## Adversarial coverage
 
-Every way a process of `tester` could reach the target P, and whether a protection closes it and a measurement confirms it. Attacker: another process of the same user, medium integrity. P: the user's token with the UIAccess flag, no window, about 5 s.
+The ways found by which a process of `tester` could reach the target P, whether a protection closes them, and what confirms it. The list is not proven to be complete. Attacker: another process of the same user, medium integrity. P: the user's token with the UIAccess flag, no window, about 5 s.
 
 | # | Vector | Closed by | Confirmed by |
 |---|---|---|---|
@@ -112,7 +112,7 @@ Every way a process of `tester` could reach the target P, and whether a protecti
 | 4 | `OpenThread` → `SetThreadContext` / APC | Thread descriptor | M4 (`set_context`) |
 | 5 | Open with `DUP_HANDLE`, steal a handle P holds | Descriptor 1 | M4 (`dup_handle`) |
 | 6 | Global hook | Extension-point policy (protection 2) | Documentation only [S7] |
-| 7 | Thread hook (DLL injection) | Integrity step (protection 2) | **Not measured here** — ships separately |
+| 7 | Hook on one thread | Integrity level (protection 2). The policy does not help here: "Local hooks still work with the Extension Point Disable policy enabled" [S7] | Not measured |
 | 8 | A third party holds a handle to P (conhost, WER) | Protections 3, 4 | M4 (`handle-sweep`, read-only) |
 | 9 | Redirect which DLL P loads | Environment, folder rights, DOS-device names [S1, S8] | Documentation only |
 | 10 | AppInit DLLs, LSP, legacy IME | Extension-point policy (protection 2) | Documentation only [S7] |
@@ -122,7 +122,7 @@ Every way a process of `tester` could reach the target P, and whether a protecti
 
 Folded into the design from this review: the descriptor is applied at creation for both process and thread, so there is no window (13); `access-check` tries `TOKEN_DUPLICATE`, `PROCESS_CREATE_THREAD` and `PROCESS_DUP_HANDLE` by name, not only a read open (2, 3, 5).
 
-**What the measurements cannot settle.** The checks confirm that access is *refused* (1–5, 13), and the read-only sweep confirms that no user-context process holds a handle to P (8). Vectors 6, 7, 9, 10 and the *use* (not the mere reach) of a copied token in M3 would each need the attack itself to be reproduced and run. This review does not do that. They rest on the documentation and on Forshaw [S4], and are marked so. So "no way to more rights that cannot be closed" holds for the open-and-copy family; for the rest it is argued, not demonstrated.
+**What the measurements do not settle.** They show whether an open is refused (1 to 5, 13) and who holds a handle to the process (8). They do not cover vectors 6, 7, 9 and 10, and not whether a copy of a token can be *used*. For these the review rests on the documentation, and for the use of a copy on [S4], which describes Windows 10 up to RS5. For vector 9 no source gives an answer; it stays open.
 
 ## Measurements
 
@@ -131,13 +131,14 @@ They need a signed-in user who is not an administrator. The stack of part 2 has 
 | # | Measured | What it decides |
 |---|---|---|
 | M1 | `SendSAS(FALSE)` by the service, console locked and unlocked with a user signed in | Whether E is possible. The locked case was never tried. |
-| M2 | A program of `tester` asks for write access to the process of way A and for its token; whether a copy still has the flag after the process has ended, and after its integrity level was lowered to that of the user | Questions 1 and 2: whether the weakness is real |
-| M3 | Read-only: open the token of a UIAccess program that ships with Windows and read its flag and integrity | **B or E.** It shows the flag is *reachable*; that a copy is *usable* rests on [S4] |
-| M4 | Way B, on the console (also locked) and in an RDP session, with the protections added one after the other: the desktop changes; every open of the process, the thread and the token is refused, and no process but SYSTEM holds a handle to it | Whether B and E work, and which protections `SendSAS` tolerates |
+| M2 | `tester` asks for each right to the process of way A, to its thread and to its token (`protect-target --protect none`, `access-check`) | Question 1: whether the weakness is real. Question 2, whether a copy keeps the flag after the end of the process, is not measured and rests on [S4]. |
+| M3 | `tester` opens the token of a UIAccess program that comes with Windows; its flag and integrity level are read | **B or E.** Refused: E. Reached: this speaks for B, but does not prove it, since whether a copy can still be used rests on [S4], and a later change of Windows is reported (question 4) |
+| M4 | Way B, on the console (also locked) and in an RDP session, with the protections added one after the other (`protect-target --protect ... --sas`): the desktop changes; every open of the process, the thread and the token is refused; only SYSTEM holds a handle to the process (`handle-sweep`) | Whether B and E work, and which protections `SendSAS` tolerates |
 
 - **M1 needs no new code**: `utsushi-probe sas --token none`.
-- **M2 to M4 use the measurement subcommands** of `utsushi-probe` (`protect-target`, `hold`, `access-check`, `handle-sweep`), written in this stage, CI green. They are read-only: each reports whether an open was refused, with the error, and who holds a handle to the target. They never write to another process, run anything with a copied token, or send input. Throw-away; removed after the review. The hook check (vector 7) is not part of them and is a separate step.
-- **M4 needs an RDP session on the test stack**, through a forwarded port, without a port open to the internet.
+- **M2 to M4 use new subcommands** of `utsushi-probe`. `protect-target` starts a process as the product would, with the protections chosen one by one, and can let it call `SendSAS(TRUE)`. `access-check` and `handle-sweep` only ask for access, close what they get, and note the answer. They write to no other process and start nothing with a token they reached. Throw-away; removed after the review.
+- **`handle-sweep` may find nothing**: if Windows hides the addresses of its objects from the caller, it says so instead of giving a result.
+- **M4 needs an RDP session on the test stack.** FreeRDP on the Linux instance opens it, without a port open to the internet.
 
 ## Also found
 
