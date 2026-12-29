@@ -1,4 +1,4 @@
-# Keyboard tests before P4
+# Keyboard tests before and in P4
 
 Date: 2026-12-28. Why: whether the server needs a keyboard table at all, and in which form, was open in the P4 instruction. These tests decided it ([ADR-009](../decisions.md), amended 2026-12-28).
 
@@ -43,7 +43,67 @@ An earlier run mixed keys and Unicode in one composition: K, A, `(` as Unicode, 
 
 ## Not shown
 
-- Windows 11, and a server with a Japanese keyboard (B): P4 stage 6.
-- The lock screen of a session, as opposed to the sign-in screen.
+- Windows 11: P4 stage 6, on B. A server with a Japanese keyboard and the lock screen are in the next section.
 - `SendInput` from the helper, which runs as LocalSystem; the script ran as the signed-in user.
+- Programs other than Notepad.
+
+# On a server with a Japanese keyboard (P4 stage 1)
+
+Date: 2026-12-29. Why: what happens to the Japanese keys of clients that send scan codes, and how the helper can read Caps Lock, were left open by the P4 instruction (§3.2, §8).
+
+- **Server:** the same stack, set up with `run.sh windows <folder> jis`. Windows reports type 7, subtype 0 (2 was set) and 12 function keys. With the layout 0411 the scan codes 0x29, 0x70, 0x79, 0x7B, 0x7D and 0x73 have a virtual key, and `@` and `:` sit on keys of their own: a real Japanese layout. With 0409 the codes 0x70, 0x79 and 0x7D have none.
+- **Client:** platform B, Japanese keyboard, TigerVNC, which sends scan codes. utsushi was the build of CI run 52318738127, with P1's temporary mapping.
+
+## With TigerVNC, by the Owner
+
+| Did | Result |
+|---|---|
+| Typed the password on the sign-in screen and on the lock screen | Both take it. Symbols are at their US positions there, since these screens use the English layout |
+| Hankaku/Zenkaku, `ka`, the same again | IME on: か; then off: `ka` |
+| Katakana/Hiragana, Muhenkan | か; カ |
+| Henkan | ｶ. It was pressed next to text already typed, so this does not show what the key does alone; see below |
+| `@ : [ ] ^ \ _ \|` and the Yen key, input language Japanese | All nine as printed on the keys; Yen and backslash are both U+005C |
+| Shift+Caps Lock, `a`, twice | `A`, then `a` |
+
+## With `SendInput` from a script in the session, by the Architect
+
+After each step `k`, `a`, Enter were sent as keys and the new text was read. Windows refused no input.
+
+| Sent | IME after it | Text |
+|---|---|---|
+| `VK_IME_OFF` | off | `ka` |
+| `VK_IME_ON` | on, hiragana | か |
+| then scan code 0x7B (Muhenkan) | on, katakana | カ |
+| then 0x79 (Henkan), at the start of a line | on, katakana: no change | カ |
+| then 0x70 (Katakana/Hiragana) | on, hiragana | か |
+| then 0x79, at the start of a line | on, hiragana: no change | か |
+| IME off, then 0x70 | **on** | か |
+| IME off, then 0x79 | **on**, and the text before the caret was converted again (`カか` to `華夏`) | か |
+| IME off, then 0x7B | off | `ka` |
+| IME off, then 0x29 (Hankaku/Zenkaku) | **on**; once more: off | か; `ka` |
+
+**Kana lock.** `VK_KANA` (0x15) turned the lock on (`GetKeyState`: 0 to 1) and the IME with it, in kana input instead of romaji. A second one turned the lock off again; the IME stayed on and was back in romaji after the next keys. What the keys type in kana input was not read, since the composition was not finished.
+
+## Reading Caps Lock
+
+Another process toggled Caps Lock while a script read the state.
+
+| Read by | Result |
+|---|---|
+| `GetKeyState` in a long-lived thread that reads no messages; in a new thread; after `AttachThreadInput` to the foreground window | Right each time |
+| `GetKeyboardState` in a new thread | Right |
+| `GetKeyboardState` in the long-lived thread | **One change behind** |
+
+## What follows
+
+1. **With a Japanese keyboard at the server, the scan codes of the Japanese keys need no replacing.** They do what the keys say, and 0x29 and 0x79 have effects that `VK_IME_ON` and `VK_IME_OFF` do not have.
+2. A replacement is a question only for a server with a US keyboard, where 0x29 types `` ` `` and 0x70 does nothing. Only the helper sees which keyboard Windows has. The proposal comes with the specifications.
+3. **`GetKeyState` can read Caps Lock**; `GetKeyboardState` in a thread that lives on must not be used. To be confirmed in the helper.
+4. Kana lock changes what keys type while the IME is on. How the table treats it is settled with the specifications.
+
+## Not shown
+
+- `GetKeyState` in the helper, which runs as LocalSystem, on its input thread; the script ran as the signed-in user.
+- Guacamole with a Japanese keyboard at the server; the tests with it above were not repeated.
+- Windows 11, and a real Japanese keyboard at the server: P4 stage 6, on B.
 - Programs other than Notepad.
