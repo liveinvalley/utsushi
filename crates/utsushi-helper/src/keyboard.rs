@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_SWAPBUTTON,
 };
 
-use crate::letters::two_cases;
+use crate::letters::{shift_state, two_cases};
 
 /// `ToUnicodeEx`: "If bit 2 is set, keyboard state is not changed (Windows 10,
 /// version 1607 and newer)". So a dead key that the user typed stays.
@@ -121,19 +121,20 @@ impl KeyboardRead for Keyboard {
             return None;
         }
         let [vk, needs] = result.to_le_bytes();
-        let shift = KeyState {
+        let (shift, ctrl, alt) = shift_state(needs)?;
+        let with_shift = KeyState {
             shift: true,
             ..NO_KEY
         };
         let letter = self
             .typed(vk, NO_KEY)
-            .zip(self.typed(vk, shift))
+            .zip(self.typed(vk, with_shift))
             .is_some_and(|(plain, shifted)| two_cases(plain, shifted));
         Some(Found {
             vk,
-            shift: needs & 1 != 0,
-            ctrl: needs & 2 != 0,
-            alt: needs & 4 != 0,
+            shift,
+            ctrl,
+            alt,
             letter,
         })
     }

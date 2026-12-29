@@ -26,7 +26,7 @@ pub struct KeyState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Found {
     pub vk: u8,
-    /// The layout types the character with these.
+    /// The layout types the character with these, and needs no other state.
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -38,7 +38,8 @@ verus! {
 
 /// A layout, as far as Windows answers.
 pub struct Layout {
-    /// The key for a UTF-16 code unit.
+    /// The key for a UTF-16 code unit. `None` also if the layout has it only with
+    /// a state that [`Found`] cannot name, such as Kana lock.
     pub find: spec_fn(u16) -> Option<Found>,
     /// The code unit that a key types, if it is exactly one and no dead key.
     pub types: spec_fn(u8, KeyState) -> Option<u16>,
@@ -208,7 +209,7 @@ pub trait KeyboardRead {
             r == self.reading().state,
     ;
 
-    /// `VkKeyScanExW`. No page limits the virtual key (finding F21), so
+    /// `VkKeyScanExW`; `None` if it asks for more than Shift, Ctrl and Alt. No page limits the virtual key (finding F21), so
     /// neither does this.
     fn find(&self, unit: u16) -> (r: Option<Found>)
         requires

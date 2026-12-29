@@ -1,6 +1,6 @@
 # P4 specifications
 
-Version 1.0 (2026-12-29), approved by the Owner on 2026-12-29 with pull request #76.
+Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
 
 This document maps each property of the [P4 instruction](../instructions/p4.md) §4 to its formal text and says how the text expresses the words. It also gives the mapping of keys (§2), what is noted for the next helper (§3), the right to operate (§4), Ctrl+Alt+Del (§5), the clipboard (§6), the messages (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -113,7 +113,7 @@ Before each new press the helper reads (`NotedOs::read`):
 | What | Call | Note |
 |---|---|---|
 | The layout | `GetForegroundWindow`, `GetWindowThreadProcessId`, `GetKeyboardLayout` | As today. `None` on the desktop `Winlogon`, or if there is no window |
-| The key for a character | `VkKeyScanExW` | With the state of Shift, Ctrl and Alt that it needs |
+| The key for a character | `VkKeyScanExW` | With the state of Shift, Ctrl and Alt that it needs. If the layout has the character only with another state, such as Kana lock, that counts as no key: a shortcut made from it would be another one |
 | **What that key types now** | `ToUnicodeEx` with the state just read and the flag that leaves the keyboard state of Windows as it is | The answers matched what Notepad got for five layouts, in all states of Shift, AltGr and Caps Lock (measured) |
 | The state of Shift, Ctrl, Alt and Win | `GetAsyncKeyState` | **Asked of Windows**, not taken from what utsushi pressed: at a lock and at a UAC prompt Windows lets go of a held Shift itself (measured) |
 | Caps Lock, Kana lock | `GetKeyState` | Followed other processes in a long-lived thread of LocalSystem (measured for Caps Lock) |
@@ -138,6 +138,35 @@ A character outside the basic plane goes as its two surrogates.
 
 `SendInput` swaps the buttons when the user has swapped them (measured, both ways). `button_item` swaps them back, so a left click of the client is a left click. A button is released as it was pressed, even if the setting changed meanwhile.
 
+### 2.7 Characters while Ctrl and Alt are held: recorded, not built
+
+A character that arrives while Ctrl and Alt are held may be meant as text (the client typed it with AltGr) or as a shortcut. **Nothing in the event tells which.** `choice` takes it as text if the layout has it on AltGr, and as a shortcut otherwise.
+
+So with a client that sends no scan codes and leaves Ctrl and Alt down:
+
+| Server | Arrives | Result |
+|---|---|---|
+| US | `@`, `{` (they need Shift there) | Nothing |
+| US | `[`, `\` | A shortcut, no text |
+| German | `q` | `@`, as Ctrl+Alt+Q gives on a real German keyboard |
+| German | `<` | `\|` |
+
+**No client that needs another rule is known.** Guacamole, at the commit of ADR-020, lets go of Ctrl and Alt itself before it sends a printable character other than `A` to `Z` and `a` to `z` (`release_simulated_altgr` in `Keyboard.js`). So such a letter from it is a shortcut. TigerVNC sends scan codes, and noVNC does where the server takes them, as utsushi does.
+
+If one turns up, the administrator says which characters are text, as a form of `keysym_overrides`:
+
+```toml
+[listener.keysym_overrides]
+at        = { text_with = ["Control", "Alt"] }
+braceleft = { text_with = ["Control", "Alt"] }
+```
+
+It means: while these modifiers are held, this character goes as Unicode. Without an entry nothing changes. **The configuration file does not accept this form today.**
+
+Before it is built: a test on Windows whether programs take Unicode as text while Ctrl and Alt are down. If they do not, the form does not help. It would change `Override`, `KeyCode`, `choice` and the message `Key`, so the version of the codec too.
+
+*Rejected:* to send Unicode whenever the key types another character with AltGr. That breaks Ctrl+Alt+Q, E and M on a German server, and does nothing for a US one.
+
 ## 3. What a dead helper leaves down
 
 ### 3.1 The comparison
@@ -161,6 +190,7 @@ Why G: the service no longer knows which key Windows got, since the helper choos
 
 - One for each slot of the supervisor, made before its first helper: from the paging file, without a name, 1024 places. Its first contents are zero, which names nothing.
 - **The next helper of the slot gets the same section** (`z1_same_notes`), and only after the last one has exited (L-5). So no two write into it.
+- **The slot keeps it from turn to turn** (`notes_kept` in `slots_kept`), whatever becomes of its helpers and also after a start that failed. Only two things end it earlier: the session signs out, or Windows refuses to change its inheritance, where L-3 goes first (`World::stuck`).
 - It ends with the slot. A new session with an old id gets a new one.
 - **L-3** now names five handles (`create_suspended`). L-4, L-5 and L-8 stay as they are.
 - A place is written in one aligned store. If all are taken, the press is dropped and counts as refused. At most 256 keys of two items each and three buttons can be held by a connection, so this needs several clients that hold everything.
@@ -306,7 +336,7 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 | R-2 | `may_operate` in `after_key` and `after_pointer`; `r2_at_most_one` (proved in the trial) |
 | R-3 | `take_away`; the third clause of `desk_ok` |
 | H-1 | `releases_ok` in `noted_ok`; the field rules in `NotedOs::send` |
-| Z-1 | `NotedOs::send` and `unnote`, `z1_the_notes_name_what_is_down` (proved), `Noted::new`, `z1_same_notes` |
+| Z-1 | `NotedOs::send` and `unnote`, `z1_the_notes_name_what_is_down` (proved), `Noted::new`, `z1_same_notes`, `notes_kept` in `slots_kept` |
 | Z-2 | `capturing` in `desk_ok` |
 | T-1 | `t1_may_start`, `t1_may_call`; `Running::request`, `step` |
 | T-2 | `t2_may_get`; `Clips::text_for`; `Desk::may_operate` |

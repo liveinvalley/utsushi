@@ -142,6 +142,8 @@ pub struct World {
     pub handles: Map<int, bool>,
     /// By helper, the section of notes that it got.
     pub given: Map<u64, int>,
+    /// The handles of which Windows once refused to change the inheritance.
+    pub stuck: Set<int>,
     /// The clock, as last read.
     pub now: Millis,
     /// The reading of the session list made since the last event or time-out,
@@ -313,6 +315,8 @@ pub trait ServiceOs: Sized {
 
     spec fn token_session(token: &Self::Token) -> u32;
 
+    /// The handle itself, not its value: Windows gives the value of a closed
+    /// handle to a new one, but two handles never have the same id.
     spec fn handle_id(handle: &Self::Handle) -> int;
 
     spec fn job_id(job: &Self::Job) -> int;
@@ -458,7 +462,10 @@ pub trait ServiceOs: Sized {
                     handles: old(self).world().handles.insert(Self::handle_id(handle), inheritable),
                     ..old(self).world()
                 }),
-                Err(_) => final(self).world() == refusal(old(self).world()),
+                Err(_) => final(self).world() == (World {
+                    stuck: old(self).world().stuck.insert(Self::handle_id(handle)),
+                    ..refusal(old(self).world())
+                }),
             },
     ;
 

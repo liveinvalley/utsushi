@@ -55,6 +55,8 @@ The service does not use the new mapping yet. Stage 3 puts it in the place of P1
 
 ## Open questions (Owner)
 
+**Both were decided on 2026-12-29, after stage 3** ([report](stage-3-report.md), "Review after the merge"). The proposal of 1 was rejected, and its sentence on the Japanese and the US layout is wrong: they type no wrong character, but a character may be lost there ([specifications](specifications.md) §2.7).
+
 1. **AltGr and a character that the layout has without it.** On a German server, `q` that arrives while Ctrl and Alt are held becomes the key Q, and Windows types `@`. The approved `shortcut` says so, and a real German keyboard does the same for Ctrl+Alt+Q. It is wrong when the client means text: `<` is on AltGr of a Czech keyboard, for example, and would arrive as `|`. It needs a server layout with AltGr, so neither the Japanese nor the US layout is concerned.
    Proposal: with Ctrl and Alt held and Win not, if the key types *another* character now, send the character as Unicode. That changes one approved definition. Whether programs take Unicode as text while Ctrl and Alt are down is not known, so stage 4 would test it in CI first. The test `alt_gr_types_another` holds the present behaviour until then.
 2. **Is `KeyboardRead` approved** as written?

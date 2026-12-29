@@ -344,6 +344,7 @@ pub(super) open spec fn debt(s: SlotView, owed: bool) -> int {
 pub(super) open spec fn grew(v: World, w: World) -> bool {
     &&& v.now <= w.now
     &&& v.refused <= w.refused
+    &&& v.stuck.subset_of(w.stuck)
     &&& v.readings.len() <= w.readings.len()
     &&& forall|k: int|
         0 <= k < v.readings.len() ==> #[trigger] w.readings[k] == v.readings[k]
@@ -383,7 +384,7 @@ pub(super) open spec fn carried_one(
             w.now,
             reports,
             extra + debt(x, owed) - debt(b.slots[j], owes),
-        )
+        ) && notes_kept(x, v.now, b.slots[j], w, reports)
 }
 
 /// Every slot whose session stayed was carried over, as [`carried_one`] says.
@@ -447,6 +448,71 @@ pub(super) proof fn lemma_grew(u: World, v: World, w: World)
     }
 }
 
+/// A mark that is there now was there before, or the session signed off since.
+proof fn lemma_mark(r: Run, session: u32, from: Millis, to: Millis, reports: Seq<Input>, m: int, n: int)
+    requires
+        run_of(r, session, from, to, reports, m),
+        0 <= n <= r.inputs.len(),
+        marked(r.states[n], to),
+    ensures
+        marked(r.states[0], from) || signs_off(reports),
+    decreases n,
+{
+    if n > 0 {
+        let k = n - 1;
+        assert(handled(r, k));
+        assert(from <= r.times[k] <= to);
+        if r.states[k].ending == r.states[n].ending {
+            lemma_mark(r, session, from, to, reports, m, k);
+        } else {
+            let p = |i: Input| is_report(i);
+            assert(r.inputs[k] is Logoff);
+            assert(p(r.inputs[k]));
+            r.inputs.lemma_filter_contains(p, k);
+            let i = choose|i: int| 0 <= i < reports.len() && reports[i] == r.inputs[k];
+            assert(reports[i] is Logoff);
+        }
+    }
+}
+
+/// [`notes_kept`] over two stretches.
+proof fn lemma_notes_join(
+    x: SlotView,
+    from: Millis,
+    y: SlotView,
+    v: World,
+    z: SlotView,
+    w: World,
+    first: Seq<Input>,
+    second: Seq<Input>,
+    m: int,
+)
+    requires
+        came(x.session, x.follower, from, y.follower, v.now, first, m),
+        notes_kept(x, from, y, v, first),
+        notes_kept(y, v.now, z, w, second),
+        v.stuck.subset_of(w.stuck),
+    ensures
+        notes_kept(x, from, z, w, first + second),
+{
+    reveal(came);
+    if marked(y.follower, v.now) {
+        let r = choose|r: Run| #[trigger]
+            run_of(r, x.session, from, v.now, first, m) && r.states[0] == x.follower
+                && r.states.last() == y.follower;
+        lemma_mark(r, x.session, from, v.now, first, m, r.inputs.len() as int);
+    }
+    let both = first + second;
+    if signs_off(first) {
+        let i = choose|i: int| 0 <= i < first.len() && #[trigger] first[i] is Logoff;
+        assert(both[i] is Logoff);
+    }
+    if signs_off(second) {
+        let i = choose|i: int| 0 <= i < second.len() && #[trigger] second[i] is Logoff;
+        assert(both[first.len() + i] is Logoff);
+    }
+}
+
 /// One part of a turn, then the next.
 pub(super) proof fn lemma_carried(
     a: SupervisorView,
@@ -489,7 +555,7 @@ pub(super) proof fn lemma_carried(
                 v.now,
                 first(x.session),
                 m + debt(x, p) - debt(b.slots[j], q),
-            );
+            ) && notes_kept(x, u.now, b.slots[j], v, first(x.session));
         let y = b.slots[j];
         assert(carried_one(y, v, c, w, second(x.session), n, q, o));
         let k = choose|k: int|
@@ -501,7 +567,18 @@ pub(super) proof fn lemma_carried(
                 w.now,
                 second(x.session),
                 n + debt(y, q) - debt(c.slots[k], o),
-            );
+            ) && notes_kept(y, v.now, c.slots[k], w, second(x.session));
+        lemma_notes_join(
+            x,
+            u.now,
+            y,
+            v,
+            c.slots[k],
+            w,
+            first(x.session),
+            second(x.session),
+            m + debt(x, p) - debt(y, q),
+        );
         lemma_came_join(
             x.session,
             x.follower,
@@ -535,7 +612,9 @@ pub(super) proof fn lemma_carried_still(
         forall|i: int|
             0 <= i < a.slots.len() && stays(v, w, (#[trigger] a.slots[i]).session) ==> still_there(
                 a.slots[i],
+                v.now,
                 b,
+                w,
                 extra,
                 owed,
                 owes,
@@ -549,12 +628,12 @@ pub(super) proof fn lemma_carried_still(
         w,
         (#[trigger] a.slots[i]).session,
     ) implies carried_one(a.slots[i], v, b, w, none()(a.slots[i].session), extra, owed, owes) by {
-        assert(still_there(a.slots[i], b, extra, owed, owes));
+        assert(still_there(a.slots[i], v.now, b, w, extra, owed, owes));
         lemma_came_nothing(a.slots[i].session, a.slots[i].follower, v.now, w.now);
         let j = choose|j: int|
             0 <= j < b.slots.len() && (#[trigger] b.slots[j]).session == a.slots[i].session
                 && b.slots[j].follower == a.slots[i].follower && debt(b.slots[j], owes) <= extra
-                + debt(a.slots[i], owed);
+                + debt(a.slots[i], owed) && notes_kept(a.slots[i], v.now, b.slots[j], w, seq![]);
         lemma_came_more(
             a.slots[i].session,
             a.slots[i].follower,
@@ -571,7 +650,9 @@ pub(super) proof fn lemma_carried_still(
 /// The slot has the same follower state as before, wherever it stands now.
 pub(super) open spec fn still_there(
     x: SlotView,
+    from: Millis,
     b: SupervisorView,
+    w: World,
     extra: int,
     owed: bool,
     owes: bool,
@@ -579,6 +660,7 @@ pub(super) open spec fn still_there(
     exists|j: int|
         0 <= j < b.slots.len() && (#[trigger] b.slots[j]).session == x.session
             && b.slots[j].follower == x.follower && debt(b.slots[j], owes) <= extra + debt(x, owed)
+            && notes_kept(x, from, b.slots[j], w, seq![])
 }
 
 /// What an event, or none, reports of a session.
@@ -656,6 +738,16 @@ pub(super) proof fn lemma_slots_kept(
                 reports(w, w.events.last(), a.slots[i].session)
             },
             w.refused - v.refused,
+        ) && notes_kept(
+            a.slots[i],
+            v.now,
+            b.slots[j],
+            w,
+            if w.events == v.events {
+                seq![]
+            } else {
+                reports(w, w.events.last(), a.slots[i].session)
+            },
         ) by {
         assert(carried_one(
             a.slots[i],
@@ -679,7 +771,7 @@ pub(super) proof fn lemma_slots_kept(
                 w.now,
                 rep,
                 n + debt(x, true) - debt(b.slots[j], true),
-            );
+            ) && notes_kept(x, v.now, b.slots[j], w, rep);
         lemma_came_more(
             x.session,
             x.follower,
@@ -709,7 +801,9 @@ pub(super) proof fn lemma_carried_heard(
 {
     assert forall|i: int| 0 <= i < a.slots.len() implies still_there(
         #[trigger] a.slots[i],
+        v.now,
         a,
+        w,
         0,
         true,
         owes,
@@ -865,7 +959,9 @@ pub(super) proof fn lemma_carried_closed(
     let b = without_helper(a, i);
     assert forall|j: int| 0 <= j < a.slots.len() implies still_there(
         #[trigger] a.slots[j],
+        v.now,
         b,
+        u,
         0,
         true,
         false,
@@ -1048,7 +1144,7 @@ pub(super) proof fn lemma_round(
             0 <= i < dropped.slots.len() ==> #[trigger] added.slots[i] == dropped.slots[i],
         b.slots.len() == added.slots.len(),
         forall|i: int|
-            0 <= i < added.slots.len() ==> started(added.slots[i], #[trigger] b.slots[i]),
+            0 <= i < added.slots.len() ==> started(added.slots[i], #[trigger] b.slots[i], mw.now, z),
         grew(mw, z),
         forall|i: int|
             0 <= i < b.slots.len() ==> debt(#[trigger] b.slots[i], true) <= z.refused - mw.refused,
@@ -1062,7 +1158,9 @@ pub(super) proof fn lemma_round(
     assert(grew(v, w));
     assert forall|i: int| 0 <= i < a.slots.len() implies still_there(
         #[trigger] a.slots[i],
+        v.now,
         a1,
+        w,
         0,
         event is None,
         event is None,
@@ -1093,14 +1191,14 @@ pub(super) proof fn lemma_round(
         mw,
         z,
         (#[trigger] m.slots[i]).session,
-    ) implies still_there(m.slots[i], b, z.refused - mw.refused, false, true) by {
+    ) implies still_there(m.slots[i], mw.now, b, z, z.refused - mw.refused, false, true) by {
         assert(told_ok(m.slots[i], mw, fresh, timed));
         assert(!dead(m.slots[i]));
         assert(kept_slot(dropped, m.slots[i]));
         let j = choose|j: int|
             0 <= j < dropped.slots.len() && #[trigger] dropped.slots[j] == m.slots[i];
         assert(added.slots[j] == dropped.slots[j]);
-        assert(started(added.slots[j], b.slots[j]));
+        assert(started(added.slots[j], b.slots[j], mw.now, z));
     }
     lemma_carried_still(m, mw, b, z, z.refused - mw.refused, false, true);
     lemma_reports_later(mw, z, event);
@@ -1186,7 +1284,9 @@ pub(super) proof fn lemma_clock_read(
 {
     assert forall|i: int| 0 <= i < b.slots.len() implies still_there(
         #[trigger] b.slots[i],
+        v.now,
         b,
+        w,
         0,
         true,
         true,
@@ -3201,9 +3301,16 @@ impl<O: ServiceOs> Supervisor<O> {
                 jobs: final(os).world().jobs,
                 handles: final(os).world().handles,
                 given: final(os).world().given,
+                stuck: final(os).world().stuck,
                 refused: final(os).world().refused,
                 ..old(os).world()
             }),
+            old(os).world().stuck.subset_of(final(os).world().stuck),
+            // Z-1: also after a start that failed.
+            old(self).view().slots[i as int].notes matches Some(n) ==> {
+                ||| final(self).view().slots[i as int].notes == Some(n)
+                ||| final(os).world().stuck.contains(n.handle)
+            },
     {
         let ghost (before, w) = (self.view(), os.world());
         let id = self.next_id;
@@ -3304,6 +3411,8 @@ impl<O: ServiceOs> Supervisor<O> {
                 0 <= i < old(self).view().slots.len() ==> started(
                     old(self).view().slots[i],
                     #[trigger] final(self).view().slots[i],
+                    old(os).world().now,
+                    final(os).world(),
                 ),
             match r {
                 None => ending(final(self).view(), final(os).world()) || over(
@@ -3334,6 +3443,7 @@ impl<O: ServiceOs> Supervisor<O> {
                     jobs: os.world().jobs,
                     handles: os.world().handles,
                     given: os.world().given,
+                    stuck: os.world().stuck,
                     refused: os.world().refused,
                     ..v
                 }),
@@ -3347,7 +3457,12 @@ impl<O: ServiceOs> Supervisor<O> {
                 i <= self.slots@.len(),
                 self.view().slots.len() == a.slots.len(),
                 forall|j: int|
-                    0 <= j < a.slots.len() ==> started(a.slots[j], #[trigger] self.view().slots[j]),
+                    0 <= j < a.slots.len() ==> started(
+                        a.slots[j],
+                        #[trigger] self.view().slots[j],
+                        now,
+                        os.world(),
+                    ),
                 forall|j: int| 0 <= j < a.slots.len() ==> !dead(#[trigger] self.view().slots[j]),
                 told_from(self.view(), os.world(), i as int, fresh@, timed@, failed),
             decreases self.slots.len() - i,
@@ -3454,7 +3569,7 @@ impl<O: ServiceOs> Supervisor<O> {
                 assert forall|x: u32| #[trigger] has_slot(a, x) implies has_slot(c, x) by {
                     let q = choose|q: int|
                         0 <= q < a.slots.len() && (#[trigger] a.slots[q]).session == x;
-                    assert(started(a.slots[q], c.slots[q]));
+                    assert(started(a.slots[q], c.slots[q], now, w));
                 }
             }
             assert(ready(c, w)) by {
@@ -3480,7 +3595,7 @@ impl<O: ServiceOs> Supervisor<O> {
                     if fresh@ && has_slot(a, session) {
                         let q = choose|q: int|
                             0 <= q < a.slots.len() && (#[trigger] a.slots[q]).session == session;
-                        assert(started(a.slots[q], c.slots[q]));
+                        assert(started(a.slots[q], c.slots[q], now, w));
                     }
                 }
                 if timed@ {
@@ -3701,8 +3816,9 @@ pub(super) open spec fn turning(s: SupervisorView, w: World) -> bool {
 }
 
 /// Slot `a` while the starts are made: only its helper may be new.
-pub(super) open spec fn started(a: SlotView, b: SlotView) -> bool {
-    b.session == a.session && b.follower == a.follower
+/// Its notes may be new too, or closed.
+pub(super) open spec fn started(a: SlotView, b: SlotView, now: Millis, w: World) -> bool {
+    b.session == a.session && b.follower == a.follower && notes_kept(a, now, b, w, seq![])
 }
 
 /// A slot whose start was dealt with (`done`), or not yet.
