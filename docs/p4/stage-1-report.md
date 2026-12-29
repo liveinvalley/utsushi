@@ -4,8 +4,8 @@ Date: 2026-12-28, part 1 revised on 2026-12-29. Stage 1 has three pull requests;
 
 | Part | Role | Status |
 |---|---|---|
-| 1. Security review of the Ctrl+Alt+Del process | Architect | **Done, for the Owner's approval.** Way B decided on 2026-12-29; ADR-016, design §12.3 and §17 item 9 changed. |
-| 2. Keyboard tests on a Japanese keyboard | Implementer | Own pull request |
+| 1. Security review of the Ctrl+Alt+Del process | Architect | **Done**, approved with pull request #74. Way B decided on 2026-12-29; ADR-016, design §12.3 and §17 item 9 changed. |
+| 2. Keyboard tests on a Japanese keyboard | Implementer | **Done**, pull request #75 |
 | 3. Specifications | Implementer | Not started |
 
 # Part 1: security review
@@ -195,3 +195,25 @@ Read on 2026-12-28 and 2026-12-29.
 - [S17] [Simulate Ctrl-Alt-Del in Windows Vista, 7 and Server 2008](https://softltd.wordpress.com/simulate-ctrl-alt-del-in-windows-vista-7-and-server-2008/)
 - [S18] Chromium, [sas_injector_win.cc](https://chromium.googlesource.com/chromium/src/+/HEAD/remoting/host/sas_injector_win.cc)
 - [S19] Chromium, [rdp_client_window.cc](https://chromium.googlesource.com/chromium/src/+/HEAD/remoting/host/win/rdp_client_window.cc)
+
+# Part 2: keyboard tests on a Japanese keyboard
+
+Run on 2026-12-29 by the Owner and the Architect. Steps, results and what was not shown: [keyboard-tests.md](keyboard-tests.md). `tools/p4-ec2` has the choice of the keyboard and the way for TigerVNC.
+
+| Question | Result |
+|---|---|
+| Can Windows on EC2 be made to report a Japanese keyboard? | Yes: type 7, and the layout 0411 is a Japanese one |
+| Do the Japanese keys of scancode clients need replacing? | Not on a server with a Japanese keyboard: the scan codes of TigerVNC work as they are. On one with a US keyboard 0x29 types `` ` `` |
+| How can the helper read Caps Lock? | `GetKeyState` followed a change by another process each time. `GetKeyboardState` in a long-lived thread was one change behind. Measured as the signed-in user, not in the helper |
+| Does Guacamole reach the server's IME? | Characters sent as keys: yes. The Japanese keys: **no**, the IME of the client takes them. With a trial extension of Guacamole: yes, without the mouse |
+| Japanese text by the client's IME through Guacamole | Works with the product as it is |
+
+**The exit criterion stays as it is** (Owner, 2026-12-29).
+
+Open, for the proposals before part 3:
+
+- ADR-009 counts on 0xff25 to turn the IME on. With this Guacamole and a Japanese IME at the client it does not arrive. The extension delivers a keysym for each Japanese key instead; the Owner asked whether it can have a repository of its own.
+- The debounce of 200 ms drops a fast second press of Hankaku/Zenkaku as well.
+- The Japanese keys on a server with a US keyboard; Kana lock.
+- Caps Lock read by the helper, and keys held across a desktop switch: to be measured.
+- `VK_IME_ON` had no effect in one session, and nobody knows why. It did not come back.

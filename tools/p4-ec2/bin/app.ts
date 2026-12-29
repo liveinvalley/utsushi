@@ -56,11 +56,14 @@ const windowsPassword = secret(
   "0O1lI!\"#$%',-./;<>?[\\]^_`{|}~",
 );
 const vncPassword = secret("VncPassword", "utsushi input test: VNC", 8);
+// For the second Windows user, who signs in over RDP only.
+const rdpPassword = secret("RdpPassword", "utsushi input test: the Windows user rdptester", 20);
 const guacPassword = secret("GuacPassword", "utsushi input test: Guacamole user owner", 12);
 
 const linuxGroup = new ec2.SecurityGroup(stack, "LinuxGroup", { vpc });
 const windowsGroup = new ec2.SecurityGroup(stack, "WindowsGroup", { vpc });
 windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcp(5900), "VNC from Guacamole");
+windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcp(3389), "RDP from FreeRDP");
 
 const windows = new ec2.Instance(stack, "Windows", {
   vpc,
@@ -97,6 +100,7 @@ const outputs: Record<string, string> = {
   WindowsSecret: windowsPassword.secretArn,
   VncSecret: vncPassword.secretArn,
   GuacSecret: guacPassword.secretArn,
+  RdpSecret: rdpPassword.secretArn,
 };
 for (const [name, value] of Object.entries(outputs)) {
   new cdk.CfnOutput(stack, name, { value });

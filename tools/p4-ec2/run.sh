@@ -33,6 +33,17 @@ online() { # <instance id>
     --query 'InstanceInformationList[0].PingStatus' --output text)" = Online ]; do sleep 5; done
 }
 
+# keep_forwarding <instance id> <remote port> <local port>
+# Needs session-manager-plugin on the PATH.
+# An idle session ends after some minutes, so it is started again. End with Ctrl+C.
+keep_forwarding() {
+  while :; do
+    aws ssm start-session --target "$1" --document-name AWS-StartPortForwardingSession \
+      --parameters "{\"portNumber\":[\"$2\"],\"localPortNumber\":[\"$3\"]}" || true
+    sleep 2
+  done
+}
+
 case ${1:-} in
   deploy) npx cdk deploy --require-approval never ;;
   destroy) npx cdk destroy --force ;;
@@ -45,6 +56,9 @@ case ${1:-} in
     ;;
   windows)
     # $2: folder with utsushi.exe and utsushi-helper.exe for x64, from CI.
+    # $3: the keyboard that Windows is to report, us (default) or jis.
+    keyboard=${3:-us}
+    case $keyboard in us | jis) ;; *) echo "keyboard: us or jis" >&2; exit 2 ;; esac
     instance=$(output WindowsInstanceId) bucket=$(output BucketName)
     aws s3 cp --only-show-errors "$2/utsushi.exe" "s3://$bucket/bin/utsushi.exe"
     aws s3 cp --only-show-errors "$2/utsushi-helper.exe" "s3://$bucket/bin/utsushi-helper.exe"
@@ -52,30 +66,65 @@ case ${1:-} in
     online "$instance"
     ssm "$instance" AWS-RunPowerShellScript \
       "Read-S3Object -BucketName $bucket -KeyPrefix remote -Folder C:\\setup | Out-Null" \
-      "& C:\\setup\\windows1.ps1"
+      "& C:\\setup\\windows1.ps1 -Keyboard $keyboard"
     aws ec2 reboot-instances --instance-ids "$instance"
     sleep 60
     online "$instance"
     ssm "$instance" AWS-RunPowerShellScript \
-      "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret)"
+      "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret) -RdpSecret $(output RdpSecret)"
     ;;
   passwords)
-    for s in Guac Windows; do
+    for s in Guac Windows Vnc; do
       printf '%-8s %s\n' "$s" "$(aws secretsmanager get-secret-value --secret-id "$(output ${s}Secret)" --query SecretString --output text)"
     done
     ;;
   forward)
-    # Needs session-manager-plugin on the PATH.
-    # An idle session ends after some minutes, so it is started again. End with Ctrl+C.
-    while :; do
-      aws ssm start-session --target "$(output LinuxInstanceId)" --document-name AWS-StartPortForwardingSession \
-        --parameters '{"portNumber":["8080"],"localPortNumber":["18080"]}' || true
-      sleep 2
-    done
+    case ${2:-guacamole} in
+      guacamole) keep_forwarding "$(output LinuxInstanceId)" 8080 18080 ;;
+      vnc) keep_forwarding "$(output WindowsInstanceId)" 5900 15900 ;;
+      *) echo "forward: guacamole or vnc" >&2; exit 2 ;;
+    esac
     ;;
+  keyboard)
+    # What Windows reports in the session of tester, who must be signed in.
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript "& C:\\setup\\keyboard.ps1"
+    ;;
+  cad)
+    # Whether the sign-in and lock screens ask for Ctrl+Alt+Del.
+    case ${2:-} in on) value=0 ;; off) value=1 ;; *) echo "cad: on or off" >&2; exit 2 ;; esac
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "Set-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System -Name DisableCAD -Value $value -Type DWord"
+    ;;
+  probe)
+    # $2: utsushi-probe.exe for x64, from the CI artefact utsushi-probe-x64.
+    bucket=$(output BucketName)
+    aws s3 cp --only-show-errors "$2" "s3://$bucket/bin/utsushi-probe.exe"
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "\$ErrorActionPreference = 'Stop'" \
+      "\$folder = 'C:\\Program Files\\utsushi-probe'; \$probe = \"\$folder\\utsushi-probe.exe\"" \
+      "New-Item -ItemType Directory -Force \$folder | Out-Null" \
+      "if (Get-Service UtsushiProbe -ErrorAction SilentlyContinue) { & \$probe service-uninstall | Out-Null }" \
+      "Read-S3Object -BucketName $bucket -Key bin/utsushi-probe.exe -File \$probe | Out-Null" \
+      "& \$probe service-install" "exit \$LASTEXITCODE"
+    ;;
+  rdp)
+    # Opens an RDP session as rdptester with FreeRDP and leaves it open.
+    # The client reads the password from Secrets Manager.
+    online "$(output LinuxInstanceId)"
+    ssm "$(output LinuxInstanceId)" AWS-RunShellScript \
+      "export HOME=/root DEBIAN_FRONTEND=noninteractive" \
+      "command -v xfreerdp3 >/dev/null || { apt-get update -q && apt-get install -yq xvfb freerdp3-x11; } > /var/log/install-freerdp.log 2>&1" \
+      "command -v aws >/dev/null || snap install aws-cli --classic" \
+      "pkill xfreerdp3 || true" \
+      "PW=\$(aws secretsmanager get-secret-value --secret-id $(output RdpSecret) --region $REGION --query SecretString --output text)" \
+      "nohup xvfb-run -a xfreerdp3 /v:$(output WindowsPrivateIp) /u:rdptester /p:\"\$PW\" /cert:ignore /size:1280x800 > /var/log/utsushi-rdp.log 2>&1 &" \
+      "sleep 25" \
+      "pgrep -x xfreerdp3 > /dev/null && echo 'RDP client is running' || { echo 'RDP client has ended'; tail -n 5 /var/log/utsushi-rdp.log; exit 1; }"
+    ;;
+  rdp-end) ssm "$(output LinuxInstanceId)" AWS-RunShellScript "pkill xfreerdp3 || true" ;;
   log) ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript "Get-Content C:\\ProgramData\\utsushi\\utsushi.log -Tail ${2:-60}" ;;
   *)
-    echo "usage: run.sh deploy | guacamole | windows <folder with the x64 build> | passwords | forward | log [lines] | destroy" >&2
+    echo "usage: run.sh deploy | guacamole | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc] | cad on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | destroy" >&2
     exit 2
     ;;
 esac
