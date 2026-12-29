@@ -21,5 +21,15 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [package.metadata.verus]
 verify = true
 
+# P4 stage 1: specifications without proofs, until stages 2 (typing), 3 (noted,
+# desk) and 4.
+[package.metadata.utsushi]
+proofs-pending-modules = [
+    "helper::noted",
+    "service::clips",
+    "service::desk",
+    "service::sas",
+]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }

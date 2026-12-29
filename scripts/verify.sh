@@ -44,27 +44,36 @@ for p in json.load(sys.stdin)["packages"]:
 # The Verus arguments that prove every module of package $1 but the pending ones.
 proved_modules() {
   cargo metadata --no-deps --format-version 1 --locked | python3 -c '
-import json, pathlib, sys
+import json, pathlib, re, sys
 p = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1])
 pending = p["metadata"]["utsushi"]["proofs-pending-modules"]
 src = pathlib.Path(p["manifest_path"]).parent / "src"
+files = list(src.rglob("*.rs"))
+# Unit tests and Kani harnesses are not in the build that Verus sees.
+unseen = {
+    name
+    for f in files
+    for name in re.findall(r"#\[cfg\([^\]]*\b(?:test|kani)\b[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub )?mod (\w+);", f.read_text())
+}
 modules = set()
-for f in src.rglob("*.rs"):
+for f in files:
     parts = f.relative_to(src).with_suffix("").parts
     if parts[-1] == "mod":
         parts = parts[:-1]
-    # Unit tests are not in the build that Verus sees.
-    if parts[-1] not in ("lib", "tests"):
+    if parts[-1] != "lib" and parts[-1] not in unseen:
         modules.add("::".join(parts))
 for m in pending:
     if m not in modules:
         sys.exit(f"proofs-pending-modules: no module {m} in {sys.argv[1]}")
-if "fn " in (src / "lib.rs").read_text():
+# Verus fails if it is told of a root without code; unit tests are none.
+if "fn " in (src / "lib.rs").read_text().split("#[cfg(test)]\nmod tests {")[0]:
     print("--verify-root")
 for m in sorted(modules):
-    # A mod.rs holds only declarations; Verus knows no module without code.
+    # Verus knows no module without code of its own: a file with nothing marked
+    # for it holds nothing to prove.
     f = src.joinpath(*m.split("::"))
-    if not f.with_suffix(".rs").exists() and "fn " not in (f / "mod.rs").read_text():
+    f = f.with_suffix(".rs") if f.with_suffix(".rs").exists() else f / "mod.rs"
+    if not re.search(r"verus!|#\[verus_", f.read_text()):
         continue
     if not any(m == q or m.startswith(q + "::") for q in pending):
         print("--verify-only-module", m, sep="\n")

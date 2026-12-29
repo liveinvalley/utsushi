@@ -6,7 +6,7 @@ Date: 2026-12-28, part 1 revised on 2026-12-29. Stage 1 has three pull requests;
 |---|---|---|
 | 1. Security review of the Ctrl+Alt+Del process | Architect | **Done**, approved with pull request #74. Way B decided on 2026-12-29; ADR-016, design §12.3 and §17 item 9 changed. |
 | 2. Keyboard tests on a Japanese keyboard | Implementer | **Done**, pull request #75 |
-| 3. Specifications | Implementer | Not started |
+| 3. Specifications | Implementer | **Done**, approved with pull request #76: [specifications.md](specifications.md) |
 
 # Part 1: security review
 
@@ -217,3 +217,68 @@ Open, for the proposals before part 3:
 - The Japanese keys on a server with a US keyboard; Kana lock.
 - Caps Lock read by the helper, and keys held across a desktop switch: to be measured.
 - `VK_IME_ON` had no effect in one session, and nobody knows why. It did not come back.
+
+# Part 3: specifications
+
+The formal text of every property of §4 is written, without proofs, and [specifications.md](specifications.md) maps the words to it. **Approved by the Owner on 2026-12-29; §1.1 there lists what goes beyond the decisions taken before.**
+
+## Decided by the Owner on 2026-12-29
+
+| Point | Decision |
+|---|---|
+| Japanese keys | Nothing for a language is built in. `keysym_overrides` maps them; the documentation has the sample |
+| Characters | Windows is asked whether the key types the character now. No fixed tables; `keyboard` is only `auto` |
+| Repeats | 50 ms, for entries with `repeat = false`; 80 ms in the extension of Guacamole |
+| Shortcuts with another state of Shift | Dropped, but for letters |
+| What a dead helper leaves down | Way G: the helper notes it |
+| Desktop switch | Nothing is released for it |
+| Ctrl+Alt+Del | Delete and Delete on the keypad, after the overrides; AltGr alone does not count |
+| Swapped mouse buttons | The helper swaps them back |
+| Extension of Guacamole | A repository of its own, in English; its switch keeps the client's IME in use |
+
+The measurements behind them are in [keyboard-tests.md](keyboard-tests.md), last part.
+
+## The points taken over from parts 1 and 2
+
+| Point | Settled |
+|---|---|
+| A shortcut that the helper drops is recorded in the service as held | Harmless now: the service records keys, the helper items. A dropped press has no item, so nothing is released (R-1) |
+| AltGr and the order of the rules | "The key types this character now" comes before the shortcut |
+| Who replaces the Japanese keys of scancode clients | The service, by an entry of the listener, never by itself |
+| Kana lock | `ToUnicodeEx` answers with it; no rule of its own |
+| 0xff25 | No entry built in; one line of the sample |
+
+## Trial bodies
+
+| Proved with a trial body | Not tried |
+|---|---|
+| `Noted::new`, `message`, `retry` (R-1, H-1, Z-1), with a simple body | `Noted::end` |
+| `Desk`: the state after each call meets `desk_ok` again (R-1 to R-3, Z-2). The bodies themselves were not written | The bodies of `Desk`; `keys`, `clipboard`, `clips`, `sas`, `input` |
+
+Specifications §11 says what the trial left out. The largest risk that remains is the body of `Noted::message` in stage 3: today's injector has some 3,000 lines of proof for the same task.
+
+## Also changed
+
+- **`scripts/verify.sh`** named modules to Verus that it does not know: tests, Kani harnesses and files without verified code. That showed only now, since `utsushi-ipc` and `utsushi-rfb` have pending modules for the first time. It no longer names them.
+- `utsushi-rfb` depends on `utsushi-ipc`, for the type of a key.
+- ADR-009 and ADR-010, design §4.1, §6, §9, §12 and §17, the P4 instruction (version 1.2) and os-constraints §3 follow the decisions.
+
+## Open, for later stages
+
+- Whether the state of the keyboard read right after a `SendInput` shows what it pressed (stage 4, in CI, first).
+- `GetAsyncKeyState` answers 0 when it fails, which looks like a key that is up. The helper opens the desktop with all rights, so the reasons that its page names should not occur; stage 4 tests it.
+- Each *provide* with a zlib stream of its own, with real clients (stage 6).
+
+## Reproduce
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+scripts/check-proof-escapes.sh
+scripts/check-verus-coverage.sh
+scripts/verify.sh
+```
+
+Windows is not covered in the container; the CI jobs build it.

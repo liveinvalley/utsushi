@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17; Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17, with §4.1, §6, §9, §12 and §17 amended on 2026-12-29 with P4 stage 1 ([docs/p4/specifications.md](p4/specifications.md)); Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -91,7 +91,7 @@ Why two processes: a service lives in Session 0 and cannot capture or inject inp
 | `utsushi-fb` | Rectangle algebra, damage tracking, scaling, pixel-format conversion, tile splitting, encoders | any | Kani, property tests |
 | `utsushi-ipc` | Shared-memory layout and reader, control-message codec | any | Verus, Kani (layout), fuzzing |
 | `utsushi-os` | Decisions about Windows calls, over a trusted interface (ADR-019) | any | Verus |
-| `utsushi-session` | Session registry model, binding evaluation, input arbiter | any | Verus, property tests |
+| `utsushi-session` | Session registry model, binding evaluation | any | Verus, property tests |
 | `utsushi-simd` | Optional AVX2/NEON versions of hot loops in `utsushi-fb` | x64/arm64 | Differential tests against scalar code |
 | `utsushi` | Service, tokio networking, wiring. The networking part (listeners, connections, frame source and input sink traits) has no Windows code and is tested on Linux with synthetic frames. | Windows (networking: any) | Integration tests |
 | `utsushi-helper` | Capture (DXGI, GDI), input injection, clipboard | Windows | Integration tests, hardware tests |
@@ -143,7 +143,7 @@ view_only   = false
 input       = "shared"                 # shared | exclusive | first
 shared_flag = "always_shared"          # always_shared | honor | refuse_exclusive
 max_clients = 8
-keyboard    = "auto"                   # auto | ja-jp | en-us
+keyboard    = "auto"                   # the only value; see also keysym_overrides (§12.1)
 
 [[listener]]
 name        = "overview"
@@ -256,7 +256,7 @@ Two anonymous pipes, one in each direction, handles inherited. Pipes from `Creat
 | Direction | Messages |
 |---|---|
 | helper → service | `Hello` (session id, back end), `Pong` (heartbeat counter), `Log`, `Arranged` (size of the frame, places of the outputs), `DesktopSwitched`, `BackendChanged`, `CursorShape`, `CursorPos`, `Clipboard`, `Error` |
-| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (a fixed key, or a character with the listener's `keyboard`), `Pointer`, `ConnectionClosed`, `Clipboard`, `ReleaseAllKeys`, `Shutdown` |
+| service → helper | `Section`, `Ping`, `StartCapture`, `StopCapture`, `RequestFull`, `Key` (a fixed key, or a character), `Pointer`, `ConnectionClosed`, `Clipboard` (in parts), `Shutdown` |
 
 Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-model/](p1/ipc-model/README.md) shows the deadlock each one removes):
 
@@ -292,18 +292,23 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 ### 12.1 Keyboard (ADR-009)
 
-RFB sends keysyms, not physical keys. Two paths:
+RFB sends keysyms, not physical keys. The service finds the key without a layout, in this order:
 
-- **QEMU Extended Key Event present** → inject the scancode as received.
-- **Keysym only** (Guacamole). First, in the service: the listener's overrides, the named keysyms, and the debounce of toggling keys. What is left is a character. The helper injects it
-  1. as Unicode (`KEYEVENTF_UNICODE`) on the `Winlogon` desktop, or if no layout can be read;
-  2. as a virtual key while Ctrl, Alt or Win is held (shortcuts);
-  3. as the key of the layout, if that key types the character in the present state of Shift, AltGr and Caps Lock. The IME needs keys: characters sent as Unicode are not taken as romaji ([keyboard-tests.md](p4/keyboard-tests.md));
-  4. else as Unicode. No modifier is ever pressed or released for a character.
+1. the listener's `keysym_overrides`;
+2. the scan code of a client with the QEMU Extended Key Event, as received;
+3. the named keys, which mean the same on every keyboard;
+4. what is left is a character.
 
-- With `keyboard = "auto"` the helper reads the layout that is active in the session when it injects. Fixed tables (`ja-jp`, `en-us`) are overrides.
+The helper injects a character
+
+1. as Unicode (`KEYEVENTF_UNICODE`) on the `Winlogon` desktop, or if no layout can be read;
+2. as the key of the layout, if that key types exactly this character now. The IME needs keys: characters sent as Unicode are not taken as romaji ([keyboard-tests.md](p4/keyboard-tests.md));
+3. as a shortcut while Ctrl, Alt or Win is held;
+4. else as Unicode. No modifier is ever pressed or released for a character.
+
+- The helper asks Windows for the layout, for the state of the keyboard and for what the key types, each time. There are no tables of layouts.
+- **Nothing for a language is built in.** Japanese keys work by the client's scan code or by an entry of `keysym_overrides`; the documentation has a sample. An entry with `repeat = false` is for a key that switches something: a press less than 50 ms after its last release is dropped.
 - The first part is a pure function in `utsushi-rfb`, the second one in `utsushi-os` (P4 instruction §3.1 compares the places).
-- The IME is switched with `VK_IME_ON` and `VK_IME_OFF`, which set a state and do not depend on the keyboard that Windows has.
 - Operating assumption: the IME of the server side is used. Text from an IME of the client arrives too, as characters without a key; the server's IME should be off then.
 
 ### 12.2 Input arbiter (ADR-010)
@@ -311,14 +316,15 @@ RFB sends keysyms, not physical keys. Two paths:
 One per session.
 
 - Counts, per key and per mouse button, which connections hold it down. A key is released in the OS when the last holder releases it or disconnects.
-- Whether a modifier is held is asked of the **session**, not of the sending client.
+- Whether Ctrl and Alt are held for Ctrl+Alt+Del is asked of the **session**, not of the sending client. For all else Windows is asked (§12.1).
 - A release that Windows refuses is tried again: before the next input, after a desktop switch, and every second while one is left. Refusals were seen at the moment a session leaves the console (P2, B), which is when a rebind releases.
-- What utsushi holds is released on: last holder leaving, desktop switch, rebind, helper restart. Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
+- What utsushi holds is released on: last holder leaving, loss of the right to operate, rebind, helper restart. Not on a desktop switch: Windows lets go of held keys then, and a release by the client later is harmless (measured in P4 stage 1).
+- The helper notes what it has down in memory that outlives it, before it presses. The next helper releases what is noted (P4 specifications §3). Only what utsushi pressed and has not released is released: a release with no press is still an input event, and the right button's opens a context menu (P2, [os-constraints.md](p2/os-constraints.md) F16).
 - `input` policy per listener: `shared` (everyone), `exclusive` (the last active client holds control for a short time), `first` (first connected client only). `view_only` listeners drop all input in the service.
 
 ### 12.3 Pointer, SAS, clipboard
 
-- Pointer: `SendInput` with absolute coordinates on the virtual desktop; scaled listeners are view-only, so no inverse scaling is needed.
+- Pointer: `SendInput` with absolute coordinates on the virtual desktop; if the user has swapped the buttons, the helper swaps them back, since `SendInput` swaps them; scaled listeners are view-only, so no inverse scaling is needed.
 - Cursor: sent with the Cursor pseudo-encoding; clients that cannot follow remote pointer movement get the cursor drawn into the frame.
 - Ctrl+Alt+Del (ADR-016). P0 showed that `SendSAS` from the service with an impersonated token does not reach an RDP session. Two paths:
   - **A user is signed in to the target session** (`WTSQueryUserToken` succeeds): the service starts a short-lived process `utsushi-helper sas` in that session with the user's token, after setting `TokenUIAccess` on it; the process calls `SendSAS(TRUE)` and exits. Works for the console (also when locked) and for RDP sessions (P0: A, B, C). The process is protected from other programs of the user by a descriptor that admits only SYSTEM, a raised integrity level, a start without a console and an error mode without error reporting (ADR-016, amended 2026-12-29).
@@ -458,8 +464,8 @@ New open items from P2:
 
 13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2). **Confirmed (P3):** two on A and B, three on C. Which job it is stays unknown.
 14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test (check 9); the helper logs a warning with both values if they are not those of DXGI. **Confirmed (P3)** for 100 % beside 150 % (A), with the second monitor on the right and on the left. Not seen: an output with a `top` other than 0.
-15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter.
-16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter.
+15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter. **Answered (P4 stage 1):** it does, both ways (C). The helper swaps them back (§12.3).
+16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter. **Answered (P4 stage 1); design changed:** the helper notes what it has down in memory that outlives it, and the next helper releases exactly that (§12.2, way G of the [P4 specifications](p4/specifications.md) §3).
 
 New open items from P3:
 

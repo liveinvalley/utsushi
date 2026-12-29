@@ -2,10 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clipboard;
 pub mod des;
 pub mod failure;
 pub mod guess;
 pub mod handshake;
+pub mod keys;
 pub mod messages;
 pub mod parse;
 pub mod serialize;

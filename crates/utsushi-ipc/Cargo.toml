@@ -18,5 +18,9 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [package.metadata.verus]
 verify = true
 
+# P4 stage 1: specifications without proofs, until stage 3.
+[package.metadata.utsushi]
+proofs-pending-modules = ["input"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)", "cfg(fuzzing)"] }
