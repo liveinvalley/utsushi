@@ -17,17 +17,19 @@
 //!   UIAccess program that ships with Windows, it serves M3 (is the flag
 //!   reachable at all).
 
+use core::ffi::c_void;
 use std::time::Duration;
 
 use serde_json::json;
+use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
-    TokenUIAccess,
+    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
+    TokenPrimary, TokenUIAccess, TokenUser,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
@@ -36,12 +38,37 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::System::Threading::*;
-use windows::core::{HSTRING, PWSTR, w};
+use windows::core::{HRESULT, HSTRING, PWSTR, w};
 
-use super::error::{Api, Res, name};
+use super::error::{Api, ApiError, Res, name};
 use super::launch;
 use super::log::Log;
 use super::token_information;
+
+/// `NtQuerySystemInformation`'s `SystemExtendedHandleInformation`.
+const SYSTEM_EXTENDED_HANDLE_INFORMATION: i32 = 64;
+/// The buffer was too small; try again with a bigger one.
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+
+/// Header of `SYSTEM_HANDLE_INFORMATION_EX`. The entries follow it.
+#[repr(C)]
+struct HandleHeader {
+    number_of_handles: usize,
+    reserved: usize,
+}
+
+/// One `SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX`: a handle, somewhere in the system.
+#[repr(C)]
+struct HandleEntry {
+    object: *mut c_void,
+    unique_process_id: usize,
+    handle_value: usize,
+    granted_access: u32,
+    creator_back_trace_index: u16,
+    object_type_index: u16,
+    handle_attributes: u32,
+    reserved: u32,
+}
 
 /// `protect-target`: start the target in `session`. `protected` adds the
 /// SYSTEM-only descriptor and the UIAccess flag; `suspended` keeps it suspended
@@ -303,5 +330,161 @@ fn first_thread(pid: u32) -> Res<Option<u32>> {
         }
         let _ = CloseHandle(snapshot);
         Ok(None)
+    }
+}
+
+/// `handle-sweep`: who, other than SYSTEM, holds a handle to the process at
+/// `pid`. It confirms that the console host (protection 3) and error reporting
+/// (protection 4) leave no handle to the target in a user-context process.
+/// Read-only: it enumerates the system handle table and reports; it opens no
+/// handle for write and copies nothing. Run it as LocalSystem, so it can open
+/// the target to learn its kernel object address even behind the descriptor.
+pub(super) fn handle_sweep(log: &Log, pid: u32) -> Res<()> {
+    // SAFETY: each call is documented below; every handle is closed, and the
+    // table is read only while its buffer is alive.
+    unsafe {
+        let own = GetCurrentProcessId();
+        // Open the target so that our own handle to it is in the snapshot; its
+        // entry gives the kernel object address to match the others against.
+        let target = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => handle,
+            Err(e) => {
+                log.write(
+                    "handle_sweep",
+                    json!({ "pid": pid, "located": false, "open_error": name(e.code()) }),
+                );
+                return Ok(());
+            }
+        };
+
+        let mut bytes = 1usize << 20;
+        let buffer = loop {
+            let mut buffer = vec![0u64; bytes / 8];
+            let mut needed = 0u32;
+            let status = NtQuerySystemInformation(
+                SYSTEM_INFORMATION_CLASS(SYSTEM_EXTENDED_HANDLE_INFORMATION),
+                buffer.as_mut_ptr().cast::<c_void>(),
+                (buffer.len() * 8) as u32,
+                &mut needed,
+            );
+            if status.0 == STATUS_INFO_LENGTH_MISMATCH {
+                bytes = (needed as usize).max(bytes * 2);
+                continue;
+            }
+            if status.0 < 0 {
+                let _ = CloseHandle(target);
+                return Err(ApiError {
+                    function: "NtQuerySystemInformation",
+                    code: HRESULT(status.0),
+                });
+            }
+            break buffer;
+        };
+
+        let header = &*buffer.as_ptr().cast::<HandleHeader>();
+        let count = header.number_of_handles;
+        let entries = std::slice::from_raw_parts(
+            buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(size_of::<HandleHeader>())
+                .cast::<HandleEntry>(),
+            count,
+        );
+
+        let object = entries
+            .iter()
+            .find(|e| e.unique_process_id == own as usize && e.handle_value == target.0 as usize)
+            .map(|e| e.object as usize);
+        let _ = CloseHandle(target);
+        let Some(object) = object else {
+            // Our own handle was not found: without the object address the
+            // sweep cannot run. This happens if the open above was refused.
+            log.write(
+                "handle_sweep",
+                json!({ "pid": pid, "located": false, "handles": count }),
+            );
+            return Ok(());
+        };
+
+        let mut holders = Vec::new();
+        for e in entries {
+            if e.object as usize == object && e.unique_process_id != own as usize {
+                let holder = e.unique_process_id as u32;
+                let (image, sid) = describe_holder(holder);
+                let system = sid.as_deref() == Some("S-1-5-18");
+                holders.push(json!({
+                    "pid": holder,
+                    "image": image,
+                    "sid": sid,
+                    "system": system,
+                    "granted_access": format!("{:#X}", e.granted_access),
+                }));
+            }
+        }
+        let non_system = holders
+            .iter()
+            .filter(|h| h["system"] != json!(true))
+            .count();
+        log.write(
+            "handle_sweep",
+            json!({
+                "pid": pid,
+                "located": true,
+                "object": format!("{object:#X}"),
+                "handles": count,
+                "holders": holders,
+                "non_system_holders": non_system,
+            }),
+        );
+        Ok(())
+    }
+}
+
+/// The image path and the user SID of the process at `pid`, as far as they can
+/// be read. Opens for query only; closes at once.
+fn describe_holder(pid: u32) -> (Option<String>, Option<String>) {
+    // SAFETY: the handles are closed before returning; the buffers outlive
+    // their calls.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return (None, None);
+        };
+        let mut buffer = vec![0u16; 260];
+        let mut size = buffer.len() as u32;
+        let image = match QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        ) {
+            Ok(()) => Some(String::from_utf16_lossy(&buffer[..size as usize])),
+            Err(_) => None,
+        };
+        let mut token = HANDLE::default();
+        let sid = if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok() {
+            let sid = sid_string(token);
+            let _ = CloseHandle(token);
+            sid
+        } else {
+            None
+        };
+        let _ = CloseHandle(process);
+        (image, sid)
+    }
+}
+
+/// The user SID of `token` as a string, if it can be read.
+fn sid_string(token: HANDLE) -> Option<String> {
+    let buffer = token_information(token, TokenUser).ok()?;
+    // SAFETY: the buffer holds a TOKEN_USER with a valid SID; the string is
+    // freed before returning.
+    unsafe {
+        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let string = String::from_utf16_lossy(text.as_wide());
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        Some(string)
     }
 }

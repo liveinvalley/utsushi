@@ -50,6 +50,8 @@ usage: utsushi-probe <subcommand> [options]
                              --detach: do not wait for the end)
   access-check --pid <pid>   P4 review: whether the process can be opened, and
                              its token reached, with each dangerous right
+  handle-sweep --pid <pid>   P4 review: who other than SYSTEM holds a handle to
+                             the process (LocalSystem; start through the service)
   hold [--duration <s>]      the target of protect-target; waits (internal)
   service-install | service-uninstall                                  (administrator)
 
@@ -102,7 +104,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "launch" => &["--session", "--delay", "--as-user", "--detach", "--"],
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
         "protect-target" => &["--session", "--duration", "--unprotected", "--suspended"],
-        "access-check" => &["--pid"],
+        "access-check" | "handle-sweep" => &["--pid"],
         "hold" => &["--duration"],
         "desktop-check" => &["--escape", "--delay"],
         "lock" | "uac-prompt" => &["--delay"],
@@ -169,8 +171,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     {
         return Err(format!("{} needs --session", options.command));
     }
-    if options.command == "access-check" && options.pid.is_none() {
-        return Err("access-check needs --pid".into());
+    if matches!(options.command.as_str(), "access-check" | "handle-sweep") && options.pid.is_none()
+    {
+        return Err(format!("{} needs --pid", options.command));
     }
     if !matches!(
         options.token.as_str(),
@@ -249,6 +252,7 @@ pub fn main() -> ExitCode {
         }
         "input-test" => input::run(&log),
         "access-check" => access::access_check(&log, options.pid.expect("checked by parse")),
+        "handle-sweep" => access::handle_sweep(&log, options.pid.expect("checked by parse")),
         "hold" => access::hold(&log, options.duration),
         "lock" => {
             std::thread::sleep(options.delay);
@@ -295,6 +299,13 @@ fn service_action(log: &Log, args: &[String], stop: HANDLE) -> bool {
         {
             in_session(log, &options, Some(stop))
         }
+        // No session to resolve; it needs only LocalSystem, which the service is.
+        Ok(options) if options.command == "handle-sweep" => log
+            .check(access::handle_sweep(
+                log,
+                options.pid.expect("checked by parse"),
+            ))
+            .is_some(),
         Ok(options) => {
             log.write(
                 "bad_arguments",
