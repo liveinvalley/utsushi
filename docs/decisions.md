@@ -316,7 +316,7 @@ Reason: in P1 stage 2 the approved Kani harness for F-3 did not fit in 10 GB of 
 
 ## ADR-016: Ctrl+Alt+Del through a short-lived process in the target session
 
-Status: Accepted (2026-12-10), subject to the security review named below.
+Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the process gets four protections.
 
 **Context.** The design assumed that `SendSAS` called by the service while impersonating a token of the target session reaches that session. P0 tested eleven ways to call it on the console (CI, A, B, C) and three in RDP sessions (B, C):
 
@@ -333,7 +333,20 @@ Status: Accepted (2026-12-10), subject to the security review named below.
 3. Anything else (an RDP session at its logon screen): no SAS; logged.
 4. The product requires `SoftwareSASGeneration` = 3. The service checks it at start and warns. Whether the installer sets it is decided in P6 with the Owner.
 
-**Consequences.** One more process start per Ctrl+Alt+Del, a few tens of milliseconds. The SAS path depends on a behaviour Microsoft does not document (UIAccess on an impersonated or primary token deciding the "application" case); P4 keeps the P0 comparison as an integration test so that a Windows update that changes it is noticed. A user-owned process holds the UIAccess flag for its short life. **Before P4 implements this,** the Architect reviews what other processes of the same user can do to such a process during that time (handle access, injection, window messages), and records the result here.
+**Consequences.** One more process start per Ctrl+Alt+Del, a few tens of milliseconds. The SAS path depends on a behaviour Microsoft does not document (UIAccess on an impersonated or primary token deciding the "application" case); P4 keeps the P0 comparison as an integration test so that a Windows update that changes it is noticed. A user-owned process holds the UIAccess flag for its short life. The security review of P4 stage 1 looked at what other processes of the same user can do to it; the amendment below is the result.
+
+**Amendment (2026-12-29), after the security review** ([P4 stage 1 report](p4/stage-1-report.md), part 1). Without protection, any program of the user can open the process, write to it and reach its token (measured on Server 2025). With the flag it could operate an elevated window on the user's desktop. So the service starts the process of decision 1 with all of these, on the console and in RDP sessions alike:
+
+1. A security descriptor for the process and its thread, given at creation, with SYSTEM as owner and access for SYSTEM only.
+2. An integrity level above that of the user's programs (that of the user plus 16), and the start policy that disables extension points.
+3. No console (`DETACHED_PROCESS`).
+4. The error mode `SEM_NOGPFAULTERRORBOX`, inherited from the service, so that a crash does not bring in error reporting, which runs as the user.
+
+With all four, every open that was tried from the user's side was refused, and `SendSAS(TRUE)` worked on the console, on the locked console and in an unlocked RDP session. Not measured: hooks (closed by 2, by the documentation), what a copied token can be used for, and a locked RDP session, which P4 stage 6 tests.
+
+By the documentation, `SendSAS` accepts an application only with User Account Control turned on, so decision 1 is not expected to work with it off (not measured); the check at start warns of it as well.
+
+Also considered: `SendSAS(FALSE)` by the service for the console in every state, and the process for RDP sessions only. It works, also on a locked console, and creates no process with the flag in the default configuration. Not chosen: a user can reach the token of a UIAccess program of Windows anyway (measured with `osk.exe`), and one way for both is simpler and is the one that CI, which has only a console, can test.
 
 **Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
 

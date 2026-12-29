@@ -53,7 +53,7 @@ fn token_for(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
 }
 
 /// A copy of the token of the user signed in to `session`.
-pub(super) fn user_token(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
+fn user_token(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
     let (mut token, mut copy) = (HANDLE::default(), HANDLE::default());
     // SAFETY: the pointers are valid for each call.
     unsafe {
@@ -74,7 +74,7 @@ pub(super) fn user_token(session: u32, kind: TOKEN_TYPE) -> Res<HANDLE> {
 }
 
 /// Sets the UIAccess flag of `token`. Needs the TCB privilege of LocalSystem.
-pub(super) fn set_ui_access(token: HANDLE) -> Res<()> {
+fn set_ui_access(token: HANDLE) -> Res<()> {
     let on = 1u32;
     // SAFETY: the pointer and size describe `on`.
     unsafe {
@@ -181,7 +181,7 @@ pub fn launch(
 }
 
 /// Quotes one argument the way the Microsoft C runtime parses it.
-pub(super) fn quote(arg: &str) -> String {
+fn quote(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_owned();
     }

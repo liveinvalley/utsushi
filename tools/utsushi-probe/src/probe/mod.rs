@@ -1,6 +1,5 @@
 #![cfg(windows)]
 
-mod access;
 mod desktop;
 mod dup;
 mod dxgi;
@@ -48,11 +47,6 @@ usage: utsushi-probe <subcommand> [options]
   launch --session <id|console|rdp> [--delay <s>] [--as-user] [--detach] -- <subcommand...>
                              (LocalSystem only; --as-user: as the signed-in user;
                              --detach: do not wait for the end)
-  access-check --pid <pid>   P4 review: whether the process can be opened, and
-                             its token reached, with each dangerous right
-  handle-sweep --pid <pid>   P4 review: who other than SYSTEM holds a handle to
-                             the process (LocalSystem; start through the service)
-  hold [--sas] [--duration <s>]      the target of protect-target; waits (internal)
   service-install | service-uninstall                                  (administrator)
 
 Start arguments of the service UtsushiProbe:
@@ -60,10 +54,6 @@ Start arguments of the service UtsushiProbe:
   sas --session <id|console|rdp> [--delay <s>] [--exit-now]
       [--token <none|system|user|caller|caller-user|winlogon|explorer|
                system-ui|user-ui|helper|helper-user>]
-  protect-target --session <id|console|rdp> [--duration <s>] [--sas] [--suspended]
-      [--protect <none|all|descriptor,integrity,policy,error-mode>]
-      P4 review: starts the target, by default with all protections (none: way A;
-      --sas: it calls SendSAS(TRUE); --suspended: to check the creation window)
 
 Every subcommand also takes --label <text>, which is written to the log.
 Logs: %ProgramData%\\utsushi-probe";
@@ -87,10 +77,6 @@ struct Options {
     pipe: Option<String>,
     as_user: bool,
     detach: bool,
-    protections: access::Protections,
-    sas: bool,
-    suspended: bool,
-    pid: Option<u32>,
     /// Everything after `--`.
     child: Vec<String>,
 }
@@ -105,15 +91,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
         "gdi" => &["--duration", "--snap"],
         "launch" => &["--session", "--delay", "--as-user", "--detach", "--"],
         "sas" => &["--session", "--delay", "--token", "--exit-now"],
-        "protect-target" => &[
-            "--session",
-            "--duration",
-            "--protect",
-            "--sas",
-            "--suspended",
-        ],
-        "access-check" | "handle-sweep" => &["--pid"],
-        "hold" => &["--duration", "--sas"],
         "desktop-check" => &["--escape", "--delay"],
         "lock" | "uac-prompt" => &["--delay"],
         "pipe-client" => &["--pipe"],
@@ -135,10 +112,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
         pipe: None,
         as_user: false,
         detach: false,
-        protections: access::Protections::ALL,
-        sas: false,
-        suspended: false,
-        pid: None,
         child: Vec::new(),
     };
     while let Some(option) = args.next() {
@@ -167,23 +140,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--pipe" => options.pipe = Some(value()?),
             "--as-user" => options.as_user = true,
             "--detach" => options.detach = true,
-            "--protect" => options.protections = access::Protections::parse(&value()?)?,
-            "--sas" => options.sas = true,
-            "--suspended" => options.suspended = true,
-            "--pid" => options.pid = Some(number(value()?)?),
             _ => options.child = args.by_ref().collect(),
         }
     }
-    if matches!(
-        options.command.as_str(),
-        "launch" | "sas" | "protect-target"
-    ) && options.session.is_none()
-    {
+    if matches!(options.command.as_str(), "launch" | "sas") && options.session.is_none() {
         return Err(format!("{} needs --session", options.command));
-    }
-    if matches!(options.command.as_str(), "access-check" | "handle-sweep") && options.pid.is_none()
-    {
-        return Err(format!("{} needs --pid", options.command));
     }
     if !matches!(
         options.token.as_str(),
@@ -204,7 +165,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     if options.command == "launch" {
         // Report mistakes here: the child has no console.
         let child = parse(&options.child)?;
-        if matches!(child.command.as_str(), "launch" | "sas" | "protect-target")
+        if matches!(child.command.as_str(), "launch" | "sas")
             || child.command.starts_with("service")
         {
             return Err(format!("cannot launch {}", child.command));
@@ -261,9 +222,6 @@ pub fn main() -> ExitCode {
             Ok(())
         }
         "input-test" => input::run(&log),
-        "access-check" => access::access_check(&log, options.pid.expect("checked by parse")),
-        "handle-sweep" => access::handle_sweep(&log, options.pid.expect("checked by parse")),
-        "hold" => access::hold(&log, options.sas, options.duration),
         "lock" => {
             std::thread::sleep(options.delay);
             launch::lock()
@@ -277,7 +235,7 @@ pub fn main() -> ExitCode {
         "service-install" => service::install(&log),
         "service-uninstall" => service::uninstall(&log),
         "service" => service::run(),
-        "launch" | "protect-target" => {
+        "launch" => {
             let ok = in_session(&log, &options, None);
             return finish(&log, ok);
         }
@@ -301,21 +259,9 @@ fn finish(log: &Log, ok: bool) -> ExitCode {
 /// The action of one service run.
 fn service_action(log: &Log, args: &[String], stop: HANDLE) -> bool {
     match parse(args) {
-        Ok(options)
-            if matches!(
-                options.command.as_str(),
-                "launch" | "sas" | "protect-target"
-            ) =>
-        {
+        Ok(options) if matches!(options.command.as_str(), "launch" | "sas") => {
             in_session(log, &options, Some(stop))
         }
-        // No session to resolve; it needs only LocalSystem, which the service is.
-        Ok(options) if options.command == "handle-sweep" => log
-            .check(access::handle_sweep(
-                log,
-                options.pid.expect("checked by parse"),
-            ))
-            .is_some(),
         Ok(options) => {
             log.write(
                 "bad_arguments",
@@ -361,15 +307,6 @@ fn in_session(log: &Log, options: &Options, stop: Option<HANDLE>) -> bool {
     );
     let result = if options.command == "sas" {
         launch::sas(log, session, &options.token, options.exit_now)
-    } else if options.command == "protect-target" {
-        access::protect_target(
-            log,
-            session,
-            options.protections,
-            options.sas,
-            options.suspended,
-            options.duration,
-        )
     } else {
         let user = options.as_user;
         launch::launch(
@@ -503,7 +440,7 @@ fn account() -> Res<(String, String)> {
 }
 
 /// Returns `u64`s, so that the data is aligned for the structure inside.
-pub(super) fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Res<Vec<u64>> {
+fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Res<Vec<u64>> {
     let mut buffer = vec![0u64; 64];
     let mut used = 0;
     let size = size_of_val(&buffer[..]) as u32;
@@ -561,7 +498,6 @@ mod tests {
             "launch --session 1",
             "launch --session 1 -- sas --session 1",
             "launch --session 1 -- dup --typo",
-            "protect-target --session 1 --protect descriptor,typo",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }
