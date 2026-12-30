@@ -963,6 +963,12 @@ async fn unlock_by_password(client: &mut Client, log_path: &Path) {
     ctrl_alt_del(client).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(switches(log_path, "Default"), unlocked - 1, "not locked");
+    if cfg!(target_arch = "aarch64") {
+        // Windows 11 has tried another password by itself there, and shows that
+        // it was wrong. Enter is for its button.
+        tap(client, 0xff0d).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
     for c in PASSWORD.chars() {
         let shift = c.is_ascii_uppercase() || ":@#_~".contains(c);
         if shift {

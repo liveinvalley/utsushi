@@ -36,7 +36,7 @@ What was tried with the whole helper at the High level, by the product:
 | Sees a mark behind another format | No | Yes | Yes |
 | Shows the Ctrl+Alt+Del screen | Yes | Yes | Yes |
 | Input reaches that screen | Yes | **No, and no call says so** | Yes |
-| Unlocks by password (Server 2025) | Yes | Not tried | Yes |
+| Unlocks by password (Server 2025, Windows 11 arm64) | Yes (Server 2025) | Not tried | Yes |
 
 The decision, all other ways and why they were not taken are in [ADR-021](../decisions.md). The way back, if stage 6 finds a fault, is a process of its own for the clipboard.
 
@@ -92,7 +92,7 @@ A start in CI (first helper of the test): `CreateProcessAsUserW` 1.3 ms on x64 a
 
 On the arm64 runner a page of Windows, "Microsoft account", covers the screen. The test ends that process, on a runner only.
 
-**Not explained**: on Server 2022 the unlock by password did not work in a trial, neither with the old rights nor with the new ones (two runs each). CI and the platforms of stage 6 do not have this version. The Ctrl+Alt+Del screen and Escape worked there.
+**Not explained**: on Server 2022 the unlock by password did not work in a trial, neither with the old rights nor with the new ones (two runs each). The likely cause is the test: on the arm64 runner a message about a wrong password has to be closed first, and there it looked the same. CI and the platforms of stage 6 do not have this version. The Ctrl+Alt+Del screen and Escape worked there.
 
 ## Hardware only
 
