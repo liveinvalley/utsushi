@@ -249,7 +249,7 @@ Listeners do not affect each other. Any input of a client counts, a movement of 
 | Nobody is, and it is an RDP session; or not in the reading | None; logged |
 | One runs there already | Dropped; logged |
 
-- The process is created suspended, put into a job of its own, then resumed. It gets no handle. The five protections of ADR-016 are part of `create_sas`.
+- The process is created suspended, put into a job of its own, checked (T-3), then resumed. One that fails the check is ended without having run. It gets no handle. The five protections of ADR-016 are part of `create_sas`.
 - `Running::step` ends it at the first step of the supervisor after 5 s, and tells the supervisor how long it may wait.
 - **`turn` is one round of the supervisor thread**: a step of `Supervisor`, then one request or one exit, then `Running::step`. It is proved that it keeps what both need, and that nothing is started once the service stops. A request ends the wait of the supervisor early.
 - **In the L-properties** it appears in L-3 only: nothing is inheritable while it is created. L-1 and L-2 are said for it anew in `SasOs` (`confine_sas`, `resume_sas`). The others speak of helpers and their sections; it is none and does not count for them. Its job ends it when the service ends.
@@ -347,6 +347,7 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 | Z-2 | `capturing` in `desk_ok` |
 | T-1 | `t1_may_start`, `t1_may_call`; `Running::request`, `step` |
 | T-2 | `t2_may_get`; `Clips::text_for`; `Desk::may_operate` |
+| T-3 | `checked` in `SasProcess`; `resume_sas`, `sas_ok` |
 | P-1 to P-6 | `next_message`, `Stream::receive` |
 | X-1 | `Unpack::step`, `unpack_text` |
 | X-2 | `Peer::changed`, `requested`, `encodings` |

@@ -5,54 +5,34 @@
 //! [`SasOs`]: utsushi_os::service::sas::SasOs
 
 use std::io;
-use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
 use tracing::{info, warn};
 use utsushi_os::service::sas::SasNews;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Security::{
-    DuplicateTokenEx, SecurityIdentification, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
-};
+use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessAsUserW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, GetExitCodeProcess, GetProcessMitigationPolicy, INFINITE,
-    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION, ProcessSignaturePolicy,
-    STARTUPINFOEXW, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, ProcessSignaturePolicy, WaitForSingleObject,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
+use windows::core::{BOOL, PCWSTR, s, w};
 
 use super::handle::{Handle, at};
-use super::spawn::{Attribute, Descriptor, Job, Process, wide};
+use super::launch::{self, Checked, Created};
+use super::spawn::Job;
 use super::supervisor::Notice;
-use super::token;
-
-/// `PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON` of
-/// `winbase.h`: no hooks, no `AppInit_DLLs`, no input method of others. The
-/// `windows` crate does not have it.
-const NO_EXTENSION_POINTS: u64 = 1 << 32;
-
-/// `PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON`:
-/// Windows loads only DLLs that Microsoft has signed. The process runs in the
-/// user's logon session, so the user has a say in where its DLLs come from.
-const ONLY_MICROSOFT_DLLS: u64 = 1 << 44;
-
-/// So far above the integrity level of the user's programs.
-const ABOVE_THE_USER: u32 = 16;
 
 /// `SendSAS`. It reports no error; `Err`: it could not be called. The library is
 /// loaded here, from the system directory only, so that no other process than the
 /// two that need it has it.
 pub fn send(as_user: bool) -> io::Result<()> {
-    if as_user && !only_microsoft_dlls()? {
+    // The service has looked at this too, before it let the process run.
+    // SAFETY: the pseudo handle of this process.
+    if as_user && !launch::has_policy(unsafe { GetCurrentProcess() }, ProcessSignaturePolicy)? {
         return Err(io::Error::other("started without the policy for DLLs"));
     }
     // SAFETY: a system library, which stays loaded; the names are constants.
@@ -69,26 +49,6 @@ pub fn send(as_user: bool) -> io::Result<()> {
     // SAFETY: as documented; no pointers.
     unsafe { send(as_user.into()) };
     Ok(())
-}
-
-/// Whether this process loads only DLLs that Microsoft has signed (ADR-016,
-/// protection 5).
-fn only_microsoft_dlls() -> io::Result<bool> {
-    // `PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY`: `MicrosoftSignedOnly` is the
-    // lowest bit.
-    let mut flags = 0u32;
-    // SAFETY: the pointer and the size describe `flags`, which is as large as the
-    // structure.
-    unsafe {
-        GetProcessMitigationPolicy(
-            GetCurrentProcess(),
-            ProcessSignaturePolicy,
-            (&raw mut flags).cast(),
-            size_of_val(&flags),
-        )
-    }
-    .map_err(at("GetProcessMitigationPolicy"))?;
-    Ok(flags & 1 != 0)
 }
 
 /// A value of the policy of the machine; `None` if it is not set.
@@ -140,100 +100,44 @@ pub fn no_error_reporting() {
     }
 }
 
-/// The token of the user of `session`, with the UIAccess flag and the integrity
-/// level raised (protection 2).
-pub fn user_token(session: u32) -> io::Result<Handle> {
-    let mut users = HANDLE::default();
-    // SAFETY: the out pointer is valid for the call.
-    unsafe { WTSQueryUserToken(session, &mut users) }.map_err(at("WTSQueryUserToken"))?;
-    // SAFETY: just opened, owned by nothing else.
-    let users = unsafe { Handle::own(users) };
-    let mut token = HANDLE::default();
-    // SAFETY: the out pointer is valid for the call.
-    unsafe {
-        DuplicateTokenEx(
-            users.raw(),
-            TOKEN_ASSIGN_PRIMARY
-                | TOKEN_DUPLICATE
-                | TOKEN_QUERY
-                | TOKEN_ADJUST_DEFAULT
-                | TOKEN_ADJUST_SESSIONID,
-            None,
-            SecurityIdentification,
-            TokenPrimary,
-            &mut token,
-        )
-    }
-    .map_err(at("DuplicateTokenEx"))?;
-    // SAFETY: just created, owned by nothing else.
-    let token = unsafe { Handle::own(token) };
-    // For the threads that the process starts itself (protection 1).
-    token::set_default_access(&token, &Descriptor::owner_reads()?)?;
-    token::change_level(&token, |level| level + ABOVE_THE_USER)?;
-    token::allow_ui_access(&token)?;
-    Ok(token)
-}
-
-/// Creates `utsushi-helper sas`, suspended, with this token of
-/// [`user_token`]. It inherits no handle.
-pub fn create_suspended(exe: &Path, token: &Handle) -> io::Result<Process> {
-    let descriptor = Descriptor::only_system()?;
-    let attributes = descriptor.attributes();
-    let mitigation = Attribute::new(
-        PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-        &[NO_EXTENSION_POINTS | ONLY_MICROSOFT_DLLS],
-    )?;
-    let app = wide(exe.as_os_str());
-    let mut command_line: Vec<u16> = format!("\"{}\" sas\0", exe.display())
-        .encode_utf16()
-        .collect();
-    let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
-    let directory = exe.parent().map(|d| wide(d.as_os_str()));
-    let mut startup = STARTUPINFOEXW::default();
-    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
-    startup.lpAttributeList = mitigation.list();
-    let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: every pointer is valid for the call: the strings are
-    // NUL-terminated buffers that outlive it, as do the descriptor and the
-    // attribute list; `startup` is a complete STARTUPINFOEXW, and `info` is an
-    // out parameter.
-    unsafe {
-        CreateProcessAsUserW(
-            Some(token.raw()),
-            PCWSTR(app.as_ptr()),
-            Some(PWSTR(command_line.as_mut_ptr())),
-            Some(&attributes),
-            Some(&attributes),
-            false,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS,
-            None,
-            directory
-                .as_ref()
-                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-            &startup.StartupInfo,
-            &mut info,
-        )
-    }
-    .map_err(at("CreateProcessAsUserW"))?;
-    // SAFETY: CreateProcessAsUserW returned both handles to this process, and
-    // nothing else owns them.
-    Ok(unsafe { Process::own(0, &info) })
-}
-
 /// The process of one session, from its creation until its exit is reported.
 pub struct Started {
     pub session: u32,
-    pub process: Process,
+    pub process: Arc<Handle>,
     pub job: Option<Job>,
+    /// Until it is checked.
+    pub created: Option<Created>,
+    /// Until it is resumed.
+    pub checked: Option<Checked>,
     /// It has run.
     pub resumed: bool,
 }
 
 impl Started {
+    pub fn new(session: u32, created: Created) -> Self {
+        Self {
+            session,
+            process: Arc::clone(&created.process),
+            job: None,
+            created: Some(created),
+            checked: None,
+            resumed: false,
+        }
+    }
+
+    /// Reads from Windows what protects it.
+    pub fn check(&mut self) -> io::Result<()> {
+        let created = self.created.take();
+        let created = created.ok_or_else(|| io::Error::other("checked before"))?;
+        self.checked = Some(created.check()?);
+        Ok(())
+    }
+
     /// Lets it run. Its exit is reported from then on; if this fails, never.
     pub fn resume(&mut self, report: mpsc::Sender<Notice>) -> io::Result<()> {
-        let (session, process) = (self.session, Arc::clone(&self.process.handle));
+        let checked = self.checked.take();
+        let checked = checked.ok_or_else(|| io::Error::other("not checked"))?;
+        let (session, process) = (self.session, Arc::clone(&self.process));
         let (runs, waits) = mpsc::channel::<()>();
         // Before it runs: without the thread nobody would see the exit.
         thread::Builder::new()
@@ -244,7 +148,7 @@ impl Started {
                     let _ = report.send(Notice::Sas(SasNews::Exited { session }));
                 }
             })?;
-        self.process.resume()?;
+        checked.resume()?;
         self.resumed = true;
         let _ = runs.send(());
         Ok(())

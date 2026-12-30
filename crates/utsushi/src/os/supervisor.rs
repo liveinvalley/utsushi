@@ -30,6 +30,7 @@ use utsushi_os::service::supervisor::Supervisor;
 use utsushi_session::reading::{MAX_HELPERS, Reading};
 
 use super::handle::{Handle, os_error, set_inheritable};
+use super::launch::{self, HelperToken, UserToken};
 use super::link::{self, Spawned, Started, WinLink};
 use super::sas;
 use super::sessions::{console, list, protocol};
@@ -275,7 +276,7 @@ fn seconds(t: Millis) -> u64 {
 }
 
 impl ServiceOs for WinOs {
-    type Token = Handle;
+    type Token = HelperToken;
     type Handle = Handle;
     type Job = Job;
     type Process = Process;
@@ -406,10 +407,10 @@ impl ServiceOs for WinOs {
         drop(handle);
     }
 
-    fn session_token(&mut self, session: u32) -> Result<Handle, OsError> {
+    fn session_token(&mut self, session: u32) -> Result<HelperToken, OsError> {
         self.failures.starts_in(session);
         let start = Instant::now();
-        let token = spawn::session_token(session);
+        let token = HelperToken::of_session(session);
         self.start.token = start.elapsed();
         self.noted(token)
     }
@@ -424,7 +425,7 @@ impl ServiceOs for WinOs {
     fn create_suspended(
         &mut self,
         id: u64,
-        token: &Handle,
+        token: &HelperToken,
         mutex: &Handle,
         event: &Handle,
         reads: &Handle,
@@ -587,34 +588,34 @@ impl ServiceOs for WinOs {
 }
 
 impl SasOs for WinOs {
-    type UserToken = (u32, Handle);
+    type UserToken = (u32, UserToken);
 
-    fn user_token(&mut self, session: u32) -> Result<(u32, Handle), OsError> {
-        let token = sas::user_token(session);
+    fn user_token(&mut self, session: u32) -> Result<(u32, UserToken), OsError> {
+        let token = UserToken::of_session(session);
         Ok((session, self.noted_sas(token)?))
     }
 
-    fn create_sas(&mut self, token: &(u32, Handle), _reading: &Reading) -> Result<(), OsError> {
+    fn create_sas(&mut self, token: &(u32, UserToken), _reading: &Reading) -> Result<(), OsError> {
         let (session, token) = token;
-        let created = sas::create_suspended(&self.exe, token);
-        let process = self.noted_sas(created)?;
-        self.sas.push(sas::Started {
-            session: *session,
-            process,
-            job: None,
-            resumed: false,
-        });
+        let created = launch::sas(&self.exe, token);
+        let created = self.noted_sas(created)?;
+        self.sas.push(sas::Started::new(*session, created));
         Ok(())
     }
 
     fn confine_sas(&mut self, session: u32) -> Result<(), OsError> {
         let started = self.sas_in(session)?;
         let confined = Job::create().and_then(|job| {
-            job.assign(&started.process.handle)?;
+            job.assign(&started.process)?;
             started.job = Some(job);
             Ok(())
         });
         self.noted_sas(confined)
+    }
+
+    fn check_sas(&mut self, session: u32) -> Result<(), OsError> {
+        let checked = self.sas_in(session)?.check();
+        self.noted_sas(checked)
     }
 
     fn resume_sas(&mut self, session: u32) -> Result<(), OsError> {
@@ -627,7 +628,7 @@ impl SasOs for WinOs {
         let Ok(started) = self.sas_in(session) else {
             return;
         };
-        spawn::terminate(&started.process.handle);
+        spawn::terminate(&started.process);
         if started.resumed {
             warn!(session, "the Ctrl+Alt+Del process still runs; ended");
         } else {
