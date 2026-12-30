@@ -279,6 +279,13 @@ fn descriptor_of(pid: u32) -> String {
     }
 }
 
+/// Closes the clipboard that this thread has open.
+fn close_clipboard() {
+    // SAFETY: no pointers.
+    #[expect(clippy::disallowed_methods, reason = "the test is an ordinary program")]
+    unsafe { CloseClipboard() }.unwrap();
+}
+
 /// The number of handles `pid` has open.
 fn handle_count(pid: u32) -> u32 {
     let mut count = 0;
@@ -724,7 +731,7 @@ fn copy(text: &str, mark: Mark) {
             Mark::NotInTheHistory => set(history, &[0, 0]),
             Mark::InTheHistory => set(history, &[1, 0]),
         }
-        CloseClipboard().unwrap();
+        close_clipboard();
     }
 }
 
@@ -743,7 +750,7 @@ fn clipboard_token_is_anonymous() -> bool {
             std::mem::transmute(function);
         let mut token = HANDLE::default();
         get(&mut token, TOKEN_QUERY.0).unwrap();
-        CloseClipboard().unwrap();
+        close_clipboard();
         let mut user = [0u64; 32];
         let mut size = 0;
         GetTokenInformation(
@@ -787,7 +794,7 @@ fn pasted() -> Option<String> {
             let _ = GlobalUnlock(memory);
             text
         });
-        CloseClipboard().unwrap();
+        close_clipboard();
         text
     }
 }

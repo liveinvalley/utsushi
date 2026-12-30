@@ -380,6 +380,15 @@ What a copied token is worth, measured with that of `osk.exe`: a process of the 
 
 The resident helper now gets the descriptor of protection 1 as well. Before, it had the default one of Windows, which the test user could not get past either.
 
+**Enforced (2026-12-30).** So that no later change loses a protection unnoticed:
+
+- **Types** (`os/launch.rs`): a process is started only with a token that has its protections, and only what was checked has the call that lets it run.
+- **At run time:** the process is created suspended. The service reads back from Windows the descriptors of process and thread, the integrity level, the UIAccess flag, the default access list and both policies. If one is missing, the process is ended without having run, and the log says which.
+- **Proof** (T-3): the verified code resumes only a process that was checked.
+- **Lint** (`clippy.toml`): the calls that start a process, resume a thread or close the clipboard are refused elsewhere, unless the place gives a reason.
+
+The helper is checked in the same way, but for the default list and the policies, which it does not have; for it the types enforce the order, not the proof. Not read back: the start without a console and the error mode. **None of this finds an attack that nobody has thought of.** The tests by attacks are repeated by hand when the way of starting changes, or after a large update of Windows.
+
 **Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
 
 ---

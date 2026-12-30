@@ -21,6 +21,8 @@ pub struct SasProcess {
     pub started: Millis,
     /// It is in a job of its own, with kill on close.
     pub confined: bool,
+    /// Windows was asked, and says that it has every protection of ADR-016.
+    pub checked: bool,
     pub resumed: bool,
     /// Its end was requested.
     pub ending: bool,
@@ -88,6 +90,7 @@ pub trait SasOs: ServiceOs {
                     SasProcess {
                         started: old(self).world().now,
                         confined: false,
+                        checked: false,
                         resumed: false,
                         ending: false,
                     },
@@ -113,11 +116,33 @@ pub trait SasOs: ServiceOs {
             },
     ;
 
-    /// `ResumeThread`, as L-2 has it. Its exit is reported from now on.
+    /// Reads the protections back from Windows: the descriptors of process and
+    /// thread, and of its token the integrity level, the UIAccess flag and the
+    /// default access list, and the policies (ADR-016, protections 1, 2 and 5).
+    /// `Err`: one is missing, or could not be read.
+    fn check_sas(&mut self, session: u32) -> (r: Result<(), OsError>)
+        requires
+            old(self).sas().dom().contains(session),
+            !old(self).sas()[session].checked,
+            !old(self).sas()[session].resumed,
+        ensures
+            final(self).world() == old(self).world(),
+            final(self).sas() == match r {
+                Ok(()) => old(self).sas().insert(
+                    session,
+                    SasProcess { checked: true, ..old(self).sas()[session] },
+                ),
+                Err(_) => old(self).sas(),
+            },
+    ;
+
+    /// `ResumeThread`, as L-2 has it. Its exit is reported from now
+    /// on. T-3: only what was checked runs.
     fn resume_sas(&mut self, session: u32) -> (r: Result<(), OsError>)
         requires
             old(self).sas().dom().contains(session),
             old(self).sas()[session].confined,
+            old(self).sas()[session].checked,
             !old(self).sas()[session].resumed,
             !old(self).sas()[session].ending,
         ensures
@@ -168,7 +193,7 @@ pub trait SasOs: ServiceOs {
 
 /// Between two steps of the supervisor.
 pub open spec fn sas_ok(p: SasProcesses) -> bool {
-    forall|s: u32| #[trigger] p.dom().contains(s) ==> p[s].confined && p[s].resumed
+    forall|s: u32| #[trigger] p.dom().contains(s) ==> p[s].confined && p[s].checked && p[s].resumed
 }
 
 } // verus!
@@ -360,6 +385,7 @@ impl Running {
                     SasProcess {
                         started: old(os).world().now,
                         confined: true,
+                        checked: true,
                         resumed: true,
                         ending: false,
                     },
@@ -404,7 +430,11 @@ impl Running {
         if let Err(e) = os.create_sas(&token, reading) {
             return SasPath::Failed(e);
         }
-        let ran = match os.confine_sas(session) {
+        let ready = match os.confine_sas(session) {
+            Ok(()) => os.check_sas(session),
+            Err(e) => Err(e),
+        };
+        let ran = match ready {
             Ok(()) => os.resume_sas(session),
             Err(e) => Err(e),
         };
@@ -449,7 +479,7 @@ impl Running {
             }
             assert(os.sas() =~= old(os).sas().insert(
                 session,
-                SasProcess { started: now, confined: true, resumed: true, ending: false },
+                SasProcess { started: now, confined: true, checked: true, resumed: true, ending: false },
             ));
         }
         SasPath::Process

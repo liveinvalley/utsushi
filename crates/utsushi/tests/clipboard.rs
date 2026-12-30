@@ -142,13 +142,19 @@ async fn only_those_who_may_send_and_get_texts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_leaves_the_texts_behind() {
     let mut rig = Rig::new(vec![rdp_or_console("one"), console("console")]);
-    rig.read(Some(ConnectState::Disconnected));
+    rig.read(Some(ConnectState::Active));
     let (_, on_console) = rig.show(CONSOLE, 64, 48);
     let (_, mut on_rdp) = rig.show(RDP, 64, 48);
+    // The service has this text before the move: later, it would be a new one.
+    let mut earlier = extended(rig.addr[0]).await;
+    on_rdp.copy("before");
+    assert_eq!(earlier.copied_text().await, "before");
+    drop(earlier);
+    rig.read(Some(ConnectState::Disconnected));
+
     let mut c = extended(rig.addr[0]).await;
     let mut stays = extended(rig.addr[1]).await;
     on_console.copy("console");
-    on_rdp.copy("before");
     assert_eq!(c.copied_text().await, "console");
     assert_eq!(stays.copied_text().await, "console");
 

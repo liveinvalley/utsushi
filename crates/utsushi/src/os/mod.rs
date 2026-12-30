@@ -10,6 +10,7 @@
 #![allow(unsafe_code)]
 
 mod handle;
+mod launch;
 mod link;
 pub mod sas;
 mod section;

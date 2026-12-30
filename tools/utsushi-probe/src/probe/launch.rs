@@ -126,6 +126,10 @@ pub fn launch(
     let mut process = PROCESS_INFORMATION::default();
     // SAFETY: the strings are zero-terminated and live until the call returns;
     // the process handle stays open until the end of this block.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a tool for tests, not the product"
+    )]
     unsafe {
         CreateProcessAsUserW(
             Some(token),

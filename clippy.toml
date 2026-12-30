@@ -1,0 +1,14 @@
+# Calls that only one module may make: a start of a process without the
+# protections of ADR-016 and ADR-021, and a clipboard closed with the token of the
+# helper. Where one is meant, `#[expect(clippy::disallowed_methods)]` says why.
+# `allow-invalid`: on Linux the crate `windows` is not there.
+disallowed-methods = [
+  { path = "windows::Win32::System::Threading::CreateProcessW", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::CreateProcessA", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::CreateProcessAsUserW", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::CreateProcessAsUserA", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::CreateProcessWithTokenW", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::CreateProcessWithLogonW", reason = "use os/launch.rs", allow-invalid = true },
+  { path = "windows::Win32::System::Threading::ResumeThread", reason = "use os/launch.rs, which checks the process first", allow-invalid = true },
+  { path = "windows::Win32::System::DataExchange::CloseClipboard", reason = "Windows keeps the token of the caller; see clipboard.rs of the helper", allow-invalid = true },
+]

@@ -36,6 +36,7 @@ struct Sas {
     session: u32,
     started: Millis,
     in_job: bool,
+    checked: bool,
     resumed: bool,
     /// When it exits, if it does by itself or was ended.
     exit_at: Option<Millis>,
@@ -416,6 +417,7 @@ impl SasOs for Fake {
             session,
             started: self.now,
             in_job: false,
+            checked: false,
             resumed: false,
             exit_at: None,
         });
@@ -428,12 +430,20 @@ impl SasOs for Fake {
         Ok(())
     }
 
+    fn check_sas(&mut self, session: u32) -> Result<(), OsError> {
+        self.fails(6)?;
+        let p = self.sas_in(session);
+        assert!(p.in_job && !p.resumed);
+        p.checked = true;
+        Ok(())
+    }
+
     fn resume_sas(&mut self, session: u32) -> Result<(), OsError> {
         self.fails(6)?;
         // One in three hangs.
         let exit_at = (self.below(3) > 0).then(|| self.now + self.below(4_000));
         let p = self.sas_in(session);
-        assert!(p.in_job && !p.resumed);
+        assert!(p.in_job && p.checked && !p.resumed);
         p.resumed = true;
         p.exit_at = exit_at;
         Ok(())

@@ -373,6 +373,7 @@ impl Drop for Open {
         // thread is nobody for the call; Chromium does the same.
         let close = || {
             // SAFETY: this thread has opened the clipboard; no pointers.
+            #[expect(clippy::disallowed_methods, reason = "called as nobody")]
             let _ = unsafe { CloseClipboard() };
         };
         if let Err(e) = as_nobody(close) {
