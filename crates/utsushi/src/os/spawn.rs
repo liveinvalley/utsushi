@@ -44,6 +44,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use super::handle::{Handle, at, value};
+use super::token;
 
 /// The exit code a helper gets when the service terminates it.
 pub const TERMINATED: u32 = 0xC000_013A;
@@ -165,7 +166,10 @@ pub fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
 }
 
-/// This process's token for session `session`, as a primary token.
+/// This process's token for session `session`, as a primary token. It stays that
+/// of LocalSystem, but at the High level with the UIAccess flag (ADR-021): a
+/// process of the System level is not shown which texts on the clipboard are not
+/// to be monitored, and without the flag no input would reach the lock screen.
 pub fn session_token(session: u32) -> io::Result<Handle> {
     let mut own = HANDLE::default();
     // SAFETY: the out pointer is valid for the call.
@@ -203,7 +207,9 @@ pub fn session_token(session: u32) -> io::Result<Handle> {
             size_of::<u32>() as u32,
         )
     }
-    .map_err(at("SetTokenInformation"))?;
+    .map_err(at("SetTokenInformation(TokenSessionId)"))?;
+    token::change_level(&token, |_| token::HIGH)?;
+    token::allow_ui_access(&token)?;
     Ok(token)
 }
 

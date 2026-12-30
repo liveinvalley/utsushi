@@ -9,6 +9,9 @@
 //!   hangs, because another program does not hand out its data, texts stop and
 //!   nothing else does; [`Clipboard::watch`] says so in the log.
 //! - No text is logged, only its length.
+//! - A text that a program marks as not to be monitored is not sent. Windows
+//!   hides such marks from a process of the System level, so the helper runs at
+//!   the High level (ADR-021); at another one no text of the session is sent.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,10 +24,12 @@ use utsushi::helper::Outbox;
 use utsushi_ipc::control::HelperMessage;
 use utsushi_ipc::input::{Assembler, Joined, Part};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::Security::{ImpersonateAnonymousToken, RevertToSelf};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::Win32::System::Threading::GetCurrentThread;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -115,14 +120,17 @@ impl Watch {
     }
 }
 
-/// Starts the thread.
-pub fn spawn(outbox: Arc<Outbox<HelperMessage>>) -> io::Result<(Texts, Watch)> {
+/// Starts the thread. `sees_marks`: Windows shows this process every format.
+pub fn spawn(outbox: Arc<Outbox<HelperMessage>>, sees_marks: bool) -> io::Result<(Texts, Watch)> {
+    if !sees_marks {
+        error!("no text of the session is sent: marked texts could not be told apart");
+    }
     let shared = Arc::new(Shared::default());
     let of_thread = Arc::clone(&shared);
     thread::Builder::new()
         .name("clipboard".into())
         .spawn(move || {
-            if let Err(e) = run(of_thread, outbox) {
+            if let Err(e) = run(of_thread, outbox, sees_marks) {
                 error!("no clipboard: {e}");
             }
         })?;
@@ -137,7 +145,7 @@ pub fn spawn(outbox: Arc<Outbox<HelperMessage>>) -> io::Result<(Texts, Watch)> {
     Ok((texts, watch))
 }
 
-fn run(shared: Arc<Shared>, outbox: Arc<Outbox<HelperMessage>>) -> Res<()> {
+fn run(shared: Arc<Shared>, outbox: Arc<Outbox<HelperMessage>>, sees_marks: bool) -> Res<()> {
     // SAFETY: a window of a class that Windows has, seen by nobody: its parent
     // makes it one for messages only. It lives as long as the process.
     let window = unsafe {
@@ -159,14 +167,17 @@ fn run(shared: Arc<Shared>, outbox: Arc<Outbox<HelperMessage>>) -> Res<()> {
     .api("CreateWindowExW")?;
     // SAFETY: the window is this thread's own.
     unsafe { AddClipboardFormatListener(window) }.api("AddClipboardFormatListener")?;
-    // SAFETY: the name is a constant.
-    let not_to_be_monitored =
-        unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
-    check(not_to_be_monitored != 0, "RegisterClipboardFormatW")?;
+    let format = |name| {
+        // SAFETY: the names are constants.
+        let format = unsafe { RegisterClipboardFormatW(name) };
+        check(format != 0, "RegisterClipboardFormatW").map(|()| format)
+    };
     let mut thread = Thread {
         window,
         outbox,
-        not_to_be_monitored,
+        sees_marks,
+        not_to_be_monitored: format(w!("ExcludeClipboardContentFromMonitorProcessing"))?,
+        in_the_history: format(w!("CanIncludeInClipboardHistory"))?,
         known: None,
     };
     shared.window.store(window.0 as isize, Ordering::Release);
@@ -205,8 +216,13 @@ fn run(shared: Arc<Shared>, outbox: Arc<Outbox<HelperMessage>>) -> Res<()> {
 struct Thread {
     window: HWND,
     outbox: Arc<Outbox<HelperMessage>>,
-    /// The format by which a program says so.
+    /// Windows shows this process every format.
+    sees_marks: bool,
+    /// The format by which a program says so, whatever its data.
     not_to_be_monitored: u32,
+    /// The format by which a program says whether the history of Windows may keep
+    /// the text: 0 for no. Some password managers set only this one.
+    in_the_history: u32,
     /// The text that the service knows of; empty if it knows that there is none.
     /// `None`: nothing was said yet.
     known: Option<String>,
@@ -215,7 +231,7 @@ struct Thread {
 impl Thread {
     /// The clipboard has changed, by whomever.
     fn changed(&mut self) {
-        if !input_desktop_is_default() {
+        if !self.sees_marks || !input_desktop_is_default() {
             return;
         }
         let text = match self.read() {
@@ -245,7 +261,9 @@ impl Thread {
     /// The text on the clipboard; empty if there is none that may be sent.
     fn read(&self) -> Res<Result<String, TooLong>> {
         let open = Open::new(self.window)?;
-        if open.seems_to_hold(self.not_to_be_monitored) {
+        if open.has(self.not_to_be_monitored)
+            || open.has(self.in_the_history) && !open.is_not_zero(self.in_the_history)
+        {
             debug!("the clipboard is not to be monitored");
             return Ok(Ok(String::new()));
         }
@@ -323,30 +341,47 @@ impl Open {
         unsafe { IsClipboardFormatAvailable(format) }.is_ok()
     }
 
-    /// Whether a format that a program has registered is there, as far as this
-    /// process can tell. Of what a program with fewer rights has put there,
-    /// Windows shows a process of LocalSystem only the texts; the token of the
-    /// thread makes no difference (measured, P4 stage 4). But the format that
-    /// follows one that is shown, or that is the first, is still named. One that
-    /// follows another registered format is **not found**.
-    fn seems_to_hold(&self, format: u32) -> bool {
-        // Far more than a program puts there.
-        let mut shown = [0; 128];
-        let mut n = 0;
-        // SAFETY: the binding passes the length; the out pointer is valid for
-        // the call. If it fails, `n` may be the number that it needs.
-        let _ = unsafe { GetUpdatedClipboardFormats(&mut shown, &mut n) };
-        let shown = &shown[..shown.len().min(n as usize)];
-        // SAFETY: the clipboard is open.
-        let is_next = |&after: &u32| unsafe { EnumClipboardFormats(after) } == format;
-        shown.contains(&format) || is_next(&0) || shown.iter().any(is_next)
+    /// Whether the data of the format is a number other than 0. What cannot be
+    /// read counts as 0.
+    fn is_not_zero(&self, format: u32) -> bool {
+        // SAFETY: the clipboard is open. The handle stays the clipboard's; it is
+        // used only until that is closed, and no more than its size is read.
+        unsafe {
+            let Ok(data) = GetClipboardData(format) else {
+                return false;
+            };
+            let memory = HGLOBAL(data.0);
+            let at = GlobalLock(memory).cast::<u8>();
+            if at.is_null() {
+                return false;
+            }
+            let bytes = slice::from_raw_parts(at, GlobalSize(memory).min(size_of::<u32>()));
+            let not_zero = bytes.iter().any(|&b| b != 0);
+            let _ = GlobalUnlock(memory);
+            not_zero
+        }
     }
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        // SAFETY: this thread has opened it.
-        let _ = unsafe { CloseClipboard() };
+        // Windows keeps the token of the thread that closes a changed clipboard,
+        // and gives it to any program that asks (measured, P4 stage 4). So this
+        // thread is nobody for the call; Chromium does the same.
+        // SAFETY: this thread has opened the clipboard; no pointers.
+        unsafe {
+            let anonymous = ImpersonateAnonymousToken(GetCurrentThread());
+            let _ = CloseClipboard();
+            match anonymous {
+                Ok(()) if RevertToSelf().is_err() => {
+                    // "You should shut down the process", says its page.
+                    error!("the clipboard thread did not get its rights back");
+                    std::process::abort();
+                }
+                Ok(()) => {}
+                Err(e) => warn!("the clipboard was closed with the token of the helper: {e}"),
+            }
+        }
     }
 }
 

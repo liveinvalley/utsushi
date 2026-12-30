@@ -34,6 +34,7 @@ use std::time::Duration;
 
 use tracing::{error, info, warn};
 use utsushi::helper::{OUTBOX_CAPACITY, Outbox, ReaderEnd, run_reader, run_writer};
+use utsushi::os::token;
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
 use utsushi_ipc::input::{InputMessage, Part};
 use utsushi_os::service::supervisor::SHUTDOWN_WAIT;
@@ -144,6 +145,7 @@ pub fn main() -> ExitCode {
         version = env!("CARGO_PKG_VERSION"),
         session_id, process_id, "helper started"
     );
+    let sees_marks = level_and_ui_access();
     // P2 stage 5, assumption A9: the manifest's PerMonitorV2 took effect.
     // SAFETY: no preconditions; both values are only compared.
     let per_monitor_v2 = unsafe {
@@ -168,7 +170,7 @@ pub fn main() -> ExitCode {
             exit(EXIT_THREAD);
         }
     };
-    let (mut texts, clipboard) = match clipboard::spawn(Arc::clone(&outbox)) {
+    let (mut texts, clipboard) = match clipboard::spawn(Arc::clone(&outbox), sees_marks) {
         Ok(c) => c,
         Err(e) => {
             error!("clipboard thread: {e}");
@@ -296,5 +298,23 @@ fn deliver(
         ServiceMessage::Input(m) => injector.queue(m),
         // For `to_clipboard`.
         ServiceMessage::Clipboard(_) => true,
+    }
+}
+
+/// Logs with which rights this process runs (ADR-021). Returns whether Windows
+/// shows it every format on the clipboard: up to the High level.
+fn level_and_ui_access() -> bool {
+    match token::of_this_process() {
+        Ok((level, ui_access)) => {
+            info!("integrity level {level:#x}, ui_access={ui_access}");
+            if !ui_access && level <= token::HIGH {
+                error!("without UIAccess no input reaches the lock screen");
+            }
+            level <= token::HIGH
+        }
+        Err(e) => {
+            error!("the rights of this process are not known: {e}");
+            false
+        }
     }
 }

@@ -16,11 +16,9 @@ use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    DuplicateTokenEx, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityIdentification,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
-    TokenUIAccess,
+    DuplicateTokenEx, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityIdentification,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_QUERY, TokenPrimary,
 };
 use windows::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::System::LibraryLoader::{
@@ -38,6 +36,7 @@ use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 use super::handle::{Handle, at};
 use super::spawn::{Attribute, Job, Process, wide};
 use super::supervisor::Notice;
+use super::token;
 
 /// `PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON` of
 /// `winbase.h`: no hooks, no `AppInit_DLLs`, no input method of others. The
@@ -146,56 +145,9 @@ pub fn user_token(session: u32) -> io::Result<Handle> {
     .map_err(at("DuplicateTokenEx"))?;
     // SAFETY: just created, owned by nothing else.
     let token = unsafe { Handle::own(token) };
-    raise(&token)?;
-    let ui_access = 1u32;
-    // SAFETY: the pointer and the size describe `ui_access`. Needs
-    // SeTcbPrivilege, which LocalSystem holds.
-    unsafe {
-        SetTokenInformation(
-            token.raw(),
-            TokenUIAccess,
-            (&raw const ui_access).cast(),
-            size_of_val(&ui_access) as u32,
-        )
-    }
-    .map_err(at("SetTokenInformation(TokenUIAccess)"))?;
+    token::change_level(&token, |level| level + ABOVE_THE_USER)?;
+    token::allow_ui_access(&token)?;
     Ok(token)
-}
-
-/// Raises the integrity level of a token by [`ABOVE_THE_USER`].
-fn raise(token: &Handle) -> io::Result<()> {
-    // Room for the label and the longest SID, aligned for both.
-    let mut buffer = [0u64; 16];
-    let mut size = 0;
-    // SAFETY: the pointer and the size describe `buffer`.
-    unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenIntegrityLevel,
-            Some(buffer.as_mut_ptr().cast()),
-            size_of_val(&buffer) as u32,
-            &mut size,
-        )
-    }
-    .map_err(at("GetTokenInformation(TokenIntegrityLevel)"))?;
-    // SAFETY: the call has filled in a label, whose SID lies in `buffer` too. An
-    // integrity SID has one sub-authority, the level. The buffer outlives the
-    // last call.
-    unsafe {
-        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
-        let count = u32::from(*GetSidSubAuthorityCount(sid));
-        let Some(last) = count.checked_sub(1) else {
-            return Err(io::Error::other("an integrity level without a value"));
-        };
-        *GetSidSubAuthority(sid, last) += ABOVE_THE_USER;
-        SetTokenInformation(
-            token.raw(),
-            TokenIntegrityLevel,
-            buffer.as_ptr().cast(),
-            size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
-        )
-    }
-    .map_err(at("SetTokenInformation(TokenIntegrityLevel)"))
 }
 
 /// A security descriptor that Windows has allocated.

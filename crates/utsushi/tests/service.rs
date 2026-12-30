@@ -62,8 +62,9 @@ use utsushi_fb::rect::FrameSize;
 use utsushi_rfb::clipboard::ENCODING_EXTENDED_CLIPBOARD;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LUID, POINT};
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    AdjustTokenPrivileges, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    TOKEN_QUERY, TOKEN_USER, TokenUser, WinAnonymousSid,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
@@ -73,10 +74,12 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcess, OpenProcessToken,
     OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SuspendThread,
@@ -88,7 +91,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, MSG, TranslateMessage, WS_EX_TOPMOST, WS_POPUP,
     WS_VISIBLE, WindowFromPoint,
 };
-use windows::core::w;
+use windows::core::{BOOL, s, w};
 
 const SERVICE: &str = "utsushi-ci";
 const HELPER: &str = "utsushi-helper.exe";
@@ -621,12 +624,20 @@ async fn tap(client: &mut Client, keysym: u32) {
     client.key(keysym, false).await;
 }
 
-/// Where a program puts the mark that a text is not to be monitored.
-#[derive(Clone, Copy, PartialEq)]
+/// What a program puts on the clipboard beside a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Mark {
     No,
-    BeforeTheText,
-    AfterTheText,
+    /// It is not to be monitored. The mark is the first format.
+    First,
+    /// The same, but the mark follows another registered format, as KeePass and
+    /// Firefox have it. Windows hides it there from a process of the System level.
+    BehindAnother,
+    /// Only the mark that keeps it out of the history, as Bitwarden and Chromium
+    /// have it.
+    NotInTheHistory,
+    /// The history may have it, says the same format.
+    InTheHistory,
 }
 
 /// Puts a text on the clipboard, as any program does.
@@ -644,19 +655,58 @@ fn copy(text: &str, mark: Mark) {
         };
         open_clipboard();
         EmptyClipboard().unwrap();
-        let name = w!("ExcludeClipboardContentFromMonitorProcessing");
-        if mark == Mark::BeforeTheText {
-            set(RegisterClipboardFormatW(name), &[0]);
+        let not_monitored =
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        if mark == Mark::First {
+            set(not_monitored, &[0]);
         }
         set(UNICODE_TEXT, &units);
-        if mark == Mark::AfterTheText {
-            set(RegisterClipboardFormatW(name), &[0]);
+        match mark {
+            Mark::No | Mark::First => {}
+            Mark::BehindAnother => {
+                set(RegisterClipboardFormatW(w!("HTML Format")), &[0]);
+                set(not_monitored, &[0]);
+            }
+            // A `DWORD`.
+            Mark::NotInTheHistory => set(history, &[0, 0]),
+            Mark::InTheHistory => set(history, &[1, 0]),
         }
         CloseClipboard().unwrap();
     }
 }
 
 const UNICODE_TEXT: u32 = 13;
+
+/// Whose token Windows gives to a program that asks for that of the clipboard's
+/// last writer. The function of `user32.dll` has no page.
+fn clipboard_token_is_anonymous() -> bool {
+    open_clipboard();
+    // SAFETY: the signature is the one that Chromium and others use; the token is
+    // closed once; the pointers and sizes describe the buffer.
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).unwrap();
+        let function = GetProcAddress(user32, s!("GetClipboardAccessToken")).unwrap();
+        let get: unsafe extern "system" fn(*mut HANDLE, u32) -> BOOL =
+            std::mem::transmute(function);
+        let mut token = HANDLE::default();
+        get(&mut token, TOKEN_QUERY.0).unwrap();
+        CloseClipboard().unwrap();
+        let mut user = [0u64; 32];
+        let mut size = 0;
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut size,
+        )
+        .unwrap();
+        CloseHandle(token).unwrap();
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        IsWellKnownSid(sid, WinAnonymousSid).as_bool()
+    }
+}
 
 /// Another program may have it open for a moment.
 fn open_clipboard() {
@@ -790,12 +840,19 @@ async fn characters_and_texts_arrive() {
     plain.cut_text(b"caf\xe9\nau lait").await;
     is_pasted("café\r\nau lait").await;
     assert_eq!(client.copied_text().await, "café\nau lait");
-    for mark in [Mark::BeforeTheText, Mark::AfterTheText] {
+    // The token that Windows hands to any program is not the helper's.
+    assert!(clipboard_token_is_anonymous());
+    let not_sent = "the clipboard is not to be monitored";
+    for (n, mark) in [Mark::First, Mark::BehindAnother, Mark::NotInTheHistory]
+        .into_iter()
+        .enumerate()
+    {
         copy("a password", mark);
         // Once the helper has seen it, or this would show nothing.
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(log(&log_path).matches(not_sent).count() > n, "{mark:?}");
     }
-    copy("crème", Mark::No);
+    copy("crème", Mark::InTheHistory);
     let expected = CutText::Plain(b"cr\xe8me".to_vec());
     assert_eq!(plain.read_cut_text().await, expected);
     assert_eq!(client.copied_text().await, "crème");
@@ -807,7 +864,8 @@ async fn characters_and_texts_arrive() {
         }
     }
     assert!(!text.contains("the dpi awareness was not set"));
-    assert!(text.contains("the clipboard is not to be monitored"));
+    // LocalSystem at the High level (ADR-021).
+    assert!(text.contains("integrity level 0x3000, ui_access=true"));
     // Lengths only.
     for secret in ["日本", "au lait", "a password", "crème"] {
         assert!(!text.contains(secret), "a text is in the log");
@@ -850,6 +908,78 @@ impl Drop for SasPolicy {
     }
 }
 
+async fn ctrl_alt_del(client: &mut Client) {
+    for key in [0xffe3, 0xffe9] {
+        client.key(key, true).await;
+    }
+    tap(client, 0xffff).await;
+    for key in [0xffe9, 0xffe3] {
+        client.key(key, false).await;
+    }
+}
+
+/// How often the helper has switched to the desktop.
+fn switches(log_path: &Path, desktop: &str) -> usize {
+    let line = format!("helper desktop switched desktop={desktop}");
+    log(log_path).matches(&line).count()
+}
+
+async fn switched(log_path: &Path, desktop: &str, times: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while switches(log_path, desktop) < times {
+        assert!(
+            Instant::now() < deadline,
+            "not on {desktop} for the {times}. time\n{}",
+            log(log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Locks the console and unlocks it as a user does: Ctrl+Alt+Del, then the
+/// password. It sets the password of the user, so only on a runner, which is
+/// thrown away.
+async fn unlock_by_password(client: &mut Client, log_path: &Path) {
+    // Capitals and signs: they need Shift.
+    const PASSWORD: &str = "Zq7:'@#Lock_Test~x9";
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("not on a runner: the unlock is not tested");
+        return;
+    }
+    let user = std::env::var("USERNAME").unwrap();
+    let set = Command::new("net")
+        .args(["user", &user, PASSWORD])
+        .output()
+        .unwrap();
+    assert!(set.status.success(), "{set:?}");
+    let (locked, unlocked) = (
+        switches(log_path, "Winlogon") + 1,
+        switches(log_path, "Default") + 1,
+    );
+    // SAFETY: no preconditions.
+    unsafe { LockWorkStation() }.unwrap();
+    switched(log_path, "Winlogon", locked).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ctrl_alt_del(client).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(switches(log_path, "Default"), unlocked - 1, "not locked");
+    for c in PASSWORD.chars() {
+        let shift = c.is_ascii_uppercase() || ":@#_~".contains(c);
+        if shift {
+            client.key(0xffe1, true).await;
+        }
+        tap(client, c.into()).await;
+        if shift {
+            client.key(0xffe1, false).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tap(client, 0xff0d).await;
+    switched(log_path, "Default", unlocked).await;
+    eprintln!("unlocked by the password");
+    assert!(!log(log_path).contains(PASSWORD));
+}
+
 /// Waits until the log has this.
 async fn logged(log_path: &Path, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -864,7 +994,7 @@ async fn logged(log_path: &Path, what: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "leaves the console on the Ctrl+Alt+Del screen: needs a machine of its own (CI)"]
+#[ignore = "locks the console and sets the user's password: needs a machine of its own (CI)"]
 async fn ctrl_alt_del_opens_its_screen() {
     let _alone = ALONE.lock().await;
     let dir = dir();
@@ -879,13 +1009,7 @@ async fn ctrl_alt_del_opens_its_screen() {
     logged(&log_path, &format!("{desktop}Default")).await;
     assert!(!log(&log_path).contains(&format!("{desktop}Winlogon")));
 
-    for key in [0xffe3, 0xffe9] {
-        client.key(key, true).await;
-    }
-    tap(&mut client, 0xffff).await;
-    for key in [0xffe9, 0xffe3] {
-        client.key(key, false).await;
-    }
+    ctrl_alt_del(&mut client).await;
     // A user is signed in to the runner's console.
     let sent = format!("Ctrl+Alt+Del session={} path=Process", console());
     logged(&log_path, &sent).await;
@@ -896,6 +1020,15 @@ async fn ctrl_alt_del_opens_its_screen() {
     picture(&mut client, Duration::from_secs(30), "Ctrl+Alt+Del").await;
     client.cut_text(b"text").await;
     logged(&log_path, "text dropped: another desktop has the input").await;
+
+    // The input reaches that screen, which is of a higher level than the helper:
+    // Escape closes it. If it did not, no call would say so.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let closed = switches(&log_path, "Default") + 1;
+    tap(&mut client, 0xff1b).await;
+    switched(&log_path, "Default", closed).await;
+
+    unlock_by_password(&mut client, &log_path).await;
 
     let text = stop(&log_path);
     for line in text.lines().filter(|l| l.contains("Ctrl+Alt+Del")) {
