@@ -308,6 +308,9 @@ impl Thread {
     fn write(&self, units: &[u16]) -> Res<()> {
         let memory = Memory::holding(units)?;
         let _open = Open::new(self.window)?;
+        // Before anything changes: if this thread cannot be nobody, closing the
+        // changed clipboard would hand out the token of the helper.
+        as_nobody(|| ()).api("ImpersonateAnonymousToken")?;
         // SAFETY: the clipboard is open, by a window; the memory is movable and
         // holds a text with its null. Once it is set, it is the clipboard's.
         unsafe {
@@ -368,21 +371,33 @@ impl Drop for Open {
         // Windows keeps the token of the thread that closes a changed clipboard,
         // and gives it to any program that asks (measured, P4 stage 4). So this
         // thread is nobody for the call; Chromium does the same.
-        // SAFETY: this thread has opened the clipboard; no pointers.
-        unsafe {
-            let anonymous = ImpersonateAnonymousToken(GetCurrentThread());
-            let _ = CloseClipboard();
-            match anonymous {
-                Ok(()) if RevertToSelf().is_err() => {
-                    // "You should shut down the process", says its page.
-                    error!("the clipboard thread did not get its rights back");
-                    std::process::abort();
-                }
-                Ok(()) => {}
-                Err(e) => warn!("the clipboard was closed with the token of the helper: {e}"),
-            }
+        let close = || {
+            // SAFETY: this thread has opened the clipboard; no pointers.
+            let _ = unsafe { CloseClipboard() };
+        };
+        if let Err(e) = as_nobody(close) {
+            // It must not stay open. If this thread has changed it, `write` has
+            // seen a moment ago that this works.
+            error!("the clipboard is closed with the token of the helper: {e}");
+            close();
         }
     }
+}
+
+/// Runs `f` with the anonymous token on this thread. `Err`: `f` did not run.
+fn as_nobody(f: impl FnOnce()) -> windows::core::Result<()> {
+    // SAFETY: the pseudo handle of this thread; its own token is back before this
+    // returns.
+    unsafe {
+        ImpersonateAnonymousToken(GetCurrentThread())?;
+        f();
+        if RevertToSelf().is_err() {
+            // "You should shut down the process", says its page.
+            error!("the clipboard thread did not get its rights back");
+            std::process::abort();
+        }
+    }
+    Ok(())
 }
 
 /// Memory for the clipboard, freed on drop.

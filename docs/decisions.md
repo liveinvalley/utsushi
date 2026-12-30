@@ -336,7 +336,7 @@ Reason: in P1 stage 2 the approved Kani harness for F-3 did not fit in 10 GB of 
 
 ## ADR-016: Ctrl+Alt+Del through a short-lived process in the target session
 
-Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the process gets four protections.
+Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the process gets four protections. Amended 2026-12-30 after a test: a fifth one.
 
 **Context.** The design assumed that `SendSAS` called by the service while impersonating a token of the target session reaches that session. P0 tested eleven ways to call it on the console (CI, A, B, C) and three in RDP sessions (B, C):
 
@@ -367,6 +367,18 @@ With all four, every open that was tried from the user's side was refused, and `
 By the documentation, `SendSAS` accepts an application only with User Account Control turned on, so decision 1 is not expected to work with it off (not measured); the check at start warns of it as well.
 
 Also considered: `SendSAS(FALSE)` by the service for the console in every state, and the process for RDP sessions only. It works, also on a locked console, and creates no process with the flag in the default configuration. Not chosen: a user can reach the token of a UIAccess program of Windows anyway (measured with `osk.exe`), and one way for both is simpler and is the one that CI, which has only a console, can test.
+
+**Amendment (2026-12-30), after a test of the protections by attacks.** The four protections do not cover where Windows finds the DLLs of the process: it runs in the user's logon session, so the user can influence that. The service therefore adds a fifth one:
+
+5. The start policy that lets only DLLs signed by Microsoft load. The process looks whether it has this policy, and does not call `SendSAS` without it.
+
+Measured on Server 2025, on the console: with it, the DLL of the test was refused, and `SendSAS(TRUE)` still worked. What remains: another DLL signed by Microsoft could still be loaded in place of the expected one. Opens, tokens, hooks and injection were tried against this process and the resident helper; all were refused or had no effect. Not measured: RDP sessions, Windows 11, an administrator before elevation.
+
+Protection 1 is completed: threads that the process starts itself took the default access list of the user's token, so only the integrity level guarded them. A program at the level of the process, which any UIAccess program of Windows has, could take one over (measured). The token now carries a default list by which only SYSTEM has full access and the owner may read, but not change the list. With SYSTEM alone in it, `SendSAS` had no effect (measured).
+
+What a copied token is worth, measured with that of `osk.exe`: a process of the user cannot be started with it as it is, and lowered to the user's level it loses the UIAccess flag. On a thread, Windows makes it one for identification only.
+
+The resident helper now gets the descriptor of protection 1 as well. Before, it had the default one of Windows, which the test user could not get past either.
 
 **Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
 
@@ -525,7 +537,8 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 2. The service reads the flag back, and does not start a helper without it. **Without it, input for the lock screen is lost and `SendInput` reports success** (measured).
 3. The helper looks at its own level. If it is above High, it sends no text of the session at all.
 4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password pages of Chromium set only the second.
-5. The clipboard is closed under the anonymous token. Windows keeps the token of the last writer and gives it to any program that asks (measured). What a program at the Medium level could do with that of LocalSystem was limited to identification. Chromium does the same.
+5. The clipboard is closed under the anonymous token. Windows keeps the token of the last writer and gives it to any program that asks (measured). What a program at the Medium level could do with that of LocalSystem was limited to identification. Chromium does the same. A text is put there only if the thread has just been able to take that token.
+6. The process and its thread get a descriptor with SYSTEM as owner and access for SYSTEM only, as in ADR-016 (added 2026-12-30).
 
 **Consequences.**
 

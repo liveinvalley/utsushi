@@ -5,11 +5,13 @@ use std::io;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
     GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    SetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenUIAccess,
+    SetTokenInformation, TOKEN_DEFAULT_DACL, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl,
+    TokenIntegrityLevel, TokenUIAccess,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::handle::{Handle, at};
+use super::spawn::Descriptor;
 
 /// `SECURITY_MANDATORY_HIGH_RID` of `winnt.h`: the level of programs that run as
 /// administrator. LocalSystem has 0x4000.
@@ -41,6 +43,26 @@ fn label(token: &Handle, buffer: &mut Buffer) -> io::Result<*mut u32> {
             None => Err(io::Error::other("an integrity level without a value")),
         }
     }
+}
+
+/// What a process with this token creates without a descriptor, its further
+/// threads among it, gets the access list of this one. Needs
+/// `TOKEN_ADJUST_DEFAULT`.
+pub fn set_default_access(token: &Handle, descriptor: &Descriptor) -> io::Result<()> {
+    let access = TOKEN_DEFAULT_DACL {
+        DefaultDacl: descriptor.access()?,
+    };
+    // SAFETY: the pointer and the size describe `access`; its list lives as long
+    // as the descriptor.
+    unsafe {
+        SetTokenInformation(
+            token.raw(),
+            TokenDefaultDacl,
+            (&raw const access).cast(),
+            size_of_val(&access) as u32,
+        )
+    }
+    .map_err(at("SetTokenInformation(TokenDefaultDacl)"))
 }
 
 /// Changes the integrity level. Needs `TOKEN_QUERY` and `TOKEN_ADJUST_DEFAULT`.

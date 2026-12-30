@@ -249,7 +249,7 @@ Listeners do not affect each other. Any input of a client counts, a movement of 
 | Nobody is, and it is an RDP session; or not in the reading | None; logged |
 | One runs there already | Dropped; logged |
 
-- The process is created suspended, put into a job of its own, then resumed. It gets no handle. The four protections of ADR-016 are part of `create_sas`.
+- The process is created suspended, put into a job of its own, then resumed. It gets no handle. The five protections of ADR-016 are part of `create_sas`.
 - `Running::step` ends it at the first step of the supervisor after 5 s, and tells the supervisor how long it may wait.
 - **`turn` is one round of the supervisor thread**: a step of `Supervisor`, then one request or one exit, then `Running::step`. It is proved that it keeps what both need, and that nothing is started once the service stops. A request ends the wait of the supervisor early.
 - **In the L-properties** it appears in L-3 only: nothing is inheritable while it is created. L-1 and L-2 are said for it anew in `SasOs` (`confine_sas`, `resume_sas`). The others speak of helpers and their sections; it is none and does not count for them. Its job ends it when the service ends.
@@ -328,7 +328,7 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 - It does not report a text that the service knows already. This covers its own changes, and programs that keep a history and put a text there again. The sequence number of the clipboard cannot tell its own changes: Windows raises it once more when the clipboard is closed (measured).
 - **A text is not sent** if the clipboard holds `ExcludeClipboardContentFromMonitorProcessing`, whatever its data, or `CanIncludeInClipboardHistory` with the value 0. If the value cannot be read, it counts as 0.
 - **Windows hides these formats from a process of the System level** (measured in stage 4). So the helper runs at the High level with the UIAccess flag (ADR-021). If it finds itself above that level, it sends no text of the session.
-- It closes the clipboard under the anonymous token, since Windows gives the token of the last writer to any program.
+- It closes the clipboard under the anonymous token, since Windows gives the token of the last writer to any program. If it cannot take that token, it puts no text there.
 - A thread that hangs in a call to the clipboard ends no helper: texts stop, the rest goes on. The log says so.
 
 ## 9. Properties

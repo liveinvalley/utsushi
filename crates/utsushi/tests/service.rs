@@ -60,11 +60,18 @@ use utsushi::os::sessions;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::FrameSize;
 use utsushi_rfb::clipboard::ENCODING_EXTENDED_CLIPBOARD;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LUID, POINT};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HGLOBAL, HLOCAL, HWND, LUID, LocalFree, POINT,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
+};
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
-    LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-    TOKEN_QUERY, TOKEN_USER, TokenUser, WinAnonymousSid,
+    AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetTokenInformation, IsWellKnownSid,
+    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser, WinAnonymousSid,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
@@ -82,8 +89,8 @@ use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveCo
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcess, OpenProcessToken,
-    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SuspendThread,
-    THREAD_SUSPEND_RESUME, TerminateProcess,
+    OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_READ_CONTROL, PROCESS_TERMINATE,
+    SuspendThread, THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LSHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -91,7 +98,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, MSG, TranslateMessage, WS_EX_TOPMOST, WS_POPUP,
     WS_VISIBLE, WindowFromPoint,
 };
-use windows::core::{BOOL, s, w};
+use windows::core::{BOOL, PWSTR, s, w};
 
 const SERVICE: &str = "utsushi-ci";
 const HELPER: &str = "utsushi-helper.exe";
@@ -232,6 +239,43 @@ fn kill(pid: u32) {
         let process = OpenProcess(PROCESS_TERMINATE, false, pid).expect("open the helper");
         TerminateProcess(process, 1).expect("terminate the helper");
         let _ = CloseHandle(process);
+    }
+}
+
+/// Who may open the helper, as text: owner and access list.
+fn descriptor_of(pid: u32) -> String {
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let mut text = PWSTR::null();
+    // SAFETY: the out pointers are valid for the calls; the handle and both
+    // allocations are released after use.
+    unsafe {
+        let process = OpenProcess(PROCESS_READ_CONTROL, false, pid).expect("open the helper");
+        GetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            what,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+        .ok()
+        .expect("read the descriptor");
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            what,
+            &mut text,
+            None,
+        )
+        .expect("the descriptor as text");
+        let result = text.to_string().unwrap();
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        let _ = CloseHandle(process);
+        result
     }
 }
 
@@ -480,6 +524,14 @@ async fn the_service_survives_its_helper() {
     // 1. Create and start the service.
     let (_installed, addr, rdp_addr) = install(&dir, &log_path);
     let first = helper(None, Duration::from_secs(15));
+    // Nobody but SYSTEM, whatever Windows would give it (ADR-021).
+    let descriptor = descriptor_of(first);
+    assert!(
+        descriptor.starts_with("O:SYD:P(A;;")
+            && descriptor.ends_with(";;;SY)")
+            && descriptor.matches('(').count() == 1,
+        "{descriptor}"
+    );
     // The service asks for the protocol of a connected session other than the
     // console's, and a runner has none. So the call is made here.
     assert_eq!(sessions::protocol(console()).unwrap(), 0, "the console");
