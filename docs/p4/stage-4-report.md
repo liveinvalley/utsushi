@@ -92,7 +92,7 @@ A start in CI (first helper of the test): `CreateProcessAsUserW` 1.3 ms on x64 a
 
 On the arm64 runner a page of Windows, "Microsoft account", covers the screen. The test ends that process, on a runner only.
 
-**Not explained**: on Server 2022 the unlock by password did not work in a trial, neither with the old rights nor with the new ones (two runs each). The likely cause is the test: on the arm64 runner a message about a wrong password has to be closed first, and there it looked the same. CI and the platforms of stage 6 do not have this version. The Ctrl+Alt+Del screen and Escape worked there.
+**Not explained**: on Server 2022 the unlock by password did not work in a trial, neither with the old rights nor with the new ones (two runs each). The cause may be the test: on the arm64 runner a message about a wrong password had to be closed first. The screen of Server 2022 was not looked at. CI and the platforms of stage 6 do not have this version. The Ctrl+Alt+Del screen and Escape worked there.
 
 ## Hardware only
 
