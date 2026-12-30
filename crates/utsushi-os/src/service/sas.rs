@@ -1,10 +1,12 @@
 //! T-1, and L-3 for its start: Ctrl+Alt+Del (ADR-016, way B; P4 instruction
 //! §3.4). Runs on the supervisor thread, like every start of a process.
 
-// The bodies come with the proofs.
-#![allow(unused_variables, dead_code)]
+use std::sync::Arc;
 
 use super::os::*;
+use super::supervisor::*;
+#[cfg(verus_only)]
+use utsushi_ipc::pairs::{keyed, once};
 use utsushi_session::reading::*;
 use vstd::prelude::*;
 
@@ -186,24 +188,131 @@ pub enum SasPath {
     Failed(OsError),
 }
 
+/// What is known of a process that was started.
+#[verus_verify]
+#[derive(Clone, Copy)]
+struct Started {
+    at: Millis,
+    /// It was told to end.
+    ending: bool,
+}
+
 /// The sessions with a process, as the supervisor keeps them.
 #[verus_verify]
 pub struct Running {
-    /// Session, and when it was started.
-    list: Vec<(u32, Millis)>,
+    /// By session, each once.
+    list: Vec<(u32, Started)>,
 }
 
 verus! {
 
 impl Running {
     pub closed spec fn agrees(&self, p: SasProcesses) -> bool {
-        &&& self.list@.map_values(|r: (u32, Millis)| r.0).no_duplicates()
-        &&& forall|s: u32| #[trigger]
-            p.dom().contains(s) <==> exists|i: int|
-                0 <= i < self.list@.len() && (#[trigger] self.list@[i]).0 == s
+        &&& once(self.list@)
+        &&& forall|s: u32| #[trigger] p.dom().contains(s) <==> keyed(self.list@, s)
         &&& forall|i: int|
-            0 <= i < self.list@.len() ==> p[(#[trigger] self.list@[i]).0].started == self.list@[i].1
+            0 <= i < self.list@.len() ==> (#[trigger] self.list@[i]).1 == (Started {
+                at: p[self.list@[i].0].started,
+                ending: p[self.list@[i].0].ending,
+            })
     }
+
+    /// The place of `session`.
+    fn place(&self, session: u32) -> (r: Option<usize>)
+        ensures
+            match r {
+                Some(i) => i < self.list@.len() && self.list@[i as int].0 == session,
+                None => !keyed(self.list@, session),
+            },
+    {
+        let n = self.list.len();
+        let mut i = 0;
+        while i < n
+            invariant
+                n == self.list@.len(),
+                i <= n,
+                forall|j: int| 0 <= j < i ==> (#[trigger] self.list@[j]).0 != session,
+            decreases n - i,
+        {
+            if self.list[i].0 == session {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+/// `find_session` of `utsushi-session`, for what a request asks.
+fn entry(sessions: &[SessionInfo], id: u32) -> (r: Option<usize>)
+    ensures
+        match r {
+            Some(k) => first_of_id(listed(sessions@), k as int) && sessions@[k as int].id == id,
+            None => forall|k: int|
+                0 <= k < sessions@.len() ==> (#[trigger] listed(sessions@)[k]).id != id,
+        },
+{
+    let n = sessions.len();
+    let mut i = 0;
+    while i < n
+        invariant
+            n == sessions@.len(),
+            i <= n,
+            forall|k: int| 0 <= k < i ==> (#[trigger] listed(sessions@)[k]).id != id,
+        decreases n - i,
+    {
+        if sessions[i].id == id {
+            assert(listed(sessions@)[i as int].id == id);
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether the reading has the session, and whether somebody is signed in to it.
+fn standing(reading: &Reading, session: u32) -> (r: (bool, bool))
+    ensures
+        r.0 == in_reading(*reading, session),
+        r.1 == signed_in(*reading, session),
+{
+    let ghost list = listed(reading.sessions@);
+    let Some(k) = entry(reading.sessions.as_slice(), session) else {
+        return (false, false);
+    };
+    assert(list[k as int].id == session);
+    // There is one first entry of an id.
+    assert forall|i: int| #[trigger] first_of_id(list, i) && list[i].id == session implies i
+        == k by {
+        if i < k {
+            assert(list[i].id != list[k as int].id);
+        }
+        if k < i {
+            assert(list[k as int].id != list[i].id);
+        }
+    }
+    let info = &reading.sessions[k];
+    let state = match info.state {
+        ConnectState::Active | ConnectState::Connected | ConnectState::Disconnected => true,
+        ConnectState::Other => false,
+    };
+    assert(list[k as int].state == info.state);
+    let user = info.user.is_some();
+    proof {
+        if in_reading(*reading, session) {
+            let i = choose|i: int| #[trigger]
+                first_of_id(list, i) && list[i].id == session && interactive_state(list[i].state);
+            assert(i == k);
+        }
+        if signed_in(*reading, session) {
+            let i = choose|i: int| #[trigger]
+                first_of_id(list, i) && reading.sessions@[i].id == session
+                    && reading.sessions@[i].user is Some;
+            assert(list[i].id == session);
+            assert(i == k);
+        }
+    }
+    (session != 0 && session != u32::MAX && state, user)
 }
 
 /// The time at which the end of the first process is due.
@@ -226,17 +335,18 @@ impl Running {
     #[verus_spec(r => ensures r.agrees(Map::empty()))]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        unimplemented!()
+        Running { list: Vec::new() }
     }
 
     /// Carries out a request for `session`. `reading` is the last one that did not
-    /// fail.
+    /// fail. `now`: the clock, as last read.
     #[verus_spec(r =>
     requires
             old(self).agrees(old(os).sas()),
         sas_ok(old(os).sas()),
         l3_nothing_inheritable(old(os).world()),
         !old(os).world().stopping,
+        now == old(os).world().now,
     ensures
             final(self).agrees(final(os).sas()),
         final(os).world() == old(os).world(),
@@ -265,8 +375,83 @@ impl Running {
             SasPath::Failed(_) => t1_may_start(*reading, old(os).sas(), session) && final(os).sas() == old(os).sas(),
         },
 )]
-    pub fn request<O: SasOs>(&mut self, os: &mut O, reading: &Reading, session: u32) -> SasPath {
-        unimplemented!()
+    pub fn request<O: SasOs>(
+        &mut self,
+        os: &mut O,
+        reading: &Reading,
+        session: u32,
+        now: Millis,
+    ) -> SasPath {
+        if self.place(session).is_some() {
+            return SasPath::Running;
+        }
+        let (there, signed_in) = standing(reading, session);
+        if !there {
+            return SasPath::None;
+        }
+        if !signed_in {
+            if reading.console == Some(session) {
+                os.send_sas_to_console(session, reading);
+                return SasPath::Console;
+            }
+            return SasPath::None;
+        }
+        let token = match os.user_token(session) {
+            Ok(token) => token,
+            Err(e) => return SasPath::Failed(e),
+        };
+        if let Err(e) = os.create_sas(&token, reading) {
+            return SasPath::Failed(e);
+        }
+        let ran = match os.confine_sas(session) {
+            Ok(()) => os.resume_sas(session),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = ran {
+            os.end_sas(session);
+            proof! { assert(os.sas() =~= old(os).sas()); }
+            return SasPath::Failed(e);
+        }
+        let started = Started {
+            at: now,
+            ending: false,
+        };
+        self.list.push((session, started));
+        proof! {
+            let (a, b) = (old(self).list@, self.list@);
+            assert forall|i: int, j: int| 0 <= i < j < b.len() implies (#[trigger] b[i]).0 != (
+            #[trigger] b[j]).0 by {
+                assert(b[i] == a[i]);
+                if j < a.len() {
+                    assert(b[j] == a[j]);
+                }
+            }
+            assert forall|s: u32| #[trigger] os.sas().dom().contains(s) <==> keyed(b, s) by {
+                if keyed(a, s) {
+                    let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 == s;
+                    assert(b[i].0 == s);
+                }
+                assert(b[a.len() as int].0 == session);
+                if keyed(b, s) && s != session {
+                    let i = choose|i: int| 0 <= i < b.len() && (#[trigger] b[i]).0 == s;
+                    assert(a[i].0 == s);
+                }
+            }
+            assert forall|i: int| 0 <= i < b.len() implies (#[trigger] b[i]).1 == (Started {
+                at: os.sas()[b[i].0].started,
+                ending: os.sas()[b[i].0].ending,
+            }) by {
+                if i < a.len() {
+                    assert(b[i] == a[i]);
+                    assert(a[i].0 != session);
+                }
+            }
+            assert(os.sas() =~= old(os).sas().insert(
+                session,
+                SasProcess { started: now, confined: true, resumed: true, ending: false },
+            ));
+        }
+        SasPath::Process
     }
 
     /// The process in `session` has exited.
@@ -281,7 +466,39 @@ impl Running {
             final(os).sas() == old(os).sas().remove(session),
     )]
     pub fn exited<O: SasOs>(&mut self, os: &mut O, session: u32) {
-        unimplemented!()
+        let Some(i) = self.place(session) else {
+            proof! { assert(os.sas().remove(session) =~= os.sas()); }
+            return;
+        };
+        os.reap_sas(session);
+        self.list.remove(i);
+        proof! {
+            let (a, b) = (old(self).list@, self.list@);
+            let from = |j: int| if j < i { j } else { j + 1 };
+            assert forall|j: int| 0 <= j < b.len() implies #[trigger] b[j] == a[from(j)] by {}
+            assert forall|j: int, k: int| 0 <= j < k < b.len() implies (#[trigger] b[j]).0 != (
+            #[trigger] b[k]).0 by {
+                assert(a[from(j)].0 != a[from(k)].0);
+            }
+            assert forall|j: int| 0 <= j < b.len() implies (#[trigger] b[j]).0 != session by {
+                if j < i {
+                    assert(a[j].0 != a[i as int].0);
+                } else {
+                    assert(a[i as int].0 != a[j + 1].0);
+                }
+            }
+            assert forall|s: u32| #[trigger] os.sas().dom().contains(s) <==> keyed(b, s) by {
+                if keyed(a, s) && s != session {
+                    let j = choose|j: int| 0 <= j < a.len() && (#[trigger] a[j]).0 == s;
+                    let k = if j < i { j } else { j - 1 };
+                    assert(b[k].0 == s);
+                }
+                if keyed(b, s) {
+                    let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 == s;
+                    assert(a[from(j)].0 == s);
+                }
+            }
+        }
     }
 
     /// In each step of the supervisor: ends what has run for too long. The
@@ -292,6 +509,8 @@ impl Running {
             sas_ok(old(os).sas()),
             forall|s: u32| #[trigger]
                 old(os).sas().dom().contains(s) ==> old(os).sas()[s].started <= old(os).world().now,
+            old(os).world().now <= MAX_TIME,
+            now == old(os).world().now,
         ensures
             final(self).agrees(final(os).sas()),
             sas_ok(final(os).sas()),
@@ -308,7 +527,295 @@ impl Running {
                 },
             sas_due(final(os).sas(), r),
     )]
-    pub fn step<O: SasOs>(&mut self, os: &mut O) -> Option<Millis> {
-        unimplemented!()
+    pub fn step<O: SasOs>(&mut self, os: &mut O, now: Millis) -> Option<Millis> {
+        self.end_overdue(os, now);
+        self.first_due(os)
     }
 }
+
+verus! {
+
+pub open spec fn overdue(p: SasProcess, now: Millis) -> bool {
+    now >= p.started + SAS_LIMIT
+}
+
+impl Running {
+    /// The first half of [`Running::step`].
+    fn end_overdue<O: SasOs>(&mut self, os: &mut O, now: Millis)
+        requires
+            old(self).agrees(old(os).sas()),
+            sas_ok(old(os).sas()),
+            now == old(os).world().now,
+            now <= MAX_TIME,
+        ensures
+            final(self).agrees(final(os).sas()),
+            final(os).world() == old(os).world(),
+            final(os).sas().dom() == old(os).sas().dom(),
+            forall|s: u32| #[trigger]
+                final(os).sas().dom().contains(s) ==> final(os).sas()[s] == (SasProcess {
+                    ending: old(os).sas()[s].ending || overdue(old(os).sas()[s], now),
+                    ..old(os).sas()[s]
+                }),
+    {
+        let ghost before = os.sas();
+        let ghost list = self.list@;
+        let n = self.list.len();
+        let mut i = 0;
+        while i < n
+            invariant
+                n == self.list@.len() == list.len(),
+                i <= n,
+                now <= MAX_TIME,
+                self.agrees(os.sas()),
+                sas_ok(before),
+                os.world() == old(os).world(),
+                os.sas().dom() == before.dom(),
+                forall|j: int| 0 <= j < n ==> (#[trigger] self.list@[j]).0 == list[j].0,
+                forall|j: int|
+                    0 <= j < i ==> os.sas()[(#[trigger] self.list@[j]).0] == (SasProcess {
+                        ending: before[self.list@[j].0].ending || overdue(
+                            before[self.list@[j].0],
+                            now,
+                        ),
+                        ..before[self.list@[j].0]
+                    }),
+                forall|j: int|
+                    i <= j < n ==> os.sas()[(#[trigger] self.list@[j]).0] == before[self.list@[j].0],
+            decreases n - i,
+        {
+            let (session, started) = self.list[i];
+            let ghost (a, p) = (self.list@, os.sas());
+            assert(keyed(a, session)) by {
+                assert(a[i as int].0 == session);
+            }
+            assert(p.dom().contains(session));
+            assert(p[session] == before[session]);
+            if !started.ending && now >= started.at && now - started.at >= SAS_LIMIT {
+                os.end_sas(session);
+                self.list.set(i, (session, Started { at: started.at, ending: true }));
+                proof {
+                    let b = self.list@;
+                    assert(os.sas().dom() =~= before.dom());
+                    assert forall|j: int, k: int| 0 <= j < k < b.len() implies (#[trigger] b[j]).0
+                        != (#[trigger] b[k]).0 by {
+                        assert(a[j].0 != a[k].0);
+                    }
+                    assert forall|s: u32| #[trigger] keyed(b, s) <==> keyed(a, s) by {
+                        if keyed(a, s) {
+                            let j = choose|j: int| 0 <= j < a.len() && (#[trigger] a[j]).0 == s;
+                            assert(b[j].0 == s);
+                        }
+                        if keyed(b, s) {
+                            let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 == s;
+                            assert(a[j].0 == s);
+                        }
+                    }
+                    assert forall|j: int| 0 <= j < b.len() && j != i implies (#[trigger] b[j])
+                        == a[j] && b[j].0 != session by {
+                        if j < i {
+                            assert(a[j].0 != a[i as int].0);
+                        } else {
+                            assert(a[i as int].0 != a[j].0);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            assert forall|s: u32| #[trigger] os.sas().dom().contains(s) implies os.sas()[s] == (
+            SasProcess { ending: before[s].ending || overdue(before[s], now), ..before[s] }) by {
+                assert(keyed(self.list@, s));
+                let j = choose|j: int| 0 <= j < self.list@.len() && (#[trigger] self.list@[j]).0 == s;
+                assert(self.list@[j].0 == s);
+            }
+        }
+    }
+
+    /// The second half.
+    fn first_due<O: SasOs>(&self, _os: &O) -> (r: Option<Millis>)
+        requires
+            self.agrees(_os.sas()),
+            forall|s: u32| #[trigger] _os.sas().dom().contains(s) ==> _os.sas()[s].started <= MAX_TIME,
+        ensures
+            sas_due(_os.sas(), r),
+    {
+        let ghost p = _os.sas();
+        let n = self.list.len();
+        let mut due: Option<Millis> = None;
+        let mut i = 0;
+        while i < n
+            invariant
+                n == self.list@.len(),
+                i <= n,
+                self.agrees(p),
+                forall|s: u32| #[trigger] p.dom().contains(s) ==> p[s].started <= MAX_TIME,
+                due matches Some(t) ==> exists|s: u32| #[trigger]
+                    p.dom().contains(s) && !p[s].ending && t == p[s].started + SAS_LIMIT,
+                forall|j: int|
+                    0 <= j < i ==> (#[trigger] self.list@[j]).1.ending || (due matches Some(t) && t
+                        <= self.list@[j].1.at + SAS_LIMIT),
+            decreases n - i,
+        {
+            let (_session, started) = self.list[i];
+            assert(keyed(self.list@, _session)) by {
+                assert(self.list@[i as int].0 == _session);
+            }
+            assert(p.dom().contains(_session));
+            if !started.ending {
+                let at = started.at + SAS_LIMIT;
+                let sooner = match due {
+                    Some(t) => at < t,
+                    None => true,
+                };
+                if sooner {
+                    due = Some(at);
+                }
+            }
+            i += 1;
+        }
+        proof {
+            assert forall|s: u32| #[trigger] p.dom().contains(s) implies p[s].ending || (
+            due matches Some(t) && t <= p[s].started + SAS_LIMIT) by {
+                assert(keyed(self.list@, s));
+                let j = choose|j: int| 0 <= j < self.list@.len() && (#[trigger] self.list@[j]).0 == s;
+                assert(self.list@[j].1.at == p[s].started);
+            }
+        }
+        due
+    }
+}
+
+} // verus!
+
+// ---- One turn of the supervisor thread ------------------------------------------------
+
+/// What the supervisor thread is told beside [`Event`].
+#[verus_verify]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SasNews {
+    /// A client that may operate has asked for Ctrl+Alt+Del in this session.
+    Asked { session: u32 },
+    /// The process in this session has exited.
+    Exited { session: u32 },
+}
+
+verus! {
+
+/// What [`turn`] needs beyond [`SasOs`].
+pub trait SasThread: SasOs {
+    /// [`Supervisor::step`]. A method for what its `ensures` cannot say: it
+    /// makes only the calls of [`ServiceOs`], and none of them touches a process
+    /// of `sas()` or turns the clock back.
+    fn supervise(&mut self, supervisor: &mut Supervisor<Self>) -> (r: bool)
+        requires
+            old(supervisor).wf(),
+            running(old(supervisor).view(), old(self).world()) || over(
+                old(supervisor).view(),
+                old(self).world(),
+            ),
+        ensures
+            final(supervisor).wf(),
+            r ==> running(final(supervisor).view(), final(self).world()),
+            !r ==> all_ended(final(self).world()),
+            final(self).sas() == old(self).sas(),
+            old(self).world().now <= final(self).world().now,
+    ;
+
+    /// [`ServiceOs::now`], which touches no process of `sas()`.
+    fn clock(&mut self) -> (r: Millis)
+        ensures
+            old(self).world().now <= r <= MAX_TIME,
+            final(self).world() == (World { now: r, ..old(self).world() }),
+            final(self).sas() == old(self).sas(),
+    ;
+
+    /// What arrived, in its order. It ends a wait of [`ServiceOs::receive`],
+    /// which then returns `None` before its time.
+    fn news(&mut self) -> (r: Option<SasNews>)
+        ensures
+            final(self).world() == old(self).world(),
+            final(self).sas() == old(self).sas(),
+    ;
+
+    /// The last reading of the session list that did not fail, if there was one.
+    fn last_reading(&self) -> (r: Option<Arc<Reading>>)
+        ensures
+            r matches Some(reading) ==> listed(reading.sessions@) == self.world().sessions,
+    ;
+
+    /// For the log: what became of a request.
+    fn took(&mut self, session: u32, path: SasPath)
+        ensures
+            final(self).world() == old(self).world(),
+            final(self).sas() == old(self).sas(),
+    ;
+
+    /// [`ServiceOs::receive`] waits no longer than until `due`.
+    fn wake_by(&mut self, due: Option<Millis>)
+        ensures
+            final(self).world() == old(self).world(),
+            final(self).sas() == old(self).sas(),
+    ;
+}
+
+/// Between two steps of the supervisor, until it has stopped.
+pub open spec fn running(s: SupervisorView, w: World) -> bool {
+    following(s, w) || ending(s, w)
+}
+
+} // verus!
+
+/// One turn of the supervisor thread: a step of the supervisor, then one request
+/// for Ctrl+Alt+Del or the exit of its process, then the end of one that has run
+/// for too long. `false`: the service has stopped.
+#[verus_spec(r =>
+    requires
+        old(supervisor).wf(),
+        running(old(supervisor).view(), old(os).world()) || over(old(supervisor).view(), old(os).world()),
+        old(sas).agrees(old(os).sas()),
+        sas_ok(old(os).sas()),
+        sas_started(old(os).sas(), old(os).world().now),
+    ensures
+        final(supervisor).wf(),
+        r ==> running(final(supervisor).view(), final(os).world()),
+        !r ==> all_ended(final(os).world()),
+        final(sas).agrees(final(os).sas()),
+        sas_ok(final(os).sas()),
+        sas_started(final(os).sas(), final(os).world().now),
+)]
+pub fn turn<O: SasThread>(supervisor: &mut Supervisor<O>, sas: &mut Running, os: &mut O) -> bool {
+    if !os.supervise(supervisor) {
+        return false;
+    }
+    proof_decl! { let ghost w = os.world(); }
+    let now = os.clock();
+    proof! {
+        lemma_clock(supervisor.view(), w, os.world());
+    }
+    match os.news() {
+        Some(SasNews::Asked { session }) => {
+            // At stop nothing is started any more.
+            if !supervisor.is_stopping() {
+                if let Some(reading) = os.last_reading() {
+                    let path = sas.request(os, &reading, session, now);
+                    os.took(session, path);
+                }
+            }
+        }
+        Some(SasNews::Exited { session }) => sas.exited(os, session),
+        None => {}
+    }
+    let due = sas.step(os, now);
+    os.wake_by(due);
+    true
+}
+
+verus! {
+
+/// No process was started later than now.
+pub open spec fn sas_started(p: SasProcesses, now: Millis) -> bool {
+    forall|s: u32| #[trigger] p.dom().contains(s) ==> p[s].started <= now
+}
+
+} // verus!
