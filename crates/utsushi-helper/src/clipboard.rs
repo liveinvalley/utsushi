@@ -168,7 +168,6 @@ fn run(shared: Arc<Shared>, outbox: Arc<Outbox<HelperMessage>>) -> Res<()> {
         outbox,
         not_to_be_monitored,
         known: None,
-        own: None,
     };
     shared.window.store(window.0 as isize, Ordering::Release);
     // For a text that came before the window was known.
@@ -211,16 +210,12 @@ struct Thread {
     /// The text that the service knows of; empty if it knows that there is none.
     /// `None`: nothing was said yet.
     known: Option<String>,
-    /// The sequence number of the clipboard after this thread's last change.
-    own: Option<u32>,
 }
 
 impl Thread {
     /// The clipboard has changed, by whomever.
     fn changed(&mut self) {
-        // SAFETY: no preconditions.
-        let now = unsafe { GetClipboardSequenceNumber() };
-        if self.own == Some(now) || !input_desktop_is_default() {
+        if !input_desktop_is_default() {
             return;
         }
         let text = match self.read() {
@@ -234,8 +229,10 @@ impl Thread {
                 return;
             }
         };
-        // Programs that keep a history may put the same text there again. Sent
-        // again, it could go round between them and a client's.
+        // This thread's own change comes back here. The sequence number cannot
+        // tell it: Windows raises it once more when the clipboard is closed.
+        // And programs that keep a history may put the same text there again;
+        // it could go round between them and a client's.
         if self.known.as_ref() == Some(&text) {
             return;
         }
@@ -248,7 +245,7 @@ impl Thread {
     /// The text on the clipboard; empty if there is none that may be sent.
     fn read(&self) -> Res<Result<String, TooLong>> {
         let open = Open::new(self.window)?;
-        if open.has(self.not_to_be_monitored) {
+        if open.seems_to_hold(self.not_to_be_monitored) {
             debug!("the clipboard is not to be monitored");
             return Ok(Ok(String::new()));
         }
@@ -281,9 +278,8 @@ impl Thread {
         }
         let units = to_windows(text);
         match self.write(&units) {
-            Ok(own) => {
+            Ok(()) => {
                 debug!(bytes = text.len(), "a client's text is on the clipboard");
-                self.own = Some(own);
                 // As it would be read.
                 self.known = from_windows(&units).ok();
             }
@@ -291,8 +287,7 @@ impl Thread {
         }
     }
 
-    /// Returns the sequence number after it.
-    fn write(&self, units: &[u16]) -> Res<u32> {
+    fn write(&self, units: &[u16]) -> Res<()> {
         let memory = Memory::holding(units)?;
         let _open = Open::new(self.window)?;
         // SAFETY: the clipboard is open, by a window; the memory is movable and
@@ -301,9 +296,8 @@ impl Thread {
             EmptyClipboard().api("EmptyClipboard")?;
             SetClipboardData(UNICODE_TEXT, Some(HANDLE(memory.0.0))).api("SetClipboardData")?;
             std::mem::forget(memory);
-            // While nobody else can change it.
-            Ok(GetClipboardSequenceNumber())
         }
+        Ok(())
     }
 }
 
@@ -327,6 +321,25 @@ impl Open {
     fn has(&self, format: u32) -> bool {
         // SAFETY: no preconditions.
         unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+    }
+
+    /// Whether a format that a program has registered is there, as far as this
+    /// process can tell. Of what a program with fewer rights has put there,
+    /// Windows shows a process of LocalSystem only the texts; the token of the
+    /// thread makes no difference (measured, P4 stage 4). But the format that
+    /// follows one that is shown, or that is the first, is still named. One that
+    /// follows another registered format is **not found**.
+    fn seems_to_hold(&self, format: u32) -> bool {
+        // Far more than a program puts there.
+        let mut shown = [0; 128];
+        let mut n = 0;
+        // SAFETY: the binding passes the length; the out pointer is valid for
+        // the call. If it fails, `n` may be the number that it needs.
+        let _ = unsafe { GetUpdatedClipboardFormats(&mut shown, &mut n) };
+        let shown = &shown[..shown.len().min(n as usize)];
+        // SAFETY: the clipboard is open.
+        let is_next = |&after: &u32| unsafe { EnumClipboardFormats(after) } == format;
+        shown.contains(&format) || is_next(&0) || shown.iter().any(is_next)
     }
 }
 

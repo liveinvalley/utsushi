@@ -85,7 +85,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LSHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowTextW, MSG, TranslateMessage, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetWindowTextW, GetWindowThreadProcessId, MSG, TranslateMessage, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -588,19 +589,51 @@ fn edit_field() -> isize {
     window.recv().unwrap()
 }
 
+/// The arm64 runner shows a page of Windows, "Microsoft account", over the whole
+/// screen and over topmost windows. It is ended, on a runner only.
+async fn nothing_in_the_way(window: isize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        // SAFETY: no preconditions; the out pointer is valid for the call.
+        let (above, pid) = unsafe {
+            let above = WindowFromPoint(POINT { x: 50, y: 50 });
+            let mut pid = 0;
+            GetWindowThreadProcessId(above, Some(&mut pid));
+            (above.0 as isize, pid)
+        };
+        if above == window {
+            return;
+        }
+        assert!(Instant::now() < deadline, "a window of {pid} is in the way");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let ended = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .output();
+            eprintln!("process {pid} was in the way: {ended:?}");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 /// Types a key of the client.
 async fn tap(client: &mut Client, keysym: u32) {
     client.key(keysym, true).await;
     client.key(keysym, false).await;
 }
 
-/// Puts a text on the clipboard, as any program does; `hidden`: marked as not to
-/// be monitored.
-fn copy(text: &str, hidden: bool) {
+/// Where a program puts the mark that a text is not to be monitored.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    No,
+    BeforeTheText,
+    AfterTheText,
+}
+
+/// Puts a text on the clipboard, as any program does.
+fn copy(text: &str, mark: Mark) {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: the memory has room for the text, and is the clipboard's once it
-    // is set. Without a window, the clipboard is this thread's until it is
-    // closed.
+    // is set. The clipboard is this thread's until it is closed.
     unsafe {
         let set = |format: u32, units: &[u16]| {
             let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(units)).unwrap();
@@ -611,11 +644,14 @@ fn copy(text: &str, hidden: bool) {
         };
         open_clipboard();
         EmptyClipboard().unwrap();
-        if hidden {
-            let name = w!("ExcludeClipboardContentFromMonitorProcessing");
+        let name = w!("ExcludeClipboardContentFromMonitorProcessing");
+        if mark == Mark::BeforeTheText {
             set(RegisterClipboardFormatW(name), &[0]);
         }
         set(UNICODE_TEXT, &units);
+        if mark == Mark::AfterTheText {
+            set(RegisterClipboardFormatW(name), &[0]);
+        }
         CloseClipboard().unwrap();
     }
 }
@@ -681,6 +717,7 @@ async fn characters_and_texts_arrive() {
     let _ = tokio::time::timeout(Duration::from_secs(12), client.read_update()).await;
     picture(&mut client, Duration::from_secs(30), "for the texts").await;
 
+    nothing_in_the_way(window).await;
     // The user clicks into the field: that brings it to the front.
     client.pointer(50, 50, 0).await;
     client.pointer(50, 50, 1).await;
@@ -743,7 +780,7 @@ async fn characters_and_texts_arrive() {
     let latin_1 = CutText::Plain(questions.into_bytes());
     assert_eq!(plain.read_cut_text().await, latin_1);
     let theirs = JAPANESE.replace("日本", "韓国");
-    copy(&theirs.replace('\n', "\r\n"), false);
+    copy(&theirs.replace('\n', "\r\n"), Mark::No);
     assert_eq!(client.copied_text().await, theirs);
     let CutText::Plain(_) = plain.read_cut_text().await else {
         panic!("an extended text to a client without the extension");
@@ -753,10 +790,12 @@ async fn characters_and_texts_arrive() {
     plain.cut_text(b"caf\xe9\nau lait").await;
     is_pasted("café\r\nau lait").await;
     assert_eq!(client.copied_text().await, "café\nau lait");
-    copy("a password", true);
-    // Once the helper has seen it, or this would show nothing.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    copy("crème", false);
+    for mark in [Mark::BeforeTheText, Mark::AfterTheText] {
+        copy("a password", mark);
+        // Once the helper has seen it, or this would show nothing.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    copy("crème", Mark::No);
     let expected = CutText::Plain(b"cr\xe8me".to_vec());
     assert_eq!(plain.read_cut_text().await, expected);
     assert_eq!(client.copied_text().await, "crème");

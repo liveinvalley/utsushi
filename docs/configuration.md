@@ -39,7 +39,7 @@ Text goes both ways between a session and its clients: at most 1 MiB, and nothin
 
 - Clients with the Extended Clipboard extension (such as TigerVNC and noVNC) get any text. The others get Latin-1 only, with `?` for every other character.
 - A client's text is taken only while that client may operate the session (`view_only`, `input`).
-- Every client of the session that is not `view_only` gets what is copied in it. **The traffic is not encrypted.** What a program marks as not for clipboard monitors is not sent; password managers do so.
+- Every client of the session that is not `view_only` gets what is copied in it. **The traffic is not encrypted.** Password managers mark a text as not for clipboard monitors. utsushi does not send such a text, **but it does not see every such mark**: not one that the program puts behind another format of its own ([why](p4/specifications.md#8-threads)). Where this matters, use `view_only` for the listener, or do not copy passwords in the session.
 - After a client has moved to another session, it gets only what is copied there from then on.
 
 ## Ctrl+Alt+Del

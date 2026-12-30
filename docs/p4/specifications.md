@@ -325,7 +325,8 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 | Connection task → supervisor, for Ctrl+Alt+Del | No: an event | At most one process for each session |
 
 - **The clipboard thread owns a window** for the notices of Windows, so it stays on `winsta0\default` and does not follow a desktop switch, which the capture and input threads must (A6). On the secure desktop it does nothing.
-- It does not report its own changes, which it knows by the sequence number of the clipboard. Nor does it report the text that the service knows already: programs that keep a history put a text there again.
+- It does not report a text that the service knows already. This covers its own changes, and programs that keep a history and put a text there again. The sequence number of the clipboard cannot tell its own changes: Windows raises it once more when the clipboard is closed (measured).
+- **The mark "not to be monitored" is found only in part.** Of what a program with fewer rights has put on the clipboard, Windows shows a process of LocalSystem only the texts, and names of the other formats only the first one and those that directly follow a text (measured in stage 4, on both CI runners). The token of the thread makes no difference. So a mark that follows another registered format is not seen, and the text is sent. To see it always, the reading would have to be done by a process with the user's token.
 - A thread that hangs in a call to the clipboard ends no helper: texts stop, the rest goes on. The log says so.
 
 ## 9. Properties
