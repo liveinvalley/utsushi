@@ -930,6 +930,12 @@ impl Peer {
         }
     }
 
+    /// Whether the extended messages are in use: for [`next_message`].
+    #[verus_spec(r => ensures r == self@.extended)]
+    pub fn extended(&self) -> bool {
+        self.extended
+    }
+
     /// `SetEncodings` arrived. `true`: the server's *caps* are to be sent.
     #[verus_spec(r =>
         ensures

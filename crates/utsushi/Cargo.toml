@@ -24,9 +24,13 @@ tokio = { version = "1.54", features = ["rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 windows = { version = "=0.101.0", features = [
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Services",
     "Win32_System_Threading",
@@ -40,7 +44,10 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "=0.101.0", features = [
     "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Shutdown",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",

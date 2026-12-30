@@ -12,7 +12,7 @@ use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::pixel::{self, ValidPixelFormat, convert};
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::strips::strips;
-use utsushi_rfb::clipboard::{Stream, Taken as Piece};
+use utsushi_rfb::clipboard::{Extended, Offer, Peer, Stream, Taken as Piece, unpack_text};
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::keys::{KeyPath, Mapped};
 use utsushi_rfb::messages::{
@@ -21,10 +21,12 @@ use utsushi_rfb::messages::{
 };
 use utsushi_rfb::parse::ParserConfig;
 use utsushi_rfb::server::{
-    Rectangle, SERVER_PIXEL_FORMAT, write_copy_rect, write_framebuffer_update,
-    write_rectangle_header, write_server_init,
+    Rectangle, SERVER_PIXEL_FORMAT, extended_text, write_clipboard_caps, write_clipboard_notify,
+    write_clipboard_provide, write_clipboard_request, write_copy_rect, write_cut_text,
+    write_framebuffer_update, write_rectangle_header, write_server_init,
 };
 use utsushi_rfb::stream::MAX_READ;
+use utsushi_rfb::zlib::Zlib;
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
@@ -92,6 +94,39 @@ impl From<io::Error> for Close {
     }
 }
 
+/// Which clipboard messages are to be sent next. Flags and no queue: a client
+/// that asks again and again without reading gets one answer.
+#[derive(Clone, Copy, Debug, Default)]
+struct Due {
+    /// The server's *caps*.
+    caps: bool,
+    /// A *request* for the client's text.
+    request: bool,
+    /// The answer to a *peek*.
+    peek: bool,
+    /// The answer to a *request*.
+    provide: bool,
+    /// The session may have a new text.
+    news: bool,
+}
+
+/// Waits for the next text of a session; for ever if there is no session.
+async fn next_text(texts: &mut Option<watch::Receiver<()>>) {
+    if let Some(texts) = texts
+        && texts.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+/// CR LF becomes LF, in what came as a plain message. The unpacking does it for
+/// the extended ones.
+fn from_latin_1(text: &[u8]) -> Vec<u8> {
+    let text: String = text.iter().map(|&b| char::from(b)).collect();
+    text.replace("\r\n", "\n").into_bytes()
+}
+
 struct Connection<'a> {
     shared: &'a Arc<Shared>,
     id: ConnectionId,
@@ -112,6 +147,13 @@ struct Connection<'a> {
     encodings: Encodings,
     /// The keys of the client, wherever the connection moves.
     keys: KeyPath,
+    /// What the client knows of clipboards (X-2).
+    peer: Peer,
+    /// Says that the session has a new text.
+    texts: Option<watch::Receiver<()>>,
+    /// The serial of the last text of this session that was offered.
+    offered: Option<u64>,
+    due: Due,
     /// The QEMU Extended Key Event acknowledgement is due in the next update.
     ack_due: bool,
     /// A FramebufferUpdateRequest is waiting for an answer.
@@ -167,9 +209,14 @@ pub(crate) async fn run(
             shared.config.keysym_overrides.clone(),
             shared.config.debounce,
         ),
+        peer: Peer::new(),
+        texts: None,
+        offered: None,
+        due: Due::default(),
         ack_due: false,
         requested: false,
     };
+    connection.listen();
     // P-6: it never keeps more than one unfinished message.
     let mut input = Stream::new();
     let mut chunk = vec![0u8; MAX_READ];
@@ -177,6 +224,11 @@ pub(crate) async fn run(
         // At most 60 bytes (the handshake's read size), so within `MAX_READ`.
         connection.handle_input(&mut input, &leftover)?;
         loop {
+            let texts = connection.texts_due();
+            if !texts.is_empty() {
+                connection.send(&mut writer, &texts).await?;
+                continue;
+            }
             if connection.requested
                 && let Some(update) = connection.update()?
             {
@@ -200,6 +252,7 @@ pub(crate) async fn run(
                 // Also when no request waits: what the client holds is released
                 // as soon as it no longer sees the output.
                 () = notify.notified() => connection.refresh(),
+                () = next_text(&mut connection.texts) => connection.due.news = true,
             }
         }
     }
@@ -240,6 +293,17 @@ impl Connection<'_> {
         ));
         info!(?from, to = ?seat.session(), "moved");
         self.cursor_stale = self.cursor_shown;
+        // The client gets nothing of the old session any more.
+        self.peer.moved();
+        self.listen();
+    }
+
+    /// Hears of the texts of the session that the connection is bound to now.
+    fn listen(&mut self) {
+        self.texts = self.seat().texts().and_then(|t| t.texts());
+        self.offered = None;
+        // For one that came between the binding and this.
+        self.due.news = true;
     }
 
     /// See [`Seat::refresh`].
@@ -268,16 +332,15 @@ impl Connection<'_> {
 
     /// Takes one read, and handles every complete message.
     fn handle_input(&mut self, input: &mut Stream, data: &[u8]) -> Result<(), Close> {
-        // The server does not list the extended clipboard yet (P4 stage 4), so no
-        // client may use its messages.
-        let extended = false;
-        let mut got = input.receive(data, &self.parser, extended);
+        let mut got = input.receive(data, &self.parser, self.peer.extended());
         loop {
             for piece in got.taken {
                 match piece {
                     Piece::Message(message) => self.handle_message(message)?,
-                    Piece::Skipped(bytes) => debug!(bytes, "client cut text skipped"),
-                    Piece::Extended(_) => {}
+                    Piece::Skipped(bytes) => {
+                        info!(bytes, "a text of the client is too long; skipped");
+                    }
+                    Piece::Extended(message) => self.handle_extended(message),
                 }
             }
             if let Some(reason) = got.invalid {
@@ -288,7 +351,7 @@ impl Connection<'_> {
             if !got.again {
                 return Ok(());
             }
-            got = input.receive(&[], &self.parser, extended);
+            got = input.receive(&[], &self.parser, self.peer.extended());
         }
     }
 
@@ -312,6 +375,81 @@ impl Connection<'_> {
         }
     }
 
+    fn handle_extended(&mut self, message: Extended) {
+        match message {
+            Extended::Caps { actions, text_size } => self.peer.caps(actions, text_size),
+            Extended::Request => self.due.provide = true,
+            Extended::Peek => self.due.peek = true,
+            Extended::Notify { text } => self.due.request = text,
+            Extended::Provide { packed } => match unpack_text(&mut Zlib::new(&packed)) {
+                Ok(text) => self.take_text(text),
+                Err(why) => info!(?why, bytes = packed.len(), "a text of the client dropped"),
+            },
+            Extended::Other => {}
+        }
+    }
+
+    /// The client's text goes to the session, if it may operate it.
+    fn take_text(&mut self, text: Vec<u8>) {
+        let (id, bytes) = (self.id, text.len());
+        self.refresh();
+        let taken = self.seat().input().is_some_and(|s| s.text(id, text));
+        debug!(bytes, taken, "text of the client");
+    }
+
+    /// The clipboard messages to send now; empty if there are none. Whether the
+    /// client may get the text is asked here, at the moment of sending (T-2).
+    fn texts_due(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let due = std::mem::take(&mut self.due);
+        let id = self.id;
+        if due.caps {
+            write_clipboard_caps(&self.auth, &mut out);
+        }
+        if due.request && self.seat().input().is_some_and(|s| s.takes_text(id)) {
+            write_clipboard_request(&self.auth, &mut out);
+        }
+        if due.provide || due.peek {
+            let told = self.peer.requested();
+            let texts = self.seat().texts();
+            let text = told.and_then(|serial| texts?.text_for(id, Some(serial)));
+            match text.as_ref().and_then(|(_, t)| std::str::from_utf8(t).ok()) {
+                Some(text) if due.provide => {
+                    write_clipboard_provide(&self.auth, &extended_text(text), &mut out);
+                }
+                text => write_clipboard_notify(&self.auth, text.is_some(), &mut out),
+            }
+        }
+        if due.news {
+            self.offer(&mut out);
+        }
+        out
+    }
+
+    /// Tells the client of the newest text, or sends it.
+    fn offer(&mut self, out: &mut Vec<u8>) {
+        let id = self.id;
+        let Some((serial, text)) = self.seat().texts().and_then(|t| t.text_for(id, None)) else {
+            return;
+        };
+        if self.offered.replace(serial) == Some(serial) {
+            return;
+        }
+        // The service takes only UTF-8.
+        let Ok(text) = std::str::from_utf8(&text) else {
+            return;
+        };
+        let length = text.len() + text.bytes().filter(|&b| b == b'\n').count() + 1;
+        let offer = self.peer.changed(serial, length);
+        match offer {
+            Offer::Plain => write_cut_text(&self.auth, text, out),
+            Offer::Notify => write_clipboard_notify(&self.auth, true, out),
+            Offer::Provide => write_clipboard_provide(&self.auth, &extended_text(text), out),
+            Offer::Nothing => {}
+        }
+        debug!(bytes = text.len(), ?offer, "text of the session");
+    }
+
     fn handle_message(&mut self, message: ClientMessage) -> Result<(), Close> {
         match message {
             ClientMessage::SetPixelFormat(format) => {
@@ -333,6 +471,7 @@ impl Connection<'_> {
                     self.ack_due = true;
                 }
                 self.encodings = new;
+                self.due.caps = self.peer.encodings(&list);
             }
             ClientMessage::FramebufferUpdateRequest { incremental, .. } => {
                 // The whole frame is served whatever area the client asks for.
@@ -354,9 +493,7 @@ impl Connection<'_> {
                     input.pointer(id, x, y, button_mask);
                 }
             }
-            ClientMessage::ClientCutText(text) => {
-                debug!(bytes = text.len(), "client cut text dropped");
-            }
+            ClientMessage::ClientCutText(text) => self.take_text(from_latin_1(&text)),
         }
         Ok(())
     }

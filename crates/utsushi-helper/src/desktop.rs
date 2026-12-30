@@ -83,6 +83,19 @@ impl DesktopOs for WinDesktops {
     }
 }
 
+/// Whether the desktop that has the input is `Default`: not the one of the
+/// sign-in and of Ctrl+Alt+Del, nor a screen saver's. For a thread that does not
+/// follow. `false` also if Windows does not say.
+pub fn input_desktop_is_default() -> bool {
+    let mut os = WinDesktops::default();
+    let Ok(desktop) = os.open_input_desktop() else {
+        return false;
+    };
+    let name = os.name(&desktop);
+    os.close_desktop(desktop);
+    name.is_ok_and(|n| String::from_utf16_lossy(&n).eq_ignore_ascii_case("Default"))
+}
+
 /// The input desktop that the current thread was last attached to. Its handle
 /// stays open until the process ends (finding F23).
 pub struct Attached {

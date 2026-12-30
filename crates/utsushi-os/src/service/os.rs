@@ -481,7 +481,7 @@ pub trait ServiceOs: Sized {
     ;
 
     /// `OpenProcessToken`, `DuplicateTokenEx`, `SetTokenInformation` with
-    /// `TokenSessionId`.
+    /// `TokenSessionId`, `TokenIntegrityLevel` and `TokenUIAccess` (ADR-021).
     fn session_token(&mut self, session: u32) -> (r: Result<Self::Token, OsError>)
         ensures
             match r {

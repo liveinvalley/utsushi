@@ -8,13 +8,14 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
+use utsushi_ipc::input::{Assembler, Joined};
 use utsushi_ipc::layout::Layout;
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::reader::{Collection, SectionReader};
 pub use utsushi_os::service::os::Fault;
 use utsushi_os::service::section::{NotCollected, RemoteHandles};
 
-use super::queue::{Outbox, Sent, Wake};
+use super::queue::{BadText, Outbox, Sent, Wake};
 
 /// Ends the helper's process. Never waits for it to exit: the exit is seen
 /// on the process handle, and [`HelperLink::wait`] returns [`Wake::Ended`].
@@ -110,14 +111,25 @@ impl Heartbeat {
 }
 
 /// The reader thread's `deliver` for the service side: `Pong` and `Hello`
-/// go to the heartbeat; every message but `Pong` to the inbox.
+/// go to the heartbeat; the parts of a clipboard text are put together, and the
+/// text goes to its place in the inbox; every other message, and `Hello`, to the
+/// queue of the inbox.
 pub fn deliver_to(
     heartbeat: &Heartbeat,
     inbox: &super::queue::Inbox<HelperMessage>,
 ) -> impl FnMut(HelperMessage) -> bool {
+    let mut texts = Assembler::new();
     move |m| match m {
         HelperMessage::Pong { counter } => {
             heartbeat.pong(counter);
+            true
+        }
+        HelperMessage::Clipboard(part) => {
+            match texts.push(part) {
+                Joined::More => {}
+                Joined::Text(text) if std::str::from_utf8(&text).is_ok() => inbox.text(Ok(text)),
+                Joined::Text(_) | Joined::TooLong => inbox.text(Err(BadText)),
+            }
             true
         }
         m => {

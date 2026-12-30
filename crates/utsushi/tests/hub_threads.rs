@@ -30,7 +30,7 @@ fn frame_threads(expected: usize) {
 
 #[test]
 fn the_thread_of_a_session_ends_with_it() {
-    let mut sessions = Sessions::<FakeLink>::new(&[]);
+    let mut sessions = Sessions::<FakeLink>::new(&[], std::sync::Arc::new(|_| {}));
     let mut now = 0;
     let mut read = |sessions: &mut Sessions<FakeLink>, ids: &[u32]| {
         let reading = Reading {

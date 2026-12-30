@@ -15,6 +15,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use utsushi_os::service::os::Event;
+use utsushi_os::service::sas::SasNews;
 use utsushi_os::service::status::{Report, ServiceState, Status, StatusOs};
 use windows::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
@@ -30,7 +31,8 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{PWSTR, w};
 
-use super::supervisor::{WinOs, run as run_supervisor};
+use super::sas;
+use super::supervisor::{Notice, WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
 use crate::config;
 use crate::sessions::{self, Sessions};
@@ -38,7 +40,7 @@ use crate::sessions::{self, Sessions};
 /// What `service_main` and the control handler share.
 struct Shared {
     options: Options,
-    events: Mutex<Option<Sender<Event>>>,
+    events: Mutex<Option<Sender<Notice>>>,
     /// Once the handler is registered.
     status: Mutex<Option<Status<WinStatus>>>,
 }
@@ -141,7 +143,7 @@ fn with_status<R>(f: impl FnOnce(&mut Status<WinStatus>) -> R) -> Option<R> {
 
 fn send(event: Event) {
     if let Some(events) = &*shared().events.lock().unwrap_or_else(|e| e.into_inner()) {
-        let _ = events.send(event);
+        let _ = events.send(event.into());
     }
 }
 
@@ -223,8 +225,8 @@ fn init_log(options: &Options) -> Result<(), String> {
 
 fn serve_until_stopped(
     options: &Options,
-    events: Sender<Event>,
-    received: mpsc::Receiver<Event>,
+    events: Sender<Notice>,
+    received: mpsc::Receiver<Notice>,
 ) -> Result<(), String> {
     init_log(options)?;
     info!(
@@ -235,6 +237,8 @@ fn serve_until_stopped(
     for warning in config::warnings(&listeners) {
         warn!("{warning}");
     }
+    sas::check_policies();
+    sas::no_error_reporting();
     // Never from PATH (§3.7).
     let exe = std::env::current_exe()
         .map_err(|e| format!("current_exe: {e}"))?
@@ -243,7 +247,11 @@ fn serve_until_stopped(
         return Err(format!("{} not found", exe.display()));
     }
 
-    let sessions = Sessions::new(&listeners);
+    let asks = events.clone();
+    let ask = move |session| {
+        let _ = asks.send(Notice::Sas(SasNews::Asked { session }));
+    };
+    let sessions = Sessions::new(&listeners, Arc::new(ask));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -272,7 +280,7 @@ fn serve_until_stopped(
             };
             error!("{reason}");
             let _ = failed.set(reason);
-            let _ = stop.send(Event::Stop);
+            let _ = stop.send(Event::Stop.into());
         })
         .map_err(|e| format!("network thread: {e}"))?;
 

@@ -44,6 +44,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use super::handle::{Handle, at, value};
+use super::token;
 
 /// The exit code a helper gets when the service terminates it.
 pub const TERMINATED: u32 = 0xC000_013A;
@@ -93,6 +94,22 @@ pub struct Process {
 }
 
 impl Process {
+    /// Takes ownership of a new process and its thread.
+    ///
+    /// # Safety
+    ///
+    /// The handles in `info` are open, and nothing else owns or closes them.
+    pub unsafe fn own(id: u64, info: &PROCESS_INFORMATION) -> Self {
+        // SAFETY: as the caller promises.
+        let (process, thread) = unsafe { (Handle::own(info.hProcess), Handle::own(info.hThread)) };
+        Self {
+            id,
+            pid: info.dwProcessId,
+            handle: Arc::new(process),
+            thread: RefCell::new(Some(thread)),
+        }
+    }
+
     /// Lets it run.
     pub fn resume(&self) -> io::Result<()> {
         let Some(thread) = self.thread.take() else {
@@ -145,11 +162,14 @@ pub fn terminate(process: &Handle) {
     let _ = unsafe { TerminateProcess(process.raw(), TERMINATED) };
 }
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+pub fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
 }
 
-/// This process's token for session `session`, as a primary token.
+/// This process's token for session `session`, as a primary token. It stays that
+/// of LocalSystem, but at the High level with the UIAccess flag (ADR-021): a
+/// process of the System level is not shown which texts on the clipboard are not
+/// to be monitored, and without the flag no input would reach the lock screen.
 pub fn session_token(session: u32) -> io::Result<Handle> {
     let mut own = HANDLE::default();
     // SAFETY: the out pointer is valid for the call.
@@ -187,19 +207,23 @@ pub fn session_token(session: u32) -> io::Result<Handle> {
             size_of::<u32>() as u32,
         )
     }
-    .map_err(at("SetTokenInformation"))?;
+    .map_err(at("SetTokenInformation(TokenSessionId)"))?;
+    token::change_level(&token, |_| token::HIGH)?;
+    token::allow_ui_access(&token)?;
     Ok(token)
 }
 
-/// A process-thread attribute list holding one handle list.
-struct HandleList {
+/// A process-thread attribute list with one attribute, whose value is a list of
+/// `T`.
+pub struct Attribute<T> {
     buffer: Vec<u64>,
     /// Kept alive while the list points to it.
-    _handles: Box<[HANDLE]>,
+    value: Box<[T]>,
 }
 
-impl HandleList {
-    fn new(handles: &[HANDLE]) -> io::Result<Self> {
+impl<T: Copy> Attribute<T> {
+    /// `attribute` is one that takes a value of this type.
+    pub fn new(attribute: u32, value: &[T]) -> io::Result<Self> {
         let mut size = 0usize;
         // SAFETY: asks for the size only; fails with "insufficient buffer".
         let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
@@ -207,20 +231,19 @@ impl HandleList {
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
         // SAFETY: `buffer` holds `size` bytes, aligned for the list.
         unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }?;
-        let handles: Box<[HANDLE]> = handles.into();
         let this = Self {
             buffer,
-            _handles: handles,
+            value: value.into(),
         };
-        // SAFETY: the list is initialised; the handle array lives in the
-        // box, which does not move and lives as long as the list.
+        // SAFETY: the list is initialised; the value lives in the box, which
+        // does not move and lives as long as the list.
         let updated = unsafe {
             UpdateProcThreadAttribute(
                 this.list(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                Some(this._handles.as_ptr().cast()),
-                size_of_val(&*this._handles),
+                attribute as usize,
+                Some(this.value.as_ptr().cast()),
+                size_of_val(&*this.value),
                 None,
                 None,
             )
@@ -228,13 +251,15 @@ impl HandleList {
         updated?;
         Ok(this)
     }
+}
 
-    fn list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+impl<T> Attribute<T> {
+    pub fn list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         LPPROC_THREAD_ATTRIBUTE_LIST(self.buffer.as_ptr().cast_mut().cast())
     }
 }
 
-impl Drop for HandleList {
+impl<T> Drop for Attribute<T> {
     fn drop(&mut self) {
         // SAFETY: initialised in `new`.
         unsafe { DeleteProcThreadAttributeList(self.list()) };
@@ -294,7 +319,7 @@ pub fn create_suspended(
     inherited: [&Handle; 5],
 ) -> io::Result<Process> {
     let inherited = inherited.map(Handle::raw);
-    let list = HandleList::new(&inherited)?;
+    let list = Attribute::new(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     let app = wide(exe.as_os_str());
     let mut command_line: Vec<u16> = format!(
         "\"{}\" --mutex {} --event {} --input {} --output {} --notes {}",
@@ -342,16 +367,11 @@ pub fn create_suspended(
     .map_err(at("CreateProcessAsUserW"))?;
     // SAFETY: CreateProcessAsUserW returned both handles to this process,
     // and nothing else owns them.
-    let (process, thread) = unsafe { (Handle::own(info.hProcess), Handle::own(info.hThread)) };
+    let process = unsafe { Process::own(id, &info) };
     // P2 stage 5, assumption A2: did it join the service's job?
-    match in_job(process.raw()) {
+    match in_job(process.handle.raw()) {
         Ok(in_job) => info!(in_job, "helper created, before it joins its job"),
         Err(e) => warn!("the new helper: {e}"),
     }
-    Ok(Process {
-        id,
-        pid: info.dwProcessId,
-        handle: Arc::new(process),
-        thread: RefCell::new(Some(thread)),
-    })
+    Ok(process)
 }

@@ -758,6 +758,24 @@ pub proof fn l8_an_event_elsewhere_changes_nothing(
 {
 }
 
+/// The clock was read between two steps.
+pub proof fn lemma_clock(s: SupervisorView, v: World, w: World)
+    requires
+        following(s, v) || ending(s, v),
+        w == (World { now: w.now, ..v }),
+        v.now <= w.now <= MAX_TIME,
+    ensures
+        following(s, v) ==> following(s, w),
+        ending(s, v) ==> ending(s, w),
+{
+    if following(s, v) {
+        assert forall|i: int| 0 <= i < s.slots.len() implies slot_ok(#[trigger] s.slots[i], w) by {
+            assert(slot_ok(s.slots[i], v));
+            lemma_later(s.slots[i].follower, v.now, w.now);
+        }
+    }
+}
+
 } // verus!
 
 /// The inputs for the follower of one session.
@@ -936,6 +954,15 @@ impl<O: ServiceOs> Supervisor<O> {
     fn wait(&self, os: &mut O) -> Option<Event> {
         let until = self.next_wake();
         os.receive(until)
+    }
+
+    /// The service is to stop: no process is started any more.
+    #[verus_spec(r =>
+        ensures
+            r == (self.view().stop_at is Some),
+    )]
+    pub fn is_stopping(&self) -> bool {
+        self.stop_at.is_some()
     }
 
     /// One turn: what is due, then one event. `false`: the service has

@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::{Geometry, Place, gdi};
 use crate::desktop::Attached;
+use crate::dpi::see_physical_pixels;
 use crate::input_queue::{Command, InputQueue};
 use crate::keyboard::Keyboard;
 use crate::notes::Notes;
@@ -84,6 +85,7 @@ fn run(
     notes: Notes<Places>,
     counts: Arc<InputCounts>,
 ) {
+    see_physical_pixels();
     let mut os = WinInput {
         geometry,
         notes,

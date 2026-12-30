@@ -3,6 +3,7 @@
 //! as `os/supervisor.rs` does.
 
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
@@ -61,11 +62,16 @@ pub struct Rig {
     next_id: u64,
     /// Of each listener.
     pub addr: Vec<SocketAddr>,
+    /// The sessions in which Ctrl+Alt+Del was asked for.
+    pub asked: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Rig {
     pub fn new(listeners: Vec<Listener>) -> Self {
-        let sessions = Sessions::new(&listeners);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let asks = Arc::clone(&asked);
+        let ask = Arc::new(move |session| asks.lock().unwrap().push(session));
+        let sessions = Sessions::new(&listeners, ask);
         let sockets: Vec<_> = listeners
             .into_iter()
             .map(|l| {
@@ -83,6 +89,7 @@ impl Rig {
             now: 0,
             next_id: 1,
             addr,
+            asked,
         }
     }
 

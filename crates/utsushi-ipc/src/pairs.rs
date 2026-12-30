@@ -92,6 +92,13 @@ impl<K, V> Pairs<K, V> {
     pub open spec fn map(self) -> Map<K, V> {
         map_of(self.list())
     }
+
+    pub proof fn lemma_once(tracked &self)
+        ensures
+            once(self.list()),
+    {
+        use_type_invariant(self);
+    }
 }
 
 } // verus!

@@ -14,6 +14,7 @@
 //!   pipe.
 //! - **input**: injects (§3.5), and notes what is down in the section of notes
 //!   (P4 specifications §3.2).
+//! - **clipboard**: the texts of the clipboard (P4 specifications §8).
 //!
 //! The helper exits on `Shutdown`, when its input pipe closes, and on any
 //! fault, with an exit code that says which ([`EXIT_QUEUE_FULL`] …).
@@ -33,13 +34,15 @@ use std::time::Duration;
 
 use tracing::{error, info, warn};
 use utsushi::helper::{OUTBOX_CAPACITY, Outbox, ReaderEnd, run_reader, run_writer};
+use utsushi::os::token;
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
-use utsushi_ipc::input::InputMessage;
+use utsushi_ipc::input::{InputMessage, Part};
 use utsushi_os::service::supervisor::SHUTDOWN_WAIT;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::capture::Geometry;
+use crate::clipboard::{self, Texts};
 use crate::input::{self, InputCounts};
 use crate::input_queue::InputQueue;
 use crate::notes::Notes;
@@ -78,6 +81,14 @@ pub fn exit(code: u8) -> ! {
 
 /// The helper's `main`.
 pub fn main() -> ExitCode {
+    // The Ctrl+Alt+Del process (ADR-016): it runs with the user's token, does
+    // this and nothing else.
+    if std::env::args().skip(1).eq(["sas"]) {
+        return match utsushi::os::sas::send(true) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // Rule 6: a panic anywhere aborts the process, before any thread starts.
     std::panic::set_hook(Box::new(|info| {
         eprintln!("utsushi-helper: {info}");
@@ -134,6 +145,7 @@ pub fn main() -> ExitCode {
         version = env!("CARGO_PKG_VERSION"),
         session_id, process_id, "helper started"
     );
+    let sees_marks = level_and_ui_access();
     // P2 stage 5, assumption A9: the manifest's PerMonitorV2 took effect.
     // SAFETY: no preconditions; both values are only compared.
     let per_monitor_v2 = unsafe {
@@ -158,6 +170,13 @@ pub fn main() -> ExitCode {
             exit(EXIT_THREAD);
         }
     };
+    let (mut texts, clipboard) = match clipboard::spawn(Arc::clone(&outbox), sees_marks) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("clipboard thread: {e}");
+            exit(EXIT_THREAD);
+        }
+    };
     let heartbeat = Arc::new(AtomicU64::new(0));
     let (commands, received) = sync_channel(COMMAND_QUEUE);
     let flags = Arc::new(Flags::default());
@@ -166,12 +185,13 @@ pub fn main() -> ExitCode {
     let (shared, beat) = (Shared::new(state), Arc::clone(&heartbeat));
     // Made on its own thread, which it attaches to desktops.
     spawn("manager", move || {
-        Manager::new(shared, received, beat).run()
+        Manager::new(shared, received, beat, clipboard).run()
     });
 
     let mut shutdown = false;
-    let end = run_reader::<ServiceMessage, _>(&input, |m| {
-        deliver(m, &outbox, &heartbeat, &commands, &injector, &mut shutdown)
+    let end = run_reader::<ServiceMessage, _>(&input, |m| match m {
+        ServiceMessage::Clipboard(part) => to_clipboard(&mut texts, part),
+        m => deliver(m, &outbox, &heartbeat, &commands, &injector, &mut shutdown),
     });
     let code = match end {
         ReaderEnd::Flooded if shutdown => {
@@ -221,6 +241,15 @@ fn to_manager(commands: &SyncSender<Command>, c: Command) -> bool {
     }
 }
 
+/// The same for a part of a clipboard text.
+fn to_clipboard(texts: &mut Texts, part: Part) -> bool {
+    if !texts.part(part) {
+        warn!("a clipboard text of the service is none");
+        exit(EXIT_INVALID);
+    }
+    true
+}
+
 /// The reader's `deliver`: never waits. `false` ends the reader: a full
 /// queue, or `Shutdown`.
 fn deliver(
@@ -267,7 +296,25 @@ fn deliver(
             false
         }
         ServiceMessage::Input(m) => injector.queue(m),
-        // The clipboard thread is stage 4 of P4; the service sends none yet.
+        // For `to_clipboard`.
         ServiceMessage::Clipboard(_) => true,
+    }
+}
+
+/// Logs with which rights this process runs (ADR-021). Returns whether Windows
+/// shows it every format on the clipboard: up to the High level.
+fn level_and_ui_access() -> bool {
+    match token::of_this_process() {
+        Ok((level, ui_access)) => {
+            info!("integrity level {level:#x}, ui_access={ui_access}");
+            if !ui_access && level <= token::HIGH {
+                error!("without UIAccess no input reaches the lock screen");
+            }
+            level <= token::HIGH
+        }
+        Err(e) => {
+            error!("the rights of this process are not known: {e}");
+            false
+        }
     }
 }

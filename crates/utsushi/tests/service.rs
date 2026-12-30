@@ -21,6 +21,15 @@
 //!    session. The log says how long a reading of the
 //!    session list took.
 //!
+//! `characters_and_texts_arrive`: a window of this test gets the characters that
+//! a client types, whatever state of Shift and Caps Lock they need, and the
+//! clipboard goes both ways, in Unicode and in Latin-1. What a program marks as
+//! not to be monitored stays.
+//!
+//! `ctrl_alt_del_opens_its_screen`: by the product's own way, with the policy
+//! that it needs. It leaves the console on the desktop `Winlogon`, so CI gives it
+//! a runner of its own.
+//!
 //! `the_console_is_shown_without_remote_desktop_services`: `TermService` is
 //! stopped, then the service started. `console` gives a frame. `TermService`
 //! and what depends on it are started again however the test ends.
@@ -45,29 +54,44 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use support::PASSWORD;
-use support::client::Client;
+use support::client::{Client, CutText};
 use tokio::sync::Mutex;
 use utsushi::os::sessions;
 use utsushi_fb::placeholder::placeholder;
 use utsushi_fb::rect::FrameSize;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, POINT};
+use utsushi_rfb::clipboard::ENCODING_EXTENDED_CLIPBOARD;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LUID, POINT};
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    AdjustTokenPrivileges, GetTokenInformation, IsWellKnownSid, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    TOKEN_QUERY, TOKEN_USER, TokenUser, WinAnonymousSid,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessHandleCount, OpenProcess, OpenProcessToken,
     OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SuspendThread,
     THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LSHIFT};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-use windows::core::w;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowTextW, GetWindowThreadProcessId, MSG, TranslateMessage, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE, WindowFromPoint,
+};
+use windows::core::{BOOL, s, w};
 
 const SERVICE: &str = "utsushi-ci";
 const HELPER: &str = "utsushi-helper.exe";
@@ -533,6 +557,490 @@ async fn the_service_survives_its_helper() {
     drop((client, waiting));
     assert!(!text.contains("ending without the releases"));
     assert!(text.contains("session appeared"));
+}
+
+/// A window with an edit field, on a thread of its own, at the top left of the
+/// primary monitor.
+fn edit_field() -> isize {
+    let (created, window) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: a window of a class that Windows has; its messages are taken
+        // on the thread that made it, for as long as the test runs.
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_TOPMOST,
+                w!("EDIT"),
+                None,
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                400,
+                100,
+                None,
+                None,
+                None,
+                None,
+            );
+            created.send(window.unwrap().0 as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    window.recv().unwrap()
+}
+
+/// The arm64 runner shows a page of Windows, "Microsoft account", over the whole
+/// screen and over topmost windows. It is ended, on a runner only.
+async fn nothing_in_the_way(window: isize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        // SAFETY: no preconditions; the out pointer is valid for the call.
+        let (above, pid) = unsafe {
+            let above = WindowFromPoint(POINT { x: 50, y: 50 });
+            let mut pid = 0;
+            GetWindowThreadProcessId(above, Some(&mut pid));
+            (above.0 as isize, pid)
+        };
+        if above == window {
+            return;
+        }
+        assert!(Instant::now() < deadline, "a window of {pid} is in the way");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let ended = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .output();
+            eprintln!("process {pid} was in the way: {ended:?}");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Types a key of the client.
+async fn tap(client: &mut Client, keysym: u32) {
+    client.key(keysym, true).await;
+    client.key(keysym, false).await;
+}
+
+/// What a program puts on the clipboard beside a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    No,
+    /// It is not to be monitored. The mark is the first format.
+    First,
+    /// The same, but the mark follows another registered format, as KeePass and
+    /// Firefox have it. Windows hides it there from a process of the System level.
+    BehindAnother,
+    /// Only the mark that keeps it out of the history, as Bitwarden and Chromium
+    /// have it.
+    NotInTheHistory,
+    /// The history may have it, says the same format.
+    InTheHistory,
+}
+
+/// Puts a text on the clipboard, as any program does.
+fn copy(text: &str, mark: Mark) {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // SAFETY: the memory has room for the text, and is the clipboard's once it
+    // is set. The clipboard is this thread's until it is closed.
+    unsafe {
+        let set = |format: u32, units: &[u16]| {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(units)).unwrap();
+            let at = GlobalLock(memory).cast::<u16>();
+            at.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            let _ = GlobalUnlock(memory);
+            SetClipboardData(format, Some(HANDLE(memory.0))).unwrap();
+        };
+        open_clipboard();
+        EmptyClipboard().unwrap();
+        let not_monitored =
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        if mark == Mark::First {
+            set(not_monitored, &[0]);
+        }
+        set(UNICODE_TEXT, &units);
+        match mark {
+            Mark::No | Mark::First => {}
+            Mark::BehindAnother => {
+                set(RegisterClipboardFormatW(w!("HTML Format")), &[0]);
+                set(not_monitored, &[0]);
+            }
+            // A `DWORD`.
+            Mark::NotInTheHistory => set(history, &[0, 0]),
+            Mark::InTheHistory => set(history, &[1, 0]),
+        }
+        CloseClipboard().unwrap();
+    }
+}
+
+const UNICODE_TEXT: u32 = 13;
+
+/// Whose token Windows gives to a program that asks for that of the clipboard's
+/// last writer. The function of `user32.dll` has no page.
+fn clipboard_token_is_anonymous() -> bool {
+    open_clipboard();
+    // SAFETY: the signature is the one that Chromium and others use; the token is
+    // closed once; the pointers and sizes describe the buffer.
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).unwrap();
+        let function = GetProcAddress(user32, s!("GetClipboardAccessToken")).unwrap();
+        let get: unsafe extern "system" fn(*mut HANDLE, u32) -> BOOL =
+            std::mem::transmute(function);
+        let mut token = HANDLE::default();
+        get(&mut token, TOKEN_QUERY.0).unwrap();
+        CloseClipboard().unwrap();
+        let mut user = [0u64; 32];
+        let mut size = 0;
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut size,
+        )
+        .unwrap();
+        CloseHandle(token).unwrap();
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        IsWellKnownSid(sid, WinAnonymousSid).as_bool()
+    }
+}
+
+/// Another program may have it open for a moment.
+fn open_clipboard() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: a window of this process, or none.
+    while let Err(e) = unsafe { OpenClipboard(CLIPBOARD_OWNER.get().map(|&w| HWND(w as *mut _))) } {
+        assert!(Instant::now() < deadline, "OpenClipboard: {e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `SetClipboardData` needs an owner.
+static CLIPBOARD_OWNER: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+/// The text on the clipboard, if there is one.
+fn pasted() -> Option<String> {
+    open_clipboard();
+    // SAFETY: the clipboard is open; its data is read before it is closed.
+    unsafe {
+        let text = GetClipboardData(UNICODE_TEXT).ok().map(|data| {
+            let memory = HGLOBAL(data.0);
+            let at = GlobalLock(memory).cast::<u16>();
+            let units = std::slice::from_raw_parts(at, GlobalSize(memory) / 2);
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            let text = String::from_utf16(&units[..end]).unwrap();
+            let _ = GlobalUnlock(memory);
+            text
+        });
+        CloseClipboard().unwrap();
+        text
+    }
+}
+
+/// Waits until `text` is on the clipboard.
+async fn is_pasted(text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pasted().as_deref() != Some(text) {
+        assert!(Instant::now() < deadline, "not on the clipboard");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "installs a Windows service: needs administrator rights and a console session (CI)"]
+async fn characters_and_texts_arrive() {
+    const SHIFT: u32 = 0xffe1;
+    const CAPS_LOCK: u32 = 0xffe5;
+    const JAPANESE: &str = "日本語のテキスト\n二行目";
+
+    let _alone = ALONE.lock().await;
+    let dir = dir();
+    let log_path = dir.join("utsushi-texts.log");
+    let window = edit_field();
+    CLIPBOARD_OWNER.set(window).unwrap();
+    let (_installed, addr, _) = install(&dir, &log_path);
+    let mut client = connect(addr, &log_path).await;
+    client.request(false).await;
+    let _ = tokio::time::timeout(Duration::from_secs(12), client.read_update()).await;
+    picture(&mut client, Duration::from_secs(30), "for the texts").await;
+
+    nothing_in_the_way(window).await;
+    // The user clicks into the field: that brings it to the front.
+    client.pointer(50, 50, 0).await;
+    client.pointer(50, 50, 1).await;
+    client.pointer(50, 50, 0).await;
+    pointer_at(50, 50).await;
+    let hwnd = HWND(window as *mut _);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: no preconditions.
+    while unsafe { GetForegroundWindow() } != hwnd {
+        assert!(Instant::now() < deadline, "the window is not in front");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // On the US layout of the runners `:` needs Shift, and `'` must not have it.
+    tap(&mut client, 0x3a).await;
+    client.key(SHIFT, true).await;
+    tap(&mut client, 0x27).await;
+    tap(&mut client, 0x41).await;
+    client.key(SHIFT, false).await;
+    tap(&mut client, 0x61).await;
+    tap(&mut client, CAPS_LOCK).await;
+    tap(&mut client, 0x61).await;
+    tap(&mut client, 0x41).await;
+    tap(&mut client, CAPS_LOCK).await;
+    tap(&mut client, 0x61).await;
+    // A character that the layout does not have.
+    tap(&mut client, 0x0100_3042).await;
+    let expected = ":'AaaAaあ";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut units = [0u16; 64];
+        // SAFETY: a window of this process; the binding passes the length.
+        let n = unsafe { GetWindowTextW(hwnd, &mut units) };
+        let typed = String::from_utf16_lossy(&units[..n as usize]);
+        if typed == expected {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "typed {typed:?}, not {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Unicode, with the extension. Clients that have asked for no update, so that
+    // only texts come.
+    let mut plain = connect(addr, &log_path).await;
+    let mut client = connect(addr, &log_path).await;
+    client
+        .set_encodings(&[0, -223, ENCODING_EXTENDED_CLIPBOARD])
+        .await;
+    assert!(matches!(
+        client.read_cut_text().await,
+        CutText::Extended(..)
+    ));
+    client.copy_text(JAPANESE).await;
+    is_pasted(&JAPANESE.replace('\n', "\r\n")).await;
+    // The other client gets it in Latin-1.
+    let questions = JAPANESE.replace(|c: char| c != '\n', "?");
+    let latin_1 = CutText::Plain(questions.into_bytes());
+    assert_eq!(plain.read_cut_text().await, latin_1);
+    let theirs = JAPANESE.replace("日本", "韓国");
+    copy(&theirs.replace('\n', "\r\n"), Mark::No);
+    assert_eq!(client.copied_text().await, theirs);
+    let CutText::Plain(_) = plain.read_cut_text().await else {
+        panic!("an extended text to a client without the extension");
+    };
+
+    // Latin-1, and nothing of a password manager's.
+    plain.cut_text(b"caf\xe9\nau lait").await;
+    is_pasted("café\r\nau lait").await;
+    assert_eq!(client.copied_text().await, "café\nau lait");
+    // The token that Windows hands to any program is not the helper's.
+    assert!(clipboard_token_is_anonymous());
+    let not_sent = "the clipboard is not to be monitored";
+    for (n, mark) in [Mark::First, Mark::BehindAnother, Mark::NotInTheHistory]
+        .into_iter()
+        .enumerate()
+    {
+        copy("a password", mark);
+        // Once the helper has seen it, or this would show nothing.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(log(&log_path).matches(not_sent).count() > n, "{mark:?}");
+    }
+    copy("crème", Mark::InTheHistory);
+    let expected = CutText::Plain(b"cr\xe8me".to_vec());
+    assert_eq!(plain.read_cut_text().await, expected);
+    assert_eq!(client.copied_text().await, "crème");
+
+    let text = stop(&log_path);
+    for line in text.lines() {
+        if line.contains("dpi awareness") || line.contains("token_us=") {
+            eprintln!("{line}");
+        }
+    }
+    assert!(!text.contains("the dpi awareness was not set"));
+    // LocalSystem at the High level (ADR-021).
+    assert!(text.contains("integrity level 0x3000, ui_access=true"));
+    // Lengths only.
+    for secret in ["日本", "au lait", "a password", "crème"] {
+        assert!(!text.contains(secret), "a text is in the log");
+    }
+}
+
+/// The policy `SoftwareSASGeneration`, set to 3 until this is dropped.
+struct SasPolicy {
+    before: Option<String>,
+}
+
+const POLICY: &str = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+
+impl SasPolicy {
+    fn allow() -> Self {
+        let before = powershell(&format!(
+            "(Get-ItemProperty '{POLICY}').SoftwareSASGeneration"
+        ))
+        .unwrap();
+        let before = Some(before).filter(|v| !v.is_empty());
+        eprintln!("SoftwareSASGeneration before: {before:?}");
+        let this = Self { before };
+        powershell(&format!(
+            "Set-ItemProperty '{POLICY}' SoftwareSASGeneration 3 -Type DWord"
+        ))
+        .unwrap();
+        this
+    }
+}
+
+impl Drop for SasPolicy {
+    fn drop(&mut self) {
+        let script = match &self.before {
+            Some(v) => format!("Set-ItemProperty '{POLICY}' SoftwareSASGeneration {v} -Type DWord"),
+            None => format!("Remove-ItemProperty '{POLICY}' SoftwareSASGeneration"),
+        };
+        if let Err(e) = powershell(&script) {
+            eprintln!("the policy was not put back: {e}");
+        }
+    }
+}
+
+async fn ctrl_alt_del(client: &mut Client) {
+    for key in [0xffe3, 0xffe9] {
+        client.key(key, true).await;
+    }
+    tap(client, 0xffff).await;
+    for key in [0xffe9, 0xffe3] {
+        client.key(key, false).await;
+    }
+}
+
+/// How often the helper has switched to the desktop.
+fn switches(log_path: &Path, desktop: &str) -> usize {
+    let line = format!("helper desktop switched desktop={desktop}");
+    log(log_path).matches(&line).count()
+}
+
+async fn switched(log_path: &Path, desktop: &str, times: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while switches(log_path, desktop) < times {
+        assert!(
+            Instant::now() < deadline,
+            "not on {desktop} for the {times}. time\n{}",
+            log(log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Locks the console and unlocks it as a user does: Ctrl+Alt+Del, then the
+/// password. It sets the password of the user, so only on a runner, which is
+/// thrown away.
+async fn unlock_by_password(client: &mut Client, log_path: &Path) {
+    // Capitals and signs: they need Shift.
+    const PASSWORD: &str = "Zq7:'@#Lock_Test~x9";
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("not on a runner: the unlock is not tested");
+        return;
+    }
+    let user = std::env::var("USERNAME").unwrap();
+    let set = Command::new("net")
+        .args(["user", &user, PASSWORD])
+        .output()
+        .unwrap();
+    assert!(set.status.success(), "{set:?}");
+    let (locked, unlocked) = (
+        switches(log_path, "Winlogon") + 1,
+        switches(log_path, "Default") + 1,
+    );
+    // SAFETY: no preconditions.
+    unsafe { LockWorkStation() }.unwrap();
+    switched(log_path, "Winlogon", locked).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ctrl_alt_del(client).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(switches(log_path, "Default"), unlocked - 1, "not locked");
+    if cfg!(target_arch = "aarch64") {
+        // Windows 11 has tried another password by itself there, and shows that
+        // it was wrong. Enter is for its button.
+        tap(client, 0xff0d).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    for c in PASSWORD.chars() {
+        let shift = c.is_ascii_uppercase() || ":@#_~".contains(c);
+        if shift {
+            client.key(0xffe1, true).await;
+        }
+        tap(client, c.into()).await;
+        if shift {
+            client.key(0xffe1, false).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tap(client, 0xff0d).await;
+    switched(log_path, "Default", unlocked).await;
+    eprintln!("unlocked by the password");
+    assert!(!log(log_path).contains(PASSWORD));
+}
+
+/// Waits until the log has this.
+async fn logged(log_path: &Path, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !log(log_path).contains(what) {
+        assert!(
+            Instant::now() < deadline,
+            "not in the log: {what}\n{}",
+            log(log_path)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "locks the console and sets the user's password: needs a machine of its own (CI)"]
+async fn ctrl_alt_del_opens_its_screen() {
+    let _alone = ALONE.lock().await;
+    let dir = dir();
+    let log_path = dir.join("utsushi-ctrl-alt-del.log");
+    let _policy = SasPolicy::allow();
+    let (_installed, addr, _) = install(&dir, &log_path);
+    let mut client = connect(addr, &log_path).await;
+    client.request(false).await;
+    let _ = tokio::time::timeout(Duration::from_secs(12), client.read_update()).await;
+    picture(&mut client, Duration::from_secs(30), "before Ctrl+Alt+Del").await;
+    let desktop = "helper desktop switched desktop=";
+    logged(&log_path, &format!("{desktop}Default")).await;
+    assert!(!log(&log_path).contains(&format!("{desktop}Winlogon")));
+
+    ctrl_alt_del(&mut client).await;
+    // A user is signed in to the runner's console.
+    let sent = format!("Ctrl+Alt+Del session={} path=Process", console());
+    logged(&log_path, &sent).await;
+    logged(&log_path, "the Ctrl+Alt+Del process has ended").await;
+    logged(&log_path, &format!("{desktop}Winlogon")).await;
+    logged(&log_path, "the desktop changed after Ctrl+Alt+Del").await;
+    // The screen is shown, and no text goes to the session now.
+    picture(&mut client, Duration::from_secs(30), "Ctrl+Alt+Del").await;
+    client.cut_text(b"text").await;
+    logged(&log_path, "text dropped: another desktop has the input").await;
+
+    // The input reaches that screen, which is of a higher level than the helper:
+    // Escape closes it. If it did not, no call would say so.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let closed = switches(&log_path, "Default") + 1;
+    tap(&mut client, 0xff1b).await;
+    switched(&log_path, "Default", closed).await;
+
+    unlock_by_password(&mut client, &log_path).await;
+
+    let text = stop(&log_path);
+    for line in text.lines().filter(|l| l.contains("Ctrl+Alt+Del")) {
+        eprintln!("{line}");
+    }
+    assert!(!text.contains("clients cannot send Ctrl+Alt+Del"));
 }
 
 /// Runs a PowerShell script; its output, or `Err` with what it printed.

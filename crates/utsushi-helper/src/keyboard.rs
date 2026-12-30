@@ -172,3 +172,196 @@ fn is_on(key: VIRTUAL_KEY) -> bool {
     // SAFETY: no preconditions.
     unsafe { GetKeyState(i32::from(key.0)) & 1 != 0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use utsushi_ipc::input::KeyCode;
+    use utsushi_os::helper::keymap::Item;
+    use utsushi_os::helper::typing::items_of;
+    use windows::core::{PCWSTR, w};
+
+    use super::*;
+
+    /// A layout of Windows by its id, whether a user has it or not.
+    fn layout(id: PCWSTR, language: u16) -> HKL {
+        // SAFETY: the id is a constant.
+        let layout = unsafe { LoadKeyboardLayoutW(id, KLF_NOTELLSHELL) }.expect("a layout");
+        // It falls back to another one if there is none.
+        assert_eq!(layout.0 as usize as u16, language, "the language");
+        layout
+    }
+
+    /// The keyboard with this layout in this state.
+    fn with(layout: HKL, state: KeyState) -> Keyboard {
+        Keyboard {
+            layout: Some(layout),
+            state,
+            swapped: false,
+        }
+    }
+
+    fn typed_by(keyboard: Keyboard, c: char) -> Vec<Item> {
+        items_of(&keyboard, KeyCode::Character(c.into()))
+    }
+
+    /// What Windows answers about the layouts, against the rules of P4
+    /// specifications §2: a character goes by the key that types it as the
+    /// keyboard is, else as itself.
+    #[test]
+    fn characters_on_real_layouts() {
+        let shift = KeyState {
+            shift: true,
+            ..NO_KEY
+        };
+        let caps = KeyState {
+            caps_lock: true,
+            ..NO_KEY
+        };
+        let ctrl = KeyState {
+            ctrl: true,
+            ..NO_KEY
+        };
+        let alt_gr = KeyState { alt: true, ..ctrl };
+        let us = layout(w!("00000409"), 0x409);
+        let german = layout(w!("00000407"), 0x407);
+        let french = layout(w!("0000040C"), 0x40C);
+        let japanese = layout(w!("00000411"), 0x411);
+        let key = |c: char| vec![Item::Virtual(c as u16)];
+        let itself = |c: char| vec![Item::Unicode(c as u16)];
+        for (what, layout, state, c, items) in [
+            ("US", us, NO_KEY, 'a', key('A')),
+            ("US", us, NO_KEY, 'A', itself('A')),
+            ("US, Shift", us, shift, 'A', key('A')),
+            ("US, Caps Lock", us, caps, 'A', key('A')),
+            ("US, Caps Lock", us, caps, 'a', itself('a')),
+            ("US", us, NO_KEY, ':', itself(':')),
+            ("US, Shift", us, shift, ':', vec![Item::Virtual(VK_OEM_1.0)]),
+            ("US, Shift", us, shift, '\'', itself('\'')),
+            ("US", us, NO_KEY, 'あ', itself('あ')),
+            // The key in the row of the digits.
+            ("French", french, NO_KEY, 'é', key('2')),
+            ("French", french, NO_KEY, '2', itself('2')),
+            ("French, Shift", french, shift, '2', key('2')),
+            ("French, Ctrl", french, ctrl, 'a', key('A')),
+            ("German, AltGr", german, alt_gr, '@', key('Q')),
+            ("German", german, NO_KEY, '@', itself('@')),
+            ("German, Ctrl", german, ctrl, 'z', key('Z')),
+            // A letter with another case is the same shortcut; a sign is not.
+            ("German, Ctrl", german, ctrl, 'Z', key('Z')),
+            ("German, Ctrl", german, ctrl, '/', vec![]),
+        ] {
+            assert_eq!(typed_by(with(layout, state), c), items, "{what}: {c}");
+        }
+        for (what, layout) in [
+            ("US", us),
+            ("German", german),
+            ("French", french),
+            ("Japanese", japanese),
+        ] {
+            let mut found = 0;
+            for c in ' '..='~' {
+                let Some(f) = with(layout, NO_KEY).find(c as u16) else {
+                    assert_eq!(typed_by(with(layout, NO_KEY), c), itself(c));
+                    continue;
+                };
+                found += 1;
+                // It is said of the key: Q types a German `@` with AltGr.
+                if !f.ctrl && !f.alt {
+                    assert_eq!(f.letter, c.is_ascii_alphabetic(), "{what}: {c}");
+                }
+                // With what the layout needs for it, it is the key. A dead key
+                // types nothing by itself; with AltGr it is then a shortcut
+                // that the layout does not have.
+                let state = KeyState {
+                    shift: f.shift,
+                    ctrl: f.ctrl,
+                    alt: f.alt,
+                    ..NO_KEY
+                };
+                let items = typed_by(with(layout, state), c);
+                let instead = if f.ctrl { vec![] } else { itself(c) };
+                let dead = "^`~".contains(c) && items == instead;
+                assert!(
+                    dead || items == [Item::Virtual(f.vk.into())],
+                    "{what}: {c}: {items:?}"
+                );
+            }
+            // A layout that Windows does not know would find nothing.
+            assert!(found > 80, "{what}: {found}");
+        }
+    }
+
+    fn send(vk: VIRTUAL_KEY, down: bool) {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: if down {
+                        KEYBD_EVENT_FLAGS(0)
+                    } else {
+                        KEYEVENTF_KEYUP
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: the input is fully initialised for its type.
+        let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        assert_eq!(
+            sent,
+            1,
+            "SendInput: {}",
+            windows::core::Error::from_thread()
+        );
+    }
+
+    /// How long until `seen` says so after a `SendInput`; `None`: at once.
+    fn late(seen: impl Fn() -> bool) -> Option<Duration> {
+        if seen() {
+            return None;
+        }
+        let start = Instant::now();
+        while !seen() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never seen");
+        }
+        Some(start.elapsed())
+    }
+
+    /// P4 specifications §2.5: does the state that is read right after a
+    /// `SendInput` show what that call pressed? If not, a fast Shift and letter
+    /// goes as Unicode and not into an IME.
+    ///
+    /// One test, since the keyboard is one for all threads.
+    #[test]
+    fn a_key_is_seen_right_after_it_was_sent() {
+        const ROUNDS: usize = 500;
+        let mut shift = Vec::new();
+        let mut caps = Vec::new();
+        for _ in 0..ROUNDS {
+            send(VK_LSHIFT, true);
+            shift.extend(late(|| is_down(VK_SHIFT)));
+            send(VK_LSHIFT, false);
+            shift.extend(late(|| !is_down(VK_SHIFT)));
+        }
+        // An even number, so that the lock is as it was.
+        for _ in 0..ROUNDS / 10 * 2 {
+            let was = is_on(VK_CAPITAL);
+            send(VK_CAPITAL, true);
+            send(VK_CAPITAL, false);
+            caps.extend(late(|| is_on(VK_CAPITAL) != was));
+        }
+        assert!(
+            shift.is_empty() && caps.is_empty(),
+            "seen late, Shift: {} of {}, longest {:?}; Caps Lock: {} of {}, longest {:?}",
+            shift.len(),
+            2 * ROUNDS,
+            shift.iter().max(),
+            caps.len(),
+            ROUNDS / 10 * 2,
+            caps.iter().max(),
+        );
+    }
+}

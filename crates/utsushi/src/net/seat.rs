@@ -216,6 +216,12 @@ impl Seat {
         Some(&*held.screen.input)
     }
 
+    /// Where the texts for the connection come from. It is bound to the session
+    /// also while the output is missing.
+    pub(crate) fn texts(&self) -> Option<&dyn InputSink> {
+        self.held.as_ref().map(|held| &*held.screen.input)
+    }
+
     /// Where the connection's pointer events go, and what `(x, y)` is there.
     pub(crate) fn pointer(&self, x: u16, y: u16) -> Option<(&dyn InputSink, u16, u16)> {
         let input = self.input()?;
