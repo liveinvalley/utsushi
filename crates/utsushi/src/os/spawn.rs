@@ -22,11 +22,15 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 use utsushi_os::helper::noted::NOTES_BYTES;
-use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows::Win32::Security::{
-    DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_QUERY, TokenPrimary, TokenSessionId,
+    ACL, DuplicateTokenEx, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    SecurityIdentification, SetTokenInformation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+    TokenSessionId,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -41,13 +45,22 @@ use windows::Win32::System::Threading::{
     OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
     STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 use super::handle::{Handle, at, value};
 use super::token;
 
 /// The exit code a helper gets when the service terminates it.
 pub const TERMINATED: u32 = 0xC000_013A;
+
+/// SYSTEM owns the process and its thread, and nobody else may open them.
+const ONLY_SYSTEM: PCWSTR = w!("O:SYG:SYD:P(A;;GA;;;SY)");
+
+/// For what a process with the user's token creates, which the user then owns:
+/// the owner may only read. The entry also takes the right to change the list,
+/// which an owner has otherwise. `SendSAS` has no effect if the owner may not
+/// read (measured).
+const OWNER_READS: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;GR;;;OW)");
 
 /// A helper's job object: closing it ends the helper, so the helper dies
 /// with the service.
@@ -213,6 +226,66 @@ pub fn session_token(session: u32) -> io::Result<Handle> {
     Ok(token)
 }
 
+/// A security descriptor that Windows has allocated.
+pub struct Descriptor(PSECURITY_DESCRIPTOR);
+
+impl Descriptor {
+    pub fn only_system() -> io::Result<Self> {
+        Self::from_text(ONLY_SYSTEM)
+    }
+
+    pub fn owner_reads() -> io::Result<Self> {
+        Self::from_text(OWNER_READS)
+    }
+
+    /// `text` is a constant.
+    fn from_text(text: PCWSTR) -> io::Result<Self> {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the string is a constant; the out pointer is valid for the
+        // call.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text,
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
+        }
+        .map_err(at("ConvertStringSecurityDescriptorToSecurityDescriptorW"))?;
+        Ok(Self(descriptor))
+    }
+
+    /// Its access list, which lives as long as this.
+    pub fn access(&self) -> io::Result<*mut ACL> {
+        let (mut present, mut defaulted) = (BOOL::default(), BOOL::default());
+        let mut access = std::ptr::null_mut();
+        // SAFETY: the descriptor is valid; the out pointers are valid for the
+        // call.
+        unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut access, &mut defaulted) }
+            .map_err(at("GetSecurityDescriptorDacl"))?;
+        if !present.as_bool() || access.is_null() {
+            // That would let everybody in.
+            return Err(io::Error::other("a descriptor without an access list"));
+        }
+        Ok(access)
+    }
+
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: allocated by the conversion, and freed once.
+        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
 /// A process-thread attribute list with one attribute, whose value is a list of
 /// `T`.
 pub struct Attribute<T> {
@@ -320,6 +393,9 @@ pub fn create_suspended(
 ) -> io::Result<Process> {
     let inherited = inherited.map(Handle::raw);
     let list = Attribute::new(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
+    // Not left to the default of Windows, which lets administrators read.
+    let descriptor = Descriptor::only_system()?;
+    let attributes = descriptor.attributes();
     let app = wide(exe.as_os_str());
     let mut command_line: Vec<u16> = format!(
         "\"{}\" --mutex {} --event {} --input {} --output {} --notes {}",
@@ -341,7 +417,7 @@ pub fn create_suspended(
     startup.lpAttributeList = list.list();
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: every pointer is valid for the call: the strings are
-    // NUL-terminated buffers that outlive it, `startup` is a complete
+    // NUL-terminated buffers that outlive it, as does the descriptor, `startup` is a complete
     // STARTUPINFOEXW (flagged with EXTENDED_STARTUPINFO_PRESENT) whose
     // attribute list is initialised, and `info` is an out parameter.
     unsafe {
@@ -349,8 +425,8 @@ pub fn create_suspended(
             Some(token.raw()),
             PCWSTR(app.as_ptr()),
             Some(PWSTR(command_line.as_mut_ptr())),
-            None,
-            None,
+            Some(&attributes),
+            Some(&attributes),
             true,
             EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_SUSPENDED

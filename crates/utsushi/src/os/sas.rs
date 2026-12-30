@@ -11,14 +11,10 @@ use std::thread;
 
 use tracing::{info, warn};
 use utsushi_os::service::sas::SasNews;
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{
-    DuplicateTokenEx, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityIdentification,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_QUERY, TokenPrimary,
+    DuplicateTokenEx, SecurityIdentification, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
 };
 use windows::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::System::LibraryLoader::{
@@ -28,13 +24,14 @@ use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, Reg
 use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
 use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessAsUserW, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessMitigationPolicy, INFINITE,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION, ProcessSignaturePolicy,
     STARTUPINFOEXW, WaitForSingleObject,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
 use super::handle::{Handle, at};
-use super::spawn::{Attribute, Job, Process, wide};
+use super::spawn::{Attribute, Descriptor, Job, Process, wide};
 use super::supervisor::Notice;
 use super::token;
 
@@ -43,8 +40,10 @@ use super::token;
 /// `windows` crate does not have it.
 const NO_EXTENSION_POINTS: u64 = 1 << 32;
 
-/// SYSTEM owns the process and its thread, and nobody else may open them.
-const ONLY_SYSTEM: PCWSTR = w!("O:SYG:SYD:P(A;;GA;;;SY)");
+/// `PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON`:
+/// Windows loads only DLLs that Microsoft has signed. The process runs in the
+/// user's logon session, so the user has a say in where its DLLs come from.
+const ONLY_MICROSOFT_DLLS: u64 = 1 << 44;
 
 /// So far above the integrity level of the user's programs.
 const ABOVE_THE_USER: u32 = 16;
@@ -53,6 +52,9 @@ const ABOVE_THE_USER: u32 = 16;
 /// loaded here, from the system directory only, so that no other process than the
 /// two that need it has it.
 pub fn send(as_user: bool) -> io::Result<()> {
+    if as_user && !only_microsoft_dlls()? {
+        return Err(io::Error::other("started without the policy for DLLs"));
+    }
     // SAFETY: a system library, which stays loaded; the names are constants.
     let function = unsafe {
         let library = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -67,6 +69,26 @@ pub fn send(as_user: bool) -> io::Result<()> {
     // SAFETY: as documented; no pointers.
     unsafe { send(as_user.into()) };
     Ok(())
+}
+
+/// Whether this process loads only DLLs that Microsoft has signed (ADR-016,
+/// protection 5).
+fn only_microsoft_dlls() -> io::Result<bool> {
+    // `PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY`: `MicrosoftSignedOnly` is the
+    // lowest bit.
+    let mut flags = 0u32;
+    // SAFETY: the pointer and the size describe `flags`, which is as large as the
+    // structure.
+    unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessSignaturePolicy,
+            (&raw mut flags).cast(),
+            size_of_val(&flags),
+        )
+    }
+    .map_err(at("GetProcessMitigationPolicy"))?;
+    Ok(flags & 1 != 0)
 }
 
 /// A value of the policy of the machine; `None` if it is not set.
@@ -145,45 +167,11 @@ pub fn user_token(session: u32) -> io::Result<Handle> {
     .map_err(at("DuplicateTokenEx"))?;
     // SAFETY: just created, owned by nothing else.
     let token = unsafe { Handle::own(token) };
+    // For the threads that the process starts itself (protection 1).
+    token::set_default_access(&token, &Descriptor::owner_reads()?)?;
     token::change_level(&token, |level| level + ABOVE_THE_USER)?;
     token::allow_ui_access(&token)?;
     Ok(token)
-}
-
-/// A security descriptor that Windows has allocated.
-struct Descriptor(PSECURITY_DESCRIPTOR);
-
-impl Descriptor {
-    fn only_system() -> io::Result<Self> {
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: the string is a constant; the out pointer is valid for the
-        // call.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                ONLY_SYSTEM,
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )
-        }
-        .map_err(at("ConvertStringSecurityDescriptorToSecurityDescriptorW"))?;
-        Ok(Self(descriptor))
-    }
-
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: false.into(),
-        }
-    }
-}
-
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        // SAFETY: allocated by the conversion, and freed once.
-        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
-    }
 }
 
 /// Creates `utsushi-helper sas`, suspended, with this token of
@@ -193,7 +181,7 @@ pub fn create_suspended(exe: &Path, token: &Handle) -> io::Result<Process> {
     let attributes = descriptor.attributes();
     let mitigation = Attribute::new(
         PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-        &[NO_EXTENSION_POINTS],
+        &[NO_EXTENSION_POINTS | ONLY_MICROSOFT_DLLS],
     )?;
     let app = wide(exe.as_os_str());
     let mut command_line: Vec<u16> = format!("\"{}\" sas\0", exe.display())

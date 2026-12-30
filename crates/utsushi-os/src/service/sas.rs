@@ -62,7 +62,8 @@ pub trait SasOs: ServiceOs {
     spec fn user_token_session(token: &Self::UserToken) -> u32;
 
     /// `WTSQueryUserToken`, `DuplicateTokenEx`, and `SetTokenInformation` with
-    /// `TokenUIAccess` and with the integrity level (ADR-016, protection 2).
+    /// `TokenUIAccess`, with the integrity level and with the default access list
+    /// (ADR-016, protections 1 and 2).
     fn user_token(&mut self, session: u32) -> (r: Result<Self::UserToken, OsError>)
         ensures
             final(self).world() == old(self).world(),
@@ -72,8 +73,8 @@ pub trait SasOs: ServiceOs {
 
     /// `CreateProcessAsUserW`, suspended, with no handle to inherit, without a
     /// console, with the descriptor for process and thread, the start policy
-    /// against extension points and the error mode (ADR-016, protections 1 to
-    /// 4). L-3: nothing is inheritable at this moment.
+    /// against extension points and DLLs of others, and the error mode (ADR-016,
+    /// protections 1 to 5). L-3: nothing is inheritable at this moment.
     fn create_sas(&mut self, token: &Self::UserToken, reading: &Reading) -> (r: Result<(), OsError>)
         requires
             t1_may_start(*reading, old(self).sas(), Self::user_token_session(token)),
