@@ -1,15 +1,19 @@
 //! Property tests of the supervisor with fake Windows calls. The fake checks
 //! the rules at each call; the contracts say nothing of what the tests add: that
 //! a helper comes up in each session in the end, that every reading is
-//! published, and that a session's back-off is kept from turn to turn.
+//! published, and that a session's back-off is kept from turn to turn. The same
+//! for the processes of Ctrl+Alt+Del, by [`turn`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use proptest::prelude::*;
 
 use super::*;
 use crate::service::notes::SlotNotes;
+use crate::service::sas::{Running, SAS_LIMIT, SasNews, SasOs, SasPath, SasThread, turn};
 use crate::service::status::{Report, Status, StatusOs};
+use utsushi_session::folded::Folded;
 
 const FAILED: OsError = OsError { code: 5 };
 
@@ -26,6 +30,16 @@ struct Process {
 }
 
 struct Pid(u64);
+
+/// A process of Ctrl+Alt+Del.
+struct Sas {
+    session: u32,
+    started: Millis,
+    in_job: bool,
+    resumed: bool,
+    /// When it exits, if it does by itself or was ended.
+    exit_at: Option<Millis>,
+}
 
 struct Job(u32);
 
@@ -52,6 +66,14 @@ struct Fake {
     not_before: BTreeMap<u32, Millis>,
     /// By session: the delay that its next counted exit waits, as last told.
     delays: BTreeMap<u32, Millis>,
+    /// The sessions with a user.
+    users: BTreeSet<u32>,
+    published_last: Option<Arc<Reading>>,
+    sas: Vec<Sas>,
+    news: VecDeque<SasNews>,
+    wake: Option<Millis>,
+    /// What became of the requests.
+    paths: Vec<(u32, SasPath)>,
 }
 
 impl Fake {
@@ -72,6 +94,12 @@ impl Fake {
             stopping: false,
             not_before: BTreeMap::new(),
             delays: BTreeMap::new(),
+            users: BTreeSet::new(),
+            published_last: None,
+            sas: Vec::new(),
+            news: VecDeque::new(),
+            wake: None,
+            paths: Vec::new(),
         }
     }
 
@@ -113,6 +141,13 @@ impl Fake {
 impl StatusOs for () {
     fn report(&mut self, _: Report) -> bool {
         true
+    }
+}
+
+fn user() -> User {
+    User {
+        domain: Folded::new(""),
+        name: Folded::new("somebody"),
     }
 }
 
@@ -168,7 +203,21 @@ impl ServiceOs for Fake {
             self.processes.get_mut(&id).unwrap().gone = true;
             return Some(Event::Exited { id, code: 1 });
         }
-        self.now = until;
+        // As in `WinOs`: what comes for a Ctrl+Alt+Del ends the wait.
+        let until = self.wake.map_or(until, |wake| wake.clamp(self.now, until));
+        let over = self
+            .sas
+            .iter()
+            .filter_map(|p| Some((p.exit_at?, p.session)));
+        if let Some((at, session)) = over.min().filter(|(at, _)| *at <= until) {
+            self.now = self.now.max(at);
+            let exited = SasNews::Exited { session };
+            if !self.news.contains(&exited) {
+                self.news.push_back(exited);
+            }
+        } else if self.news.is_empty() {
+            self.now = until;
+        }
         None
     }
 
@@ -220,7 +269,7 @@ impl ServiceOs for Fake {
                     id,
                     state: ConnectState::Active,
                     protocol: Protocol::Rdp,
-                    user: None,
+                    user: self.users.contains(&id).then(user),
                 })
                 .collect(),
         })
@@ -234,6 +283,7 @@ impl ServiceOs for Fake {
             "the reading just made"
         );
         assert!(admitted.len() <= MAX_HELPERS);
+        self.published_last = Some(Arc::new(reading));
     }
 
     fn stop(&mut self) {
@@ -346,6 +396,100 @@ impl ServiceOs for Fake {
         assert!(self.stopping || p.gone, "the job of a helper that runs");
         p.terminated = true;
         p.gone = true;
+    }
+}
+
+impl SasOs for Fake {
+    type UserToken = u32;
+
+    fn user_token(&mut self, session: u32) -> Result<u32, OsError> {
+        self.fails(6).map(|()| session)
+    }
+
+    fn create_sas(&mut self, &session: &u32, reading: &Reading) -> Result<(), OsError> {
+        assert!(!self.stopping, "a start while the service stops");
+        assert!(self.sas.iter().all(|p| p.session != session), "two");
+        let there = reading.sessions.iter().find(|s| s.id == session);
+        assert!(there.is_some_and(|s| s.user.is_some()));
+        self.fails(6)?;
+        self.sas.push(Sas {
+            session,
+            started: self.now,
+            in_job: false,
+            resumed: false,
+            exit_at: None,
+        });
+        Ok(())
+    }
+
+    fn confine_sas(&mut self, session: u32) -> Result<(), OsError> {
+        self.fails(6)?;
+        self.sas_in(session).in_job = true;
+        Ok(())
+    }
+
+    fn resume_sas(&mut self, session: u32) -> Result<(), OsError> {
+        self.fails(6)?;
+        // One in three hangs.
+        let exit_at = (self.below(3) > 0).then(|| self.now + self.below(4_000));
+        let p = self.sas_in(session);
+        assert!(p.in_job && !p.resumed);
+        p.resumed = true;
+        p.exit_at = exit_at;
+        Ok(())
+    }
+
+    fn end_sas(&mut self, session: u32) {
+        let now = self.now;
+        let p = self.sas_in(session);
+        if p.resumed {
+            assert!(now >= p.started + SAS_LIMIT, "ended before its time");
+            p.exit_at = Some(now + 5);
+        } else {
+            self.sas.retain(|p| p.session != session);
+        }
+    }
+
+    fn reap_sas(&mut self, session: u32) {
+        self.sas.retain(|p| p.session != session);
+    }
+
+    fn send_sas_to_console(&mut self, session: u32, reading: &Reading) {
+        assert_eq!(reading.console, Some(session));
+        assert!(!self.stopping);
+    }
+}
+
+impl SasThread for Fake {
+    fn supervise(&mut self, supervisor: &mut Supervisor<Self>) -> bool {
+        supervisor.step(self)
+    }
+
+    fn clock(&mut self) -> Millis {
+        self.now()
+    }
+
+    fn news(&mut self) -> Option<SasNews> {
+        self.news.pop_front()
+    }
+
+    fn last_reading(&self) -> Option<Arc<Reading>> {
+        self.published_last.clone()
+    }
+
+    fn took(&mut self, session: u32, path: SasPath) {
+        self.paths.push((session, path));
+    }
+
+    fn wake_by(&mut self, due: Option<Millis>) {
+        self.wake = due;
+    }
+}
+
+impl Fake {
+    fn sas_in(&mut self, session: u32) -> &mut Sas {
+        let found = self.sas.iter_mut().find(|p| p.session == session);
+        found.expect("a process that was created")
     }
 }
 
@@ -487,6 +631,66 @@ proptest! {
                 prop_assert_eq!(slot.follower.delay(), *d);
             }
         }
+    }
+}
+
+proptest! {
+    /// Requests at any time, processes that hang, and calls that fail: each
+    /// process is gone soon after its 5 s, and a later request works again.
+    #[test]
+    fn ctrl_alt_del_never_hangs(
+        random in any::<u64>(),
+        asks in prop::collection::vec(prop::option::weighted(0.3, 1u32..=4), 0..120),
+        users in prop::collection::btree_set(1u32..=3, 0..3),
+    ) {
+        let mut os = Fake::new(random, &[1, 2, 3]);
+        os.users = users;
+        let mut supervisor = Supervisor::new(&mut os, accepting());
+        let mut sas = Running::new();
+        // Nobody can ask before the session is known.
+        while os.published_last.is_none() {
+            prop_assert!(turn(&mut supervisor, &mut sas, &mut os));
+        }
+        let asked = asks.iter().flatten().count();
+        for ask in asks {
+            os.news.extend(ask.map(|session| SasNews::Asked { session }));
+            prop_assert!(turn(&mut supervisor, &mut sas, &mut os));
+            for p in &os.sas {
+                // The fake holds the thread up for some seconds at most.
+                prop_assert!(p.resumed && os.now < p.started + SAS_LIMIT + 5_000);
+            }
+        }
+        os.quiet = true;
+        let until = os.now + 2 * SAS_LIMIT;
+        while os.now < until || !os.news.is_empty() {
+            prop_assert!(turn(&mut supervisor, &mut sas, &mut os));
+        }
+        prop_assert_eq!(os.paths.len(), asked);
+        prop_assert!(os.sas.is_empty());
+
+        // Everybody's way, now that nothing fails.
+        os.paths.clear();
+        for session in 1..=4 {
+            os.news.push_back(SasNews::Asked { session });
+        }
+        while os.paths.len() < 4 {
+            prop_assert!(turn(&mut supervisor, &mut sas, &mut os));
+        }
+        for (session, path) in std::mem::take(&mut os.paths) {
+            let way = match session {
+                _ if os.users.contains(&session) => SasPath::Process,
+                1 => SasPath::Console,
+                _ => SasPath::None,
+            };
+            prop_assert_eq!(path, way, "session {}", session);
+        }
+
+        // Nothing more once the service stops.
+        os.events.push(Event::Stop);
+        while turn(&mut supervisor, &mut sas, &mut os) {
+            os.news.push_back(SasNews::Asked { session: 1 });
+        }
+        prop_assert!(os.paths.is_empty());
     }
 }
 

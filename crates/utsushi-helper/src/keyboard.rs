@@ -177,7 +177,116 @@ fn is_on(key: VIRTUAL_KEY) -> bool {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use utsushi_ipc::input::KeyCode;
+    use utsushi_os::helper::keymap::Item;
+    use utsushi_os::helper::typing::items_of;
+    use windows::core::{PCWSTR, w};
+
     use super::*;
+
+    /// A layout of Windows by its id, whether a user has it or not.
+    fn layout(id: PCWSTR, language: u16) -> HKL {
+        // SAFETY: the id is a constant.
+        let layout = unsafe { LoadKeyboardLayoutW(id, KLF_NOTELLSHELL) }.expect("a layout");
+        // It falls back to another one if there is none.
+        assert_eq!(layout.0 as usize as u16, language, "the language");
+        layout
+    }
+
+    /// The keyboard with this layout in this state.
+    fn with(layout: HKL, state: KeyState) -> Keyboard {
+        Keyboard {
+            layout: Some(layout),
+            state,
+            swapped: false,
+        }
+    }
+
+    fn typed_by(keyboard: Keyboard, c: char) -> Vec<Item> {
+        items_of(&keyboard, KeyCode::Character(c.into()))
+    }
+
+    /// What Windows answers about the layouts, against the rules of P4
+    /// specifications §2: a character goes by the key that types it as the
+    /// keyboard is, else as itself.
+    #[test]
+    fn characters_on_real_layouts() {
+        let shift = KeyState {
+            shift: true,
+            ..NO_KEY
+        };
+        let caps = KeyState {
+            caps_lock: true,
+            ..NO_KEY
+        };
+        let ctrl = KeyState {
+            ctrl: true,
+            ..NO_KEY
+        };
+        let alt_gr = KeyState { alt: true, ..ctrl };
+        let us = layout(w!("00000409"), 0x409);
+        let german = layout(w!("00000407"), 0x407);
+        let french = layout(w!("0000040C"), 0x40C);
+        let japanese = layout(w!("00000411"), 0x411);
+        let key = |c: char| vec![Item::Virtual(c as u16)];
+        let itself = |c: char| vec![Item::Unicode(c as u16)];
+        for (what, layout, state, c, items) in [
+            ("US", us, NO_KEY, 'a', key('A')),
+            ("US", us, NO_KEY, 'A', itself('A')),
+            ("US, Shift", us, shift, 'A', key('A')),
+            ("US, Caps Lock", us, caps, 'A', key('A')),
+            ("US, Caps Lock", us, caps, 'a', itself('a')),
+            ("US", us, NO_KEY, ':', itself(':')),
+            ("US, Shift", us, shift, ':', vec![Item::Virtual(VK_OEM_1.0)]),
+            ("US, Shift", us, shift, '\'', itself('\'')),
+            ("US", us, NO_KEY, 'あ', itself('あ')),
+            // The key in the row of the digits.
+            ("French", french, NO_KEY, 'é', key('2')),
+            ("French", french, NO_KEY, '2', itself('2')),
+            ("French, Shift", french, shift, '2', key('2')),
+            ("French, Ctrl", french, ctrl, 'a', key('A')),
+            ("German, AltGr", german, alt_gr, '@', key('Q')),
+            ("German", german, NO_KEY, '@', itself('@')),
+            ("German, Ctrl", german, ctrl, 'z', key('Z')),
+            // A letter with another case is the same shortcut; a sign is not.
+            ("German, Ctrl", german, ctrl, 'Z', key('Z')),
+            ("German, Ctrl", german, ctrl, '/', vec![]),
+        ] {
+            assert_eq!(typed_by(with(layout, state), c), items, "{what}: {c}");
+        }
+        for (what, layout) in [
+            ("US", us),
+            ("German", german),
+            ("French", french),
+            ("Japanese", japanese),
+        ] {
+            let mut found = 0;
+            for c in ' '..='~' {
+                let Some(f) = with(layout, NO_KEY).find(c as u16) else {
+                    assert_eq!(typed_by(with(layout, NO_KEY), c), itself(c));
+                    continue;
+                };
+                found += 1;
+                assert_eq!(f.letter, c.is_ascii_alphabetic(), "{what}: {c}");
+                // With what the layout needs for it, it is the key; a dead key
+                // types nothing by itself.
+                let state = KeyState {
+                    shift: f.shift,
+                    ctrl: f.ctrl,
+                    alt: f.alt,
+                    ..NO_KEY
+                };
+                let items = typed_by(with(layout, state), c);
+                let dead = "^`~".contains(c) && items == itself(c);
+                assert!(
+                    dead || items == [Item::Virtual(f.vk.into())],
+                    "{what}: {c}: {items:?}"
+                );
+            }
+            // A layout that Windows does not know would find nothing.
+            assert!(found > 80, "{what}: {found}");
+        }
+    }
 
     fn send(vk: VIRTUAL_KEY, down: bool) {
         let input = INPUT {
