@@ -20,6 +20,7 @@ use windows::core::HRESULT;
 use super::dxgi::{self, Duplication};
 use super::{Backend, Halt, Sink, TICK_INTERVAL, gdi};
 use crate::desktop::Attached;
+use crate::dpi::see_physical_pixels;
 use crate::error::{ApiError, name};
 use crate::outputs;
 
@@ -38,6 +39,7 @@ const GDI_RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Runs the capture thread of output `number` until its sink ends it. `failing`:
 /// capture was failing before. Returns whether it is failing at the end.
 pub fn run(number: usize, output: outputs::Output, failing: bool, out: &mut impl Sink) -> bool {
+    see_physical_pixels();
     let mut worker = Worker {
         number,
         output,

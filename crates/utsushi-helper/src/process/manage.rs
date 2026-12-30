@@ -17,8 +17,10 @@ use windows::core::HRESULT;
 use super::publish::{Feed, NewSection, Shared};
 use super::{EXIT_THREAD, exit};
 use crate::capture::{self, Place, TICK_INTERVAL, dxgi, gdi};
+use crate::clipboard::Watch;
 use crate::crew::{Beats, Rounds};
 use crate::desktop::Attached;
+use crate::dpi::see_physical_pixels;
 use crate::error::name;
 use crate::outputs::{Output, Plan, plan};
 
@@ -57,6 +59,7 @@ pub struct Manager {
     commands: Receiver<Command>,
     /// The counter in `Pong`.
     heartbeat: Arc<AtomicU64>,
+    clipboard: Watch,
     rounds: Rounds,
     crew: Vec<Hand>,
     /// The outputs that `crew` captures.
@@ -80,12 +83,18 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(shared: Shared, commands: Receiver<Command>, heartbeat: Arc<AtomicU64>) -> Self {
+    pub fn new(
+        shared: Shared,
+        commands: Receiver<Command>,
+        heartbeat: Arc<AtomicU64>,
+        clipboard: Watch,
+    ) -> Self {
         let now = Instant::now();
         Self {
             shared,
             commands,
             heartbeat,
+            clipboard,
             rounds: Rounds::default(),
             crew: Vec::new(),
             outputs: Vec::new(),
@@ -104,8 +113,10 @@ impl Manager {
 
     /// Runs until `Shutdown`, or until the reader is gone.
     pub fn run(mut self) {
+        see_physical_pixels();
         loop {
             self.shared.lock().tick();
+            self.clipboard.look();
             self.look();
             self.relieve();
             self.beat();
