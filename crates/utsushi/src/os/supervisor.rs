@@ -3,12 +3,14 @@
 //!
 //! The supervisor thread calls [`Supervisor::step`] until the service stops.
 //! What it does about session notifications, helper exits, faults and time is
-//! decided there, by verified code (ADR-019). [`WinOs`] makes the calls, one
+//! decided there, by verified code (ADR-019), and in [`turn`], about requests for
+//! Ctrl+Alt+Del. [`WinOs`] makes the calls, one
 //! for each method, and tells the log and the other threads.
 //!
 //! The watchdog thread calls [`Watched::ping`] every second, for the helpers of
 //! all sessions. It waits only on its timer.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::OwnedHandle;
@@ -22,18 +24,32 @@ use tracing::{error, info, warn};
 use utsushi_os::service::follower::ExitCounted;
 use utsushi_os::service::notes::SlotNotes;
 use utsushi_os::service::os::{Event, Ghost, MAX_TIME, Millis, News, OsError, ServiceOs};
+use utsushi_os::service::sas::{Running, SasNews, SasOs, SasPath, SasThread, turn};
 use utsushi_os::service::status::Accepting;
 use utsushi_os::service::supervisor::Supervisor;
 use utsushi_session::reading::{MAX_HELPERS, Reading};
 
 use super::handle::{Handle, os_error, set_inheritable};
 use super::link::{self, Spawned, Started, WinLink};
+use super::sas;
 use super::sessions::{console, list, protocol};
 use super::spawn::{self, Job, Process};
 use crate::helper::Watched;
 use crate::sessions::Sessions;
 use crate::sessions::failures::Failures;
 use crate::sessions::list::{Change, Seen, changes, reading, seen};
+
+/// What the supervisor thread waits for.
+pub enum Notice {
+    Event(Event),
+    Sas(SasNews),
+}
+
+impl From<Event> for Notice {
+    fn from(event: Event) -> Self {
+        Self::Event(event)
+    }
+}
 
 fn session_event(kind: u32) -> &'static str {
     match kind {
@@ -61,12 +77,25 @@ struct Times {
     longest: Duration,
 }
 
+/// How long the steps of a helper's start took (P4 instruction §3.7).
+#[derive(Default)]
+struct StartTimes {
+    /// `session_token`.
+    token: Duration,
+    /// Mutex, event, notes, pipes, and what of them is inherited.
+    handles: Duration,
+    /// `CreateProcessAsUserW`.
+    create: Duration,
+    job: Duration,
+    resume: Duration,
+}
+
 /// The supervisor thread's Windows calls. The decisions, and the rules the
 /// calls must keep, are in `utsushi-os`.
 pub struct WinOs {
-    events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<Notice>,
     /// For each helper's threads to report on.
-    report: mpsc::Sender<Event>,
+    report: mpsc::Sender<Notice>,
     exe: PathBuf,
     sessions: Sessions<WinLink>,
     /// Why the service stops by itself, if it does.
@@ -87,12 +116,24 @@ pub struct WinOs {
     exited: Option<u32>,
     /// Why starts failed.
     failures: Failures,
+    /// Of the start that goes on.
+    start: StartTimes,
+    /// What [`SasThread::news`] gives next. No request is in it twice.
+    news: VecDeque<SasNews>,
+    /// The next time at which a Ctrl+Alt+Del process is to be ended.
+    wake: Option<Millis>,
+    /// The last one that did not fail.
+    reading: Option<Arc<Reading>>,
+    /// The Ctrl+Alt+Del processes.
+    sas: Vec<sas::Started>,
+    /// Why the last call for one failed.
+    sas_error: Option<String>,
 }
 
 impl WinOs {
     pub fn new(
-        events: mpsc::Receiver<Event>,
-        report: mpsc::Sender<Event>,
+        events: mpsc::Receiver<Notice>,
+        report: mpsc::Sender<Notice>,
         exe: PathBuf,
         sessions: Sessions<WinLink>,
         stopped_by: Arc<OnceLock<String>>,
@@ -112,6 +153,12 @@ impl WinOs {
             connected: None,
             exited: None,
             failures: Failures::default(),
+            start: StartTimes::default(),
+            news: VecDeque::new(),
+            wake: None,
+            reading: None,
+            sas: Vec::new(),
+            sas_error: None,
         }
     }
 
@@ -126,6 +173,29 @@ impl WinOs {
             self.failures.failed(e.to_string());
             os_error(&e)
         })
+    }
+
+    /// The same for a call of a Ctrl+Alt+Del.
+    fn noted_sas<T>(&mut self, result: io::Result<T>) -> Result<T, OsError> {
+        result.map_err(|e| {
+            self.sas_error = Some(e.to_string());
+            os_error(&e)
+        })
+    }
+
+    /// The Ctrl+Alt+Del process of `session`.
+    fn sas_in(&mut self, session: u32) -> Result<&mut sas::Started, OsError> {
+        let found = self.sas.iter_mut().find(|s| s.session == session);
+        // Always there: `SasOs` names only processes that it has.
+        found.ok_or(OsError { code: 0 })
+    }
+
+    /// Makes one of the calls for the handles of a helper.
+    fn handles<T>(&mut self, call: impl FnOnce() -> io::Result<T>) -> Result<T, OsError> {
+        let start = Instant::now();
+        let result = call();
+        self.start.handles += start.elapsed();
+        self.noted(result)
     }
 
     /// Logs what differs from the reading before: nothing, for most.
@@ -196,7 +266,8 @@ fn run_with(
         return;
     }
     let mut supervisor = Supervisor::new(&mut os, accepting);
-    while supervisor.step(&mut os) {}
+    let mut sas = Running::new();
+    while turn(&mut supervisor, &mut sas, &mut os) {}
 }
 
 fn seconds(t: Millis) -> u64 {
@@ -214,9 +285,20 @@ impl ServiceOs for WinOs {
     }
 
     fn receive(&mut self, until: Millis) -> Option<Event> {
-        let left = Duration::from_millis(until.saturating_sub(self.elapsed()));
+        let until = self.wake.map_or(until, |wake| wake.min(until));
+        // What waits in `news` is taken before the next wait.
+        let left = match self.news.is_empty() {
+            true => Duration::from_millis(until.saturating_sub(self.elapsed())),
+            false => Duration::ZERO,
+        };
         let event = match self.events.recv_timeout(left) {
-            Ok(e) => e,
+            Ok(Notice::Event(e)) => e,
+            Ok(Notice::Sas(news)) => {
+                if !self.news.contains(&news) {
+                    self.news.push_back(news);
+                }
+                return None;
+            }
             Err(RecvTimeoutError::Timeout) => return None,
             // Not reached: `report` is a sender.
             Err(RecvTimeoutError::Disconnected) => Event::Stop,
@@ -288,8 +370,9 @@ impl ServiceOs for WinOs {
         if let Err(reason) = self.sessions.publish(&reading, admitted, now) {
             error!("{reason}: the service stops");
             let _ = self.stopped_by.set(reason);
-            let _ = self.report.send(Event::Stop);
+            let _ = self.report.send(Event::Stop.into());
         }
+        self.reading = Some(Arc::new(reading));
     }
 
     fn stop(&mut self) {
@@ -299,23 +382,24 @@ impl ServiceOs for WinOs {
     fn create_mutex(&mut self) -> Result<Handle, OsError> {
         // The first call of a start.
         self.failures.start();
-        self.noted(spawn::create_mutex())
+        self.start = StartTimes::default();
+        self.handles(spawn::create_mutex)
     }
 
     fn create_event(&mut self) -> Result<Handle, OsError> {
-        self.noted(spawn::create_event())
+        self.handles(spawn::create_event)
     }
 
     fn create_notes(&mut self) -> Result<Handle, OsError> {
-        self.noted(spawn::create_notes())
+        self.handles(spawn::create_notes)
     }
 
     fn create_pipe(&mut self) -> Result<(Handle, Handle), OsError> {
-        self.noted(spawn::create_pipe())
+        self.handles(spawn::create_pipe)
     }
 
     fn set_inheritable(&mut self, handle: &Handle, inheritable: bool) -> Result<(), OsError> {
-        self.noted(set_inheritable(handle.raw(), inheritable))
+        self.handles(|| set_inheritable(handle.raw(), inheritable))
     }
 
     fn close(&mut self, handle: Handle) {
@@ -324,11 +408,17 @@ impl ServiceOs for WinOs {
 
     fn session_token(&mut self, session: u32) -> Result<Handle, OsError> {
         self.failures.starts_in(session);
-        self.noted(spawn::session_token(session))
+        let start = Instant::now();
+        let token = spawn::session_token(session);
+        self.start.token = start.elapsed();
+        self.noted(token)
     }
 
     fn create_job(&mut self) -> Result<Job, OsError> {
-        self.noted(Job::create())
+        let start = Instant::now();
+        let job = Job::create();
+        self.start.job += start.elapsed();
+        self.noted(job)
     }
 
     fn create_suspended(
@@ -343,12 +433,17 @@ impl ServiceOs for WinOs {
         _slot: Ghost<SlotNotes>,
     ) -> Result<Process, OsError> {
         let inherited = [mutex, event, reads, writes, notes];
+        let start = Instant::now();
         let created = spawn::create_suspended(id, &self.exe, token, inherited);
+        self.start.create = start.elapsed();
         self.noted(created)
     }
 
     fn assign(&mut self, job: &Job, process: &Process) -> Result<(), OsError> {
-        self.noted(job.assign(&process.handle))
+        let start = Instant::now();
+        let assigned = job.assign(&process.handle);
+        self.start.job += start.elapsed();
+        self.noted(assigned)
     }
 
     fn connect(
@@ -373,7 +468,10 @@ impl ServiceOs for WinOs {
     }
 
     fn resume(&mut self, process: &Process) -> Result<(), OsError> {
-        self.noted(process.resume())
+        let start = Instant::now();
+        let resumed = process.resume();
+        self.start.resume = start.elapsed();
+        self.noted(resumed)
     }
 
     fn terminate(&mut self, process: &Process) {
@@ -390,7 +488,18 @@ impl ServiceOs for WinOs {
                 let Some((pid, started)) = self.connected.take() else {
                     return;
                 };
-                info!(helper = id, session, pid, "helper started");
+                let t = &self.start;
+                info!(
+                    helper = id,
+                    session,
+                    pid,
+                    token_us = t.token.as_micros(),
+                    handles_us = t.handles.as_micros(),
+                    create_us = t.create.as_micros(),
+                    job_us = t.job.as_micros(),
+                    resume_us = t.resume.as_micros(),
+                    "helper started"
+                );
                 self.sessions
                     .started(id, session, started.sender, started.heartbeat, started.link);
             }
@@ -477,6 +586,106 @@ impl ServiceOs for WinOs {
     }
 }
 
+impl SasOs for WinOs {
+    type UserToken = (u32, Handle);
+
+    fn user_token(&mut self, session: u32) -> Result<(u32, Handle), OsError> {
+        let token = sas::user_token(session);
+        Ok((session, self.noted_sas(token)?))
+    }
+
+    fn create_sas(&mut self, token: &(u32, Handle), _reading: &Reading) -> Result<(), OsError> {
+        let (session, token) = token;
+        let created = sas::create_suspended(&self.exe, token);
+        let process = self.noted_sas(created)?;
+        self.sas.push(sas::Started {
+            session: *session,
+            process,
+            job: None,
+            resumed: false,
+        });
+        Ok(())
+    }
+
+    fn confine_sas(&mut self, session: u32) -> Result<(), OsError> {
+        let started = self.sas_in(session)?;
+        let confined = Job::create().and_then(|job| {
+            job.assign(&started.process.handle)?;
+            started.job = Some(job);
+            Ok(())
+        });
+        self.noted_sas(confined)
+    }
+
+    fn resume_sas(&mut self, session: u32) -> Result<(), OsError> {
+        let report = self.report.clone();
+        let resumed = self.sas_in(session)?.resume(report);
+        self.noted_sas(resumed)
+    }
+
+    fn end_sas(&mut self, session: u32) {
+        let Ok(started) = self.sas_in(session) else {
+            return;
+        };
+        spawn::terminate(&started.process.handle);
+        if started.resumed {
+            warn!(session, "the Ctrl+Alt+Del process still runs; ended");
+        } else {
+            self.reap_sas(session);
+        }
+    }
+
+    fn reap_sas(&mut self, session: u32) {
+        self.sas.retain(|s| s.session != session);
+    }
+
+    fn send_sas_to_console(&mut self, session: u32, _reading: &Reading) {
+        if let Err(e) = sas::send(false) {
+            error!(session, "SendSAS: {e}");
+        }
+    }
+}
+
+impl SasThread for WinOs {
+    fn supervise(&mut self, supervisor: &mut Supervisor<Self>) -> bool {
+        supervisor.step(self)
+    }
+
+    fn clock(&mut self) -> Millis {
+        self.elapsed()
+    }
+
+    fn news(&mut self) -> Option<SasNews> {
+        self.news.pop_front()
+    }
+
+    fn last_reading(&self) -> Option<Arc<Reading>> {
+        self.reading.clone()
+    }
+
+    fn took(&mut self, session: u32, path: SasPath) {
+        let error = self.sas_error.take();
+        match path {
+            SasPath::Process | SasPath::Console => {
+                info!(session, ?path, "Ctrl+Alt+Del");
+            }
+            SasPath::Running => info!(session, "Ctrl+Alt+Del dropped: the last one still runs"),
+            SasPath::None => warn!(
+                session,
+                "no way to send Ctrl+Alt+Del: nobody is signed in, and it is not the console"
+            ),
+            SasPath::Failed(_) => {
+                let error = error.unwrap_or_default();
+                error!(session, "Ctrl+Alt+Del failed: {error}");
+            }
+        }
+    }
+
+    fn wake_by(&mut self, due: Option<Millis>) {
+        self.wake = due;
+    }
+}
+
 /// The watchdog thread (§3.3).
 fn watchdog(watched: &Watched) {
     loop {
@@ -503,13 +712,13 @@ mod tests {
     fn without_a_watchdog_the_service_stops_as_a_failure() {
         let (events, received) = mpsc::channel();
         // So that the test ends if the supervisor runs all the same.
-        events.send(Event::Stop).unwrap();
+        events.send(Event::Stop.into()).unwrap();
         let stopped_by = Arc::new(OnceLock::new());
         let os = WinOs::new(
             received,
             events,
             PathBuf::from("no-such-helper.exe"),
-            Sessions::new(&[]),
+            Sessions::new(&[], Arc::new(|_| {})),
             Arc::clone(&stopped_by),
         );
         let accepting = Status::new(Accepts).running().unwrap();

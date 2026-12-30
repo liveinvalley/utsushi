@@ -192,15 +192,14 @@ impl Clips {
             final(self)@ == (ClipsView { readers: old(self)@.readers.remove(c), ..old(self)@ }),
     )]
     pub fn closed(&mut self, c: u64) {
-        match self.reader(c) {
-            Some(i) => self.readers.remove(i),
-            None => {
-                proof! {
-                    lemma_places(&self.readers, c);
-                    assert(self@.readers.remove(c) =~= self@.readers);
-                }
+        let Some(i) = self.reader(c) else {
+            proof! {
+                lemma_places(&self.readers, c);
+                assert(self@.readers.remove(c) =~= self@.readers);
             }
-        }
+            return;
+        };
+        self.readers.remove(i);
     }
 
     /// The clipboard of the session has changed. `text`: `None` if it has no

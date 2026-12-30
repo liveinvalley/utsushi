@@ -40,6 +40,7 @@ use windows::Win32::System::Threading::{
 use super::handle::{Handle, value};
 use super::section::WinSection;
 use super::spawn::terminate;
+use super::supervisor::Notice;
 use crate::helper::{
     Fault, Heartbeat, HelperLink, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, ReaderEnd,
     Sender, Terminate, Wake, deliver_to, run_reader, run_writer,
@@ -54,7 +55,7 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct WinTerminate {
     id: u64,
     process: Arc<Handle>,
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<Notice>,
     done: AtomicBool,
 }
 
@@ -69,7 +70,7 @@ impl Terminate for WinTerminate {
     fn terminate(&self, fault: Fault) {
         if !self.done.swap(true, Ordering::AcqRel) {
             warn!(helper = self.id, ?fault, "ending the helper");
-            let _ = self.events.send(Event::Fault { id: self.id, fault });
+            let _ = self.events.send(Event::Fault { id: self.id, fault }.into());
         }
         terminate(&self.process);
     }
@@ -186,7 +187,7 @@ pub struct Spawned {
 type Body = Box<dyn FnOnce() + Send>;
 
 /// Starts the threads of helper `id`, before it runs.
-pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Result<Started> {
+pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Notice>) -> io::Result<Started> {
     start_with(id, spawned, events, |name, body| {
         thread::Builder::new().name(name.into()).spawn(body)
     })
@@ -197,7 +198,7 @@ pub fn start(id: u64, spawned: Spawned, events: mpsc::Sender<Event>) -> io::Resu
 fn start_with(
     id: u64,
     spawned: Spawned,
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<Notice>,
     spawn_thread: impl Fn(&str, Body) -> io::Result<JoinHandle<()>>,
 ) -> io::Result<Started> {
     let Spawned {
@@ -312,7 +313,7 @@ struct Waiter {
     outbox: Arc<Outbox<ServiceMessage>>,
     pipes: [Arc<File>; 2],
     threads: Vec<(&'static str, JoinHandle<()>)>,
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<Notice>,
 }
 
 impl Waiter {
@@ -379,7 +380,7 @@ impl Waiter {
             code = format_args!("{code:#x}"),
             "helper process exited"
         );
-        let _ = self.events.send(Event::Exited { id: self.id, code });
+        let _ = self.events.send(Event::Exited { id: self.id, code }.into());
     }
 }
 

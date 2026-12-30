@@ -78,6 +78,14 @@ pub fn exit(code: u8) -> ! {
 
 /// The helper's `main`.
 pub fn main() -> ExitCode {
+    // The Ctrl+Alt+Del process (ADR-016): it runs with the user's token, does
+    // this and nothing else.
+    if std::env::args().skip(1).eq(["sas"]) {
+        return match utsushi::os::sas::send(true) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // Rule 6: a panic anywhere aborts the process, before any thread starts.
     std::panic::set_hook(Box::new(|info| {
         eprintln!("utsushi-helper: {info}");
