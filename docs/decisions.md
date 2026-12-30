@@ -504,3 +504,45 @@ The commit alone does not fix the whole build. The Dockerfile of guacamole-serve
 | UTF-8 in those messages alone | No zlib and no new messages, but every client must be set to it, and TigerVNC and noVNC keep to Latin-1 there |
 | guacd from `main` (`428b4023` was compared) | The code for VNC is the same. `main` adds much that is not needed here (SPICE, serial lines, USB redirection), and the way back to a release is longer. Of what only `main` has, GUACAMOLE-2337 touches VNC too: updates can cover more than they need; the picture is not affected. |
 | Waiting for 1.6.2 | A release instead of a commit, but its date is not known. It is the natural next step once it is out. |
+
+---
+
+## ADR-021: The helper runs at the High integrity level, with the UIAccess flag
+
+Status: Accepted (2026-12-30).
+
+**Context.** Programs mark a password on the clipboard by a registered format, so that clipboard monitors leave it alone. Such a text must not go to the clients. P4 stage 4 found that Windows hides registered formats from the helper. Measured on Server 2022, Server 2025 and Windows 11 arm64:
+
+- They are hidden from a process of the **System integrity level** (0x3FFF too), if a process below that level has put them there. What counts is the process, not the account and not the token of the thread. A process of LocalSystem at the High level sees all of them.
+- No other call shows them: OLE and `GetClipboardMetadata` do not either. `EnumClipboardFormats` names only the first one, and one directly after a text.
+- No page of Microsoft was found that says so; [a description by others](https://github.com/Chaoses-Ib/Windows/blob/main/Kernel/Security/UIPI.md) fits.
+
+This matters in practice. By their sources, KeePass 2, Password Safe and Firefox put the mark behind another registered format.
+
+**Decision.**
+
+1. The service starts each helper with its own token, as before, but at the High level (0x3000) and with the UIAccess flag. The account stays LocalSystem, which the desktop `Winlogon` and the capture need.
+2. The service reads the flag back, and does not start a helper without it. **Without it, input for the lock screen is lost and `SendInput` reports success** (measured).
+3. The helper looks at its own level. If it is above High, it sends no text of the session at all.
+4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password pages of Chromium set only the second.
+5. The clipboard is closed under the anonymous token. Windows keeps the token of the last writer and gives it to any program that asks (measured). What a program at the Medium level could do with that of LocalSystem was limited to identification. Chromium does the same.
+
+**Consequences.**
+
+- Like ADR-016, this relies on a service being able to set UIAccess in a token, which Microsoft does not document. CI covers it: input on the Ctrl+Alt+Del screen, and an unlock by password.
+- **Not measured yet:** the UAC prompt, the sign-in screen, RDP sessions, real graphics cards, and User Account Control turned off. P4 stage 6 does so. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
+- Programs that run as administrator are now at the level of the helper, not below it, and can send messages to its window. Such programs have full control of the machine anyway. For the user's other programs nothing changes.
+- A program that sets no mark cannot be recognised. Against that only `view_only` helps.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| A second process of LocalSystem at the High level, for the clipboard only | Sees every mark and leaves input and capture as they are. But a second long-lived process for each session, with a pipe and proofs of its own. **Kept as the way back** |
+| The same with the user's token (RustDesk has such a process) | The user's other programs can reach it; no advantage over the one above |
+| The System level, and marks as far as they are shown | Misses KeePass 2, Password Safe and Firefox |
+| The System level, and nothing sent if a registered format hides what follows | Most copies from browsers and Office would not be sent |
+| Another token for the clipboard thread | No effect (measured) |
+| More formats in the list of exceptions in the registry (`UIPI\Clipboard\ExceptionFormats`) | The numbers of registered formats are given at run time, and it would weaken the whole machine |
+| A list of programs whose texts are not sent | Never complete |
+| A short process for each copy | The clipboard can change before it looks |

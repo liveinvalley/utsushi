@@ -104,8 +104,8 @@ Core crates have no I/O and no `cfg(target_os)` / `cfg(target_arch)`. They build
 - The registry is filled from a reading of the session list, made every second and after every notification. Notifications only make the reading earlier: on B they came up to 34 s late (P2).
 - Session 0 and RDP listener pseudo-sessions are ignored.
 - A helper is started in every interactive session as soon as the session exists, including a console session that shows only the logon screen (*always-on helpers*).
-- Start-up: duplicate the service's own LocalSystem token, set `TokenSessionId`, `CreateProcessAsUserW` on `winsta0\default`. The shared-memory section, mutex and pipe handles are passed to the child by handle inheritance; no named objects are created.
-- The helper runs as LocalSystem so that it can open the Winlogon desktop.
+- Start-up: duplicate the service's own LocalSystem token, set `TokenSessionId`, the integrity level and `TokenUIAccess`, `CreateProcessAsUserW` on `winsta0\default`. The shared-memory section, mutex and pipe handles are passed to the child by handle inheritance; no named objects are created.
+- The helper runs as LocalSystem so that it can open the Winlogon desktop, but at the High integrity level with the UIAccess flag: at the System level Windows hides from it which texts on the clipboard are not to be monitored (ADR-021).
 - Each helper has a job object of its own, with kill-on-close: a job takes processes of one session only (P2: one job for all helpers refused every start after a sign-out).
 - One thread of the service, the supervisor, creates every process. So the handle list of one start never meets the inheritable handles of another.
 - Each session has its own restart state (back-off, the mark of a sign-out), which ends with the session. A helper is not ended when its session leaves the console or is disconnected; it is ended when its session is no longer in the session list.
@@ -475,3 +475,7 @@ New open items from P3:
     - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for.
     - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160.
     - ZRLE and Tight need their own limits for a rectangle (§11). A Tight rectangle is at most 2048 pixels wide by its specification.
+
+New open items from P4:
+
+20. The helper runs at the High integrity level with the UIAccess flag (ADR-021). Not measured: the UAC prompt, the sign-in screen, RDP sessions, real graphics cards, and User Account Control turned off. P4 stage 6 checks all but the last. If one fails, the clipboard goes to a process of its own.

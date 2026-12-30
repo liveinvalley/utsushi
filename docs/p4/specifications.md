@@ -1,6 +1,6 @@
 # P4 specifications
 
-Version 1.2 (2026-12-30). Changed in 1.2, with stage 4: `Running::request` and `step` are given the time, and `turn` joins them to the supervisor (§5); the service, not the helper, knows whose text it is (§6, §8); the question of §2.5 is answered. Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
+Version 1.2 (2026-12-30). Changed in 1.2, with stage 4: `Running::request` and `step` are given the time, and `turn` joins them to the supervisor (§5); the service, not the helper, knows whose text it is (§6, §8); a second mark for texts that are not sent, and the level of the helper (§8, ADR-021); the question of §2.5 is answered. Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
 
 This document maps each property of the [P4 instruction](../instructions/p4.md) §4 to its formal text and says how the text expresses the words. It also gives the mapping of keys (§2), what is noted for the next helper (§3), the right to operate (§4), Ctrl+Alt+Del (§5), the clipboard (§6), the messages (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -326,7 +326,9 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 
 - **The clipboard thread owns a window** for the notices of Windows, so it stays on `winsta0\default` and does not follow a desktop switch, which the capture and input threads must (A6). On the secure desktop it does nothing.
 - It does not report a text that the service knows already. This covers its own changes, and programs that keep a history and put a text there again. The sequence number of the clipboard cannot tell its own changes: Windows raises it once more when the clipboard is closed (measured).
-- **The mark "not to be monitored" is found only in part.** Of what a program with fewer rights has put on the clipboard, Windows shows a process of LocalSystem only the texts, and names of the other formats only the first one and those that directly follow a text (measured in stage 4, on both CI runners). The token of the thread makes no difference. So a mark that follows another registered format is not seen, and the text is sent. To see it always, the reading would have to be done by a process with the user's token.
+- **A text is not sent** if the clipboard holds `ExcludeClipboardContentFromMonitorProcessing`, whatever its data, or `CanIncludeInClipboardHistory` with the value 0. If the value cannot be read, it counts as 0.
+- **Windows hides these formats from a process of the System level** (measured in stage 4). So the helper runs at the High level with the UIAccess flag (ADR-021). If it finds itself above that level, it sends no text of the session.
+- It closes the clipboard under the anonymous token, since Windows gives the token of the last writer to any program.
 - A thread that hangs in a call to the clipboard ends no helper: texts stop, the rest goes on. The log says so.
 
 ## 9. Properties
