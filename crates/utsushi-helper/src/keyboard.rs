@@ -172,3 +172,82 @@ fn is_on(key: VIRTUAL_KEY) -> bool {
     // SAFETY: no preconditions.
     unsafe { GetKeyState(i32::from(key.0)) & 1 != 0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn send(vk: VIRTUAL_KEY, down: bool) {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: if down {
+                        KEYBD_EVENT_FLAGS(0)
+                    } else {
+                        KEYEVENTF_KEYUP
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: the input is fully initialised for its type.
+        let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        assert_eq!(
+            sent,
+            1,
+            "SendInput: {}",
+            windows::core::Error::from_thread()
+        );
+    }
+
+    /// How long until `seen` says so after a `SendInput`; `None`: at once.
+    fn late(seen: impl Fn() -> bool) -> Option<Duration> {
+        if seen() {
+            return None;
+        }
+        let start = Instant::now();
+        while !seen() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never seen");
+        }
+        Some(start.elapsed())
+    }
+
+    /// P4 specifications §2.5: does the state that is read right after a
+    /// `SendInput` show what that call pressed? If not, a fast Shift and letter
+    /// goes as Unicode and not into an IME.
+    ///
+    /// One test, since the keyboard is one for all threads.
+    #[test]
+    fn a_key_is_seen_right_after_it_was_sent() {
+        const ROUNDS: usize = 500;
+        let mut shift = Vec::new();
+        let mut caps = Vec::new();
+        for _ in 0..ROUNDS {
+            send(VK_LSHIFT, true);
+            shift.extend(late(|| is_down(VK_SHIFT)));
+            send(VK_LSHIFT, false);
+            shift.extend(late(|| !is_down(VK_SHIFT)));
+        }
+        // An even number, so that the lock is as it was.
+        for _ in 0..ROUNDS / 10 * 2 {
+            let was = is_on(VK_CAPITAL);
+            send(VK_CAPITAL, true);
+            send(VK_CAPITAL, false);
+            caps.extend(late(|| is_on(VK_CAPITAL) != was));
+        }
+        assert!(
+            shift.is_empty() && caps.is_empty(),
+            "seen late, Shift: {} of {}, longest {:?}; Caps Lock: {} of {}, longest {:?}",
+            shift.len(),
+            2 * ROUNDS,
+            shift.iter().max(),
+            caps.len(),
+            ROUNDS / 10 * 2,
+            caps.iter().max(),
+        );
+    }
+}
