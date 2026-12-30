@@ -204,7 +204,8 @@ impl Clips {
 
     /// The clipboard of the session has changed. `text`: `None` if it has no
     /// text now, one that is too long, or one that is not to be monitored.
-    /// `from`: the helper says that it is the text of this connection.
+    /// `from`: the connection whose client sent it. `None`: another program has
+    /// put it on the clipboard.
     #[verus_spec(
         requires
             old(self).wf(),

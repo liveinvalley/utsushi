@@ -267,9 +267,13 @@ mod tests {
                     continue;
                 };
                 found += 1;
-                assert_eq!(f.letter, c.is_ascii_alphabetic(), "{what}: {c}");
-                // With what the layout needs for it, it is the key; a dead key
-                // types nothing by itself.
+                // It is said of the key: Q types a German `@` with AltGr.
+                if !f.ctrl && !f.alt {
+                    assert_eq!(f.letter, c.is_ascii_alphabetic(), "{what}: {c}");
+                }
+                // With what the layout needs for it, it is the key. A dead key
+                // types nothing by itself; with AltGr it is then a shortcut
+                // that the layout does not have.
                 let state = KeyState {
                     shift: f.shift,
                     ctrl: f.ctrl,
@@ -277,7 +281,8 @@ mod tests {
                     ..NO_KEY
                 };
                 let items = typed_by(with(layout, state), c);
-                let dead = "^`~".contains(c) && items == itself(c);
+                let instead = if f.ctrl { vec![] } else { itself(c) };
+                let dead = "^`~".contains(c) && items == instead;
                 assert!(
                     dead || items == [Item::Virtual(f.vk.into())],
                     "{what}: {c}: {items:?}"

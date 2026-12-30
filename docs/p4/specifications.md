@@ -1,6 +1,6 @@
 # P4 specifications
 
-Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
+Version 1.2 (2026-12-30). Changed in 1.2, with stage 4: `Running::request` and `step` are given the time, and `turn` joins them to the supervisor (§5); the service, not the helper, knows whose text it is (§6, §8); the question of §2.5 is answered. Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
 
 This document maps each property of the [P4 instruction](../instructions/p4.md) §4 to its formal text and says how the text expresses the words. It also gives the mapping of keys (§2), what is noted for the next helper (§3), the right to operate (§4), Ctrl+Alt+Del (§5), the clipboard (§6), the messages (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -25,7 +25,7 @@ The new text stands beside the code of today, which stays in use until the stage
 | `utsushi-os/src/service/clips.rs` | T-2 | Stage 4 |
 | `utsushi-os/src/service/sas.rs` | T-1 | Stage 4 |
 
-The modules without proofs are listed as `proofs-pending-modules` in the `Cargo.toml` of their crates. `scripts/verify.sh` checks their text and proves all others.
+Since stage 4 every module is proved; no crate has `proofs-pending-modules`.
 
 ### 1.1 Beyond the earlier decisions
 
@@ -132,7 +132,7 @@ Before each new press the helper reads (`NotedOs::read`):
 
 A character outside the basic plane goes as its two surrogates.
 
-**Not known:** whether the state that is read right after a `SendInput` already shows what that call pressed. If it does not, a fast Shift and letter could go as Unicode. That types the right character, but not into an IME. Stage 4 begins with this test, which CI can run.
+**The state that is read right after a `SendInput` shows what that call pressed** (measured in stage 4, on both CI runners: 1000 changes of Shift and 100 of Caps Lock, none seen late). So a fast Shift and letter does not go as Unicode for that reason. The test stays in CI (`keyboard.rs`).
 
 ### 2.6 Swapped buttons
 
@@ -251,6 +251,7 @@ Listeners do not affect each other. Any input of a client counts, a movement of 
 
 - The process is created suspended, put into a job of its own, then resumed. It gets no handle. The four protections of ADR-016 are part of `create_sas`.
 - `Running::step` ends it at the first step of the supervisor after 5 s, and tells the supervisor how long it may wait.
+- **`turn` is one round of the supervisor thread**: a step of `Supervisor`, then one request or one exit, then `Running::step`. It is proved that it keeps what both need, and that nothing is started once the service stops. A request ends the wait of the supervisor early.
 - **In the L-properties** it appears in L-3 only: nothing is inheritable while it is created. L-1 and L-2 are said for it anew in `SasOs` (`confine_sas`, `resume_sas`). The others speak of helpers and their sections; it is none and does not count for them. Its job ends it when the service ends.
 
 ## 6. The clipboard
@@ -281,6 +282,9 @@ Listeners do not affect each other. Any input of a client counts, a movement of 
 - After a move the client may no longer ask for the text of the old session (`moved`).
 
 **In the session** (T-2, `clips.rs`): a text goes only to connections that are bound here, not `view_only`, and only if it came after they were bound; not back to the one it came from. It is asked at each sending (`text_for`). From a client it is taken only while `Desk::may_operate` holds.
+
+- The text of a client passes the service, so the service knows whose it is. It gives it to the helper, and to the other clients at once. The helper reports only what other programs put on the clipboard.
+- If the clipboard gets something that is no text, too long or not to be monitored, the helper sends an empty text. The last text is then no longer given out.
 
 **On the pipe**: UTF-8 with LF, at most 1 MiB, in parts of at most 64 KiB (`Part`). Only the newest text waits in each direction, outside the queue of the input. After each part the writer looks for input first. So an input waits for one part at most, and a text cannot fill the queue. `Assembler` puts the parts together; a part of a newer text drops the older one.
 
@@ -321,7 +325,7 @@ New is the thread **clipboard** in the helper. The other threads are those of th
 | Connection task → supervisor, for Ctrl+Alt+Del | No: an event | At most one process for each session |
 
 - **The clipboard thread owns a window** for the notices of Windows, so it stays on `winsta0\default` and does not follow a desktop switch, which the capture and input threads must (A6). On the secure desktop it does nothing.
-- It says which connection a text came from, so that it is not sent back there. It knows its own changes by the sequence number of the clipboard.
+- It does not report its own changes, which it knows by the sequence number of the clipboard. Nor does it report the text that the service knows already: programs that keep a history put a text there again.
 - A thread that hangs in a call to the clipboard ends no helper: texts stop, the rest goes on. The log says so.
 
 ## 9. Properties

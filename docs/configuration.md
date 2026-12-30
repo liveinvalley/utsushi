@@ -33,6 +33,21 @@ select        = ["rdp:active", "console"]
 | `keysym_overrides` | Keys to replace, see below | none |
 | `keysym_toggle_debounce_ms` | For entries with `repeat = false`, see below. 0 or more | 50 |
 
+## Clipboard
+
+Text goes both ways between a session and its clients: at most 1 MiB, and nothing but text.
+
+- Clients with the Extended Clipboard extension (such as TigerVNC and noVNC) get any text. The others get Latin-1 only, with `?` for every other character.
+- A client's text is taken only while that client may operate the session (`view_only`, `input`).
+- Every client of the session that is not `view_only` gets what is copied in it. **The traffic is not encrypted.** What a program marks as not for clipboard monitors is not sent; password managers do so.
+- After a client has moved to another session, it gets only what is copied there from then on.
+
+## Ctrl+Alt+Del
+
+A client sends Ctrl+Alt+Del as these three keys. Windows accepts it from a service only by a policy: *Computer Configuration → Administrative Templates → Windows Components → Windows Logon Options → Disable or enable software Secure Attention Sequence*, set to **Services and Ease of Access applications** (the value `SoftwareSASGeneration` = 3). utsushi does not change it, and warns in the log at start if it is set to anything else, or if User Account Control is off.
+
+It does not work in a Remote Desktop session where nobody is signed in.
+
 ## Keyboard
 
 A client sends either the key that was pressed (a scan code, as TigerVNC and noVNC do) or what is printed on it (a *keysym*, as Guacamole does). utsushi looks for the key in this order:
