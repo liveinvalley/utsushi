@@ -1,7 +1,9 @@
-//! Where client input goes.
+//! Where client input goes, and where clipboard texts come from and go.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use tokio::sync::watch;
 use utsushi_ipc::input::KeyCode;
 use utsushi_os::service::desk::Member;
 
@@ -54,4 +56,25 @@ pub trait InputSink: Send + Sync + 'static {
     /// and button it holds here. Called once for each
     /// [`Self::connection_opened`].
     fn connection_closed(&self, conn: ConnectionId);
+
+    /// Whether a text of this connection's client would be taken now.
+    fn takes_text(&self, _conn: ConnectionId) -> bool {
+        false
+    }
+
+    /// The client has copied `text`: UTF-8 with LF. `false`: it was not taken.
+    fn text(&self, _conn: ConnectionId, _text: Vec<u8>) -> bool {
+        false
+    }
+
+    /// The text of the session that may go to this connection now, and its
+    /// serial. `serial`: only this one, that the client was told of.
+    fn text_for(&self, _conn: ConnectionId, _serial: Option<u64>) -> Option<(u64, Arc<Vec<u8>>)> {
+        None
+    }
+
+    /// Changes with every text of the session. `None`: the sink has none.
+    fn texts(&self) -> Option<watch::Receiver<()>> {
+        None
+    }
 }

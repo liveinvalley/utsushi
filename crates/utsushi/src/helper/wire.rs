@@ -7,23 +7,35 @@ use std::io::{self, Read, Write};
 use utsushi_ipc::control::decode::InvalidReason;
 use utsushi_ipc::control::stream::{Deliver, Incoming, MAX_PIPE_READ, PipeMessage, Stop};
 use utsushi_ipc::control::{HelperMessage, ServiceMessage};
+use utsushi_ipc::input::Part;
 
 use super::queue::Outbox;
 
 /// The messages of one direction of the pipe, for the writer thread.
 pub trait Wire: Sized + Send + 'static {
     fn encode(&self, out: &mut Vec<u8>);
+
+    /// The message with a part of a clipboard text.
+    fn clipboard(part: Part) -> Self;
 }
 
 impl Wire for HelperMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         HelperMessage::encode(self, out);
     }
+
+    fn clipboard(part: Part) -> Self {
+        HelperMessage::Clipboard(part)
+    }
 }
 
 impl Wire for ServiceMessage {
     fn encode(&self, out: &mut Vec<u8>) {
         ServiceMessage::encode(self, out);
+    }
+
+    fn clipboard(part: Part) -> Self {
+        ServiceMessage::Clipboard(part)
     }
 }
 

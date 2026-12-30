@@ -12,7 +12,7 @@ use utsushi_session::reading::Reading;
 
 use super::bindings::Bindings;
 use crate::config::Listener;
-use crate::helper::{Heartbeat, HelperLink, PipeSink, SectionSource, Sender, Watched};
+use crate::helper::{Ask, Heartbeat, HelperLink, PipeSink, SectionSource, Sender, Watched};
 use crate::net::{FrameHub, Screen};
 
 /// An entry of the registry.
@@ -44,15 +44,19 @@ pub struct Sessions<L: HelperLink> {
     /// By the helper's id.
     helpers: HashMap<u64, Running>,
     watched: Arc<Watched>,
+    /// For Ctrl+Alt+Del.
+    ask: Ask,
 }
 
 impl<L: HelperLink> Sessions<L> {
-    pub fn new(listeners: &[Listener]) -> Self {
+    /// `ask` asks the supervisor thread for a Ctrl+Alt+Del in a session.
+    pub fn new(listeners: &[Listener], ask: Ask) -> Self {
         Self {
             bindings: Arc::new(Bindings::new(listeners)),
             entries: Vec::new(),
             helpers: HashMap::new(),
             watched: Arc::default(),
+            ask,
         }
     }
 
@@ -77,7 +81,7 @@ impl<L: HelperLink> Sessions<L> {
         let mut opened = Vec::new();
         for id in self.bindings.arrivals(reading, admitted) {
             let (session, frames) =
-                open(id).map_err(|e| format!("frame thread of session {id}: {e}"))?;
+                open(id, &self.ask).map_err(|e| format!("frame thread of session {id}: {e}"))?;
             let screen = Screen {
                 session: id,
                 frames,
@@ -157,14 +161,11 @@ fn span(session: u32) -> Span {
 
 /// The input sink and the frame hub of a new entry. The hub has no picture until
 /// the first helper publishes one, so the size it starts with is never shown.
-fn open<L: HelperLink>(id: u32) -> io::Result<(Session<L>, Arc<FrameHub>)> {
+fn open<L: HelperLink>(id: u32, ask: &Ask) -> io::Result<(Session<L>, Arc<FrameHub>)> {
     let (links, next) = mpsc::channel::<L>();
-    let source = SectionSource::new(next, FrameSize::new(1, 1));
+    let sink = Arc::new(PipeSink::new(id, Arc::clone(ask)));
+    let source = SectionSource::new(next, FrameSize::new(1, 1), Arc::clone(&sink));
     let frames = span(id).in_scope(|| FrameHub::spawn(source))?;
-    let session = Session {
-        id,
-        sink: Arc::new(PipeSink::new()),
-        links,
-    };
+    let session = Session { id, sink, links };
     Ok((session, frames))
 }

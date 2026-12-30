@@ -6,6 +6,7 @@
 //! messages into [`SourceEvent`]s. Between two helpers, and until a new
 //! section has its first publish, the last picture stays.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tracing::{debug, error, info, trace, warn};
@@ -18,11 +19,12 @@ use utsushi_os::service::section::{NotCollected, pass_section};
 use utsushi_os::service::shown::{ArrangedSection, MakeSection, Sections, Signal};
 
 use super::link::{Fault, HelperLink, Helpers, SectionHandle};
-use super::queue::Wake;
+use super::queue::{BadText, Wake};
+use super::sink::PipeSink;
 use crate::net::{CursorShape, FrameSource, SourceEvent};
 
-/// How long one `wait` lasts. Nothing is done on a time-out; it only bounds
-/// how long the thread sleeps.
+/// How long one `wait` lasts. Then the sink looks whether a Ctrl+Alt+Del has
+/// changed the desktop.
 const WAIT: Duration = Duration::from_secs(1);
 
 /// A section and the reader of it, which has the private frame.
@@ -103,6 +105,8 @@ struct Blank {
 pub struct SectionSource<H: Helpers> {
     helpers: H,
     link: Option<H::Link>,
+    /// Gets what the helper says of the clipboard and the desktop.
+    sink: Arc<PipeSink>,
     blank: Blank,
     /// The section whose frame is shown, and the one that will be, each with the
     /// places of the outputs that its frame is cut by (M-2).
@@ -113,11 +117,12 @@ pub struct SectionSource<H: Helpers> {
 impl<H: Helpers> SectionSource<H> {
     /// A source that shows a black frame of `initial` size until the first
     /// helper's first publish. Width and height are at least 1.
-    pub fn new(helpers: H, initial: FrameSize) -> Self {
+    pub fn new(helpers: H, initial: FrameSize, sink: Arc<PipeSink>) -> Self {
         let size = FrameSize::new(initial.width.max(1), initial.height.max(1));
         Self {
             helpers,
             link: None,
+            sink,
             blank: Blank {
                 size,
                 pixels: vec![0; size.width as usize * size.height as usize * 4],
@@ -238,6 +243,7 @@ impl<H: Helpers> SectionSource<H> {
             }
             HelperMessage::DesktopSwitched(desktop) => {
                 info!(?desktop, "helper desktop switched");
+                self.sink.desktop_changed();
                 None
             }
             HelperMessage::CursorShape { info, buffer } => {
@@ -246,11 +252,8 @@ impl<H: Helpers> SectionSource<H> {
             HelperMessage::CursorPos { x, y, visible } => {
                 Some(SourceEvent::CursorPosition { x, y, visible })
             }
-            HelperMessage::Clipboard(part) => {
-                // Stage 4 of P4 reads the clipboard; no helper sends it yet.
-                debug!(bytes = part.bytes.len(), "clipboard text dropped");
-                None
-            }
+            // `deliver_to` puts the parts together: [`Wake::Text`].
+            HelperMessage::Clipboard(_) => None,
             HelperMessage::Log { level, text } => {
                 let text = String::from_utf8_lossy(&text);
                 match level {
@@ -305,12 +308,22 @@ impl<H: Helpers> FrameSource for SectionSource<H> {
             let event = match link.wait(WAIT) {
                 Wake::Frame => self.on_frame(),
                 Wake::Message(m) => self.on_message(m),
+                Wake::Text(Ok(text)) => {
+                    self.sink.copied(text);
+                    None
+                }
+                Wake::Text(Err(BadText)) => {
+                    warn!("the helper sent a clipboard text that is none");
+                    link.sender().terminate(Fault::Invalid);
+                    None
+                }
                 Wake::Ended => {
                     self.helper_ended();
                     None
                 }
                 Wake::TimedOut => None,
             };
+            self.sink.look_at_the_desktop();
             if event.is_some() {
                 return event;
             }

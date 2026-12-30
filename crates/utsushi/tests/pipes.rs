@@ -113,7 +113,7 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                         sender.replace_section(0x40, generation, layout, arrangement);
                     }
                     Wake::Message(HelperMessage::CursorShape { .. }) => shapes += 1,
-                    Wake::Message(_) | Wake::Frame | Wake::TimedOut => {}
+                    Wake::Message(_) | Wake::Text(_) | Wake::Frame | Wake::TimedOut => {}
                     Wake::Ended => return (shapes, generation),
                 }
             }
@@ -250,7 +250,7 @@ fn the_model_trace_ends_without_a_stuck_thread() {
                     }
                     Wake::Message(m) => panic!("unexpected {m:?}"),
                     Wake::Ended => panic!("pipe closed early"),
-                    Wake::Frame | Wake::TimedOut => {}
+                    Wake::Text(_) | Wake::Frame | Wake::TimedOut => {}
                 }
             }
             (shapes, sections)
@@ -315,7 +315,7 @@ fn a_peer_that_stops_reading_is_terminated_not_waited_for() {
             full_since = None;
         }
     }
-    let sink = PipeSink::new();
+    let sink = PipeSink::new(1, Arc::new(|_| {}));
     sink.attach(Sender::new(Arc::clone(&outbox), faults.clone()));
     let conn = ConnectionId(7);
     let member = Member {

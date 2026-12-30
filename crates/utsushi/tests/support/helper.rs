@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use utsushi::helper::{
     Fault, Heartbeat, HelperLink, INBOX_CAPACITY, Inbox, OUTBOX_CAPACITY, Outbox, PipeSink,
-    SectionHandle, SectionSource, Sender, Terminate, Wake,
+    SectionHandle, SectionSource, Sender, Terminate, Wake, deliver_to,
 };
 use utsushi::net::{FrameHub, FrameSource, SourceEvent};
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_ipc::control::{CODEC_VERSION, HelperMessage, ServiceMessage};
-use utsushi_ipc::input::InputMessage;
+use utsushi_ipc::input::{Assembler, InputMessage, Joined};
 use utsushi_ipc::layout::{COUNT_OFFSET, DAMAGE_OFFSET, Layout, PIXELS_OFFSET};
 use utsushi_ipc::memory::SectionMemory;
 use utsushi_ipc::reader::{Collection, SectionReader};
@@ -238,15 +238,16 @@ impl Harness {
     pub fn new(initial: FrameSize) -> Self {
         let (links, rx) = channel();
         let (applied_tx, applied) = channel();
+        let sink = Arc::new(PipeSink::new(1, Arc::new(|_| {})));
         let source = Observed {
-            inner: SectionSource::new(rx, initial),
+            inner: SectionSource::new(rx, initial, Arc::clone(&sink)),
             last: None,
             applied: applied_tx,
         };
         Self {
             links,
             applied,
-            sink: Arc::new(PipeSink::new()),
+            sink,
             hub: FrameHub::spawn(source).unwrap(),
         }
     }
@@ -456,6 +457,39 @@ impl FakeHelper {
     /// Signals a frame, although nothing was published.
     pub fn signal(&self) {
         self.inbox.signal_frame();
+    }
+
+    /// Another program copies this in the session: sent in parts, as the helper's
+    /// writer thread does, and put together by the code of the service's reader
+    /// thread.
+    pub fn copy(&self, text: &str) {
+        let out = Outbox::<HelperMessage>::new(1);
+        out.text(Arc::new(text.as_bytes().to_vec()));
+        let mut deliver = deliver_to(&self.heartbeat, &self.inbox);
+        while let Some(part) = out.try_next() {
+            assert!(deliver(part));
+        }
+    }
+
+    /// The next clipboard text that the service sends to the session.
+    pub fn pasted(&mut self) -> String {
+        let mut texts = Assembler::new();
+        loop {
+            if let ServiceMessage::Clipboard(part) = self.recv() {
+                match texts.push(part) {
+                    Joined::More => {}
+                    Joined::Text(text) => return String::from_utf8(text).unwrap(),
+                    Joined::TooLong => panic!("a text over 1 MiB"),
+                }
+            }
+        }
+    }
+
+    /// Whether the service has sent the helper a text so far.
+    pub fn got_a_text(&mut self) -> bool {
+        self.drain();
+        let clipboard = |m: &ServiceMessage| matches!(m, ServiceMessage::Clipboard(_));
+        self.received.iter().any(clipboard)
     }
 
     /// Sends a message as the helper.

@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use utsushi_rfb::clipboard::{
+    ACTION_NOTIFY, ACTION_PROVIDE, ACTION_REQUEST, FORMAT_TEXT, unpack_text,
+};
+use utsushi_rfb::zlib::{Zlib, pack};
 
 use super::source::Model;
 
@@ -166,6 +170,22 @@ pub struct Cursor {
     pub height: u16,
     pub pixels: Vec<u8>,
     pub mask: Vec<u8>,
+}
+
+/// A ServerCutText.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CutText {
+    /// Latin-1.
+    Plain(Vec<u8>),
+    /// The flags, and what follows them.
+    Extended(u32, Vec<u8>),
+}
+
+/// The body of a *provide* with these bytes as its text.
+pub fn provided(text: &[u8]) -> Vec<u8> {
+    let mut raw = (text.len() as u32).to_be_bytes().to_vec();
+    raw.extend_from_slice(text);
+    pack(&raw)
 }
 
 /// What one FramebufferUpdate held.
@@ -357,6 +377,55 @@ impl Client {
         m.extend_from_slice(&(text.len() as u32).to_be_bytes());
         m.extend_from_slice(text);
         self.send(&m).await;
+    }
+
+    /// An extended ClientCutText.
+    pub async fn extended_text(&mut self, flags: u32, body: &[u8]) {
+        let mut m = vec![6, 0, 0, 0];
+        m.extend_from_slice(&(-(4 + body.len() as i32)).to_be_bytes());
+        m.extend_from_slice(&flags.to_be_bytes());
+        m.extend_from_slice(body);
+        self.send(&m).await;
+    }
+
+    /// Reads one ServerCutText.
+    pub async fn read_cut_text(&mut self) -> CutText {
+        let header = read_exact(&mut self.stream, 8).await.expect("a text");
+        assert_eq!(header[0], 3, "ServerCutText");
+        let length = u32_at(&header, 4) as i32;
+        let body = read_exact(&mut self.stream, length.unsigned_abs() as usize);
+        let body = body.await.expect("the text");
+        if length >= 0 {
+            return CutText::Plain(body);
+        }
+        CutText::Extended(u32_at(&body, 0), body[4..].to_vec())
+    }
+
+    /// The client knows the extension: waits for *notify*, asks for the text, and
+    /// returns it as it came, but for its CR and null.
+    pub async fn copied_text(&mut self) -> String {
+        let told = self.read_cut_text().await;
+        assert_eq!(told, CutText::Extended(ACTION_NOTIFY | FORMAT_TEXT, vec![]));
+        self.extended_text(ACTION_REQUEST | FORMAT_TEXT, &[]).await;
+        let CutText::Extended(flags, packed) = self.read_cut_text().await else {
+            panic!("a plain text");
+        };
+        assert_eq!(flags, ACTION_PROVIDE | FORMAT_TEXT);
+        String::from_utf8(unpack_text(&mut Zlib::new(&packed)).unwrap()).unwrap()
+    }
+
+    /// The client knows the extension: tells of a text, and sends it when asked.
+    pub async fn copy_text(&mut self, text: &str) {
+        self.extended_text(ACTION_NOTIFY | FORMAT_TEXT, &[]).await;
+        let asked = self.read_cut_text().await;
+        assert_eq!(
+            asked,
+            CutText::Extended(ACTION_REQUEST | FORMAT_TEXT, vec![])
+        );
+        let text = text.replace('\n', "\r\n") + "\0";
+        let body = provided(text.as_bytes());
+        self.extended_text(ACTION_PROVIDE | FORMAT_TEXT, &body)
+            .await;
     }
 
     /// Reads one FramebufferUpdate and applies it.
