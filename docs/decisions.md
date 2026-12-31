@@ -585,7 +585,7 @@ Of the clients of design §2, only TigerVNC supports it. By their sources (2026-
 2. **The user name and the password are in the configuration**, one pair for each listener. They are not a Windows account.
 3. X509Plain (262) is the only subtype. No anonymous TLS, since it does not protect against an attacker in between, and no Plain without TLS.
 4. TLS comes from `rustls` with AWS-LC. Its versions are 1.2 and 1.3.
-5. The two parts of the handshake around TLS are state machines in `utsushi-rfb`, proved with Verus (V-1 to V-3, [P1 specifications](p1/specifications.md) §3.4). TLS itself is trusted.
+5. The two parts of the handshake around TLS are in `utsushi-rfb`, proved with Verus (V-1 to V-4, [P1 specifications](p1/specifications.md) §3.4). TLS itself is trusted.
 6. The increasing delay is the same as for VNC Authentication, and counts for the answer: the server reads the credentials, waits for the turn of the source, and only then says whether they were right. So one source learns the result of one guess for each delay (D-4), and somebody who takes a while to type keeps nobody else waiting.
 7. A client has 30 s for each step before TLS and for TLS, and 2 minutes after that to log in, since a viewer may first show the certificate and then ask for the password.
 

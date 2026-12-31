@@ -1,15 +1,21 @@
 //! The handshake with the VeNCrypt security type `X509Plain`: a TLS connection
 //! with the server's certificate, and in it a user name and a password
-//! (ADR-022): properties V-1 to V-3.
+//! (ADR-022): properties V-1 to V-4.
 //!
-//! Two state machines, with the TLS handshake between them. [`Opening`] is what
-//! goes in clear text; it ends with [`OpeningStatus::StartTls`]. [`Plain`] is
-//! what follows inside TLS. As in the parent module, neither does any I/O, and
-//! TLS itself is the caller's.
+//! Two parts, with the TLS handshake between them. [`Opening`] is what goes in
+//! clear text; it ends with a [`TlsStart`]. Inside TLS, each step takes the value
+//! that the one before it gave, so none can be left out or done twice:
+//!
+//! [`TlsStart`] → [`Plain`] → [`Verdict`], and with a [`Turn`] → [`Login`] →
+//! [`Authenticated`]
+//!
+//! As in the parent module, nothing here does any I/O, and TLS itself is the
+//! caller's.
 
 use vstd::prelude::*;
 
 use super::*;
+use crate::guess::*;
 #[allow(unused_imports)] // `be_u32` is a `spec fn`.
 use crate::messages::*;
 use crate::parse::read_u32;
@@ -23,10 +29,9 @@ pub const MAX_CREDENTIAL: usize = 1024;
 #[verus_verify]
 pub const MAX_OPENING_INPUT: usize = 19;
 
-/// The most client bytes [`Plain`] consumes: two lengths, the two texts,
-/// ClientInit.
+/// The longest message with credentials: two lengths, the two texts.
 #[verus_verify]
-pub const MAX_PLAIN_INPUT: usize = 8 + 2 * MAX_CREDENTIAL + 1;
+pub const MAX_CREDENTIALS_MESSAGE: usize = 8 + 2 * MAX_CREDENTIAL;
 
 verus! {
 
@@ -56,6 +61,19 @@ pub open spec fn client_opening(received: Seq<u8>, v: Version) -> bool {
 
 // ---- Inside TLS (V-2, V-3) --------------------------------------------------
 
+/// `input` holds both lengths, and one is over the limit.
+pub open spec fn credentials_too_long(input: Seq<u8>) -> bool {
+    &&& input.len() >= 8
+    &&& (be_u32(input, 0) > MAX_CREDENTIAL || be_u32(input, 4) > MAX_CREDENTIAL)
+}
+
+/// `input` starts with a complete message.
+pub open spec fn credentials_ahead(input: Seq<u8>) -> bool {
+    &&& input.len() >= 8
+    &&& !credentials_too_long(input)
+    &&& input.len() >= 8 + be_u32(input, 0) + be_u32(input, 4)
+}
+
 /// `m` is a complete message with a user name and a password within the limits:
 /// both lengths as `u32`, then both texts.
 pub open spec fn credentials_complete(m: Seq<u8>) -> bool {
@@ -72,45 +90,27 @@ pub open spec fn credentials_are(m: Seq<u8>, username: Seq<u8>, password: Seq<u8
     &&& m.subrange(8 + be_u32(m, 0), m.len() as int) == password
 }
 
-/// V-2: `received` is the message with the right user name and password, then
-/// ClientInit (1 byte).
-pub open spec fn plain_authenticated(
-    received: Seq<u8>,
-    username: Seq<u8>,
-    password: Seq<u8>,
-) -> bool {
-    &&& received.len() >= 1
-    &&& credentials_are(received.subrange(0, received.len() - 1), username, password)
-}
-
-/// V-3: `received` is a complete message, and its user name or its password is
-/// not the right one.
-pub open spec fn plain_failed(received: Seq<u8>, username: Seq<u8>, password: Seq<u8>) -> bool {
-    &&& credentials_complete(received)
-    &&& !credentials_are(received, username, password)
-}
-
-/// V-1: what the server sends inside TLS before the handshake ends is the start
-/// of one SecurityResult.
-pub open spec fn plain_output_allowed(sent: Seq<u8>, v: Version) -> bool {
-    ||| is_prefix(sent, security_result_ok())
-    ||| is_prefix(sent, security_result_failed(v))
-}
-
 // ---- The state machine before TLS -------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpeningStatus {
     /// Waiting for more client bytes.
     Continue,
     /// Close the connection: the client sent a version or a choice that the
-    /// server refuses, or the opening had already ended.
+    /// server refuses, or did not wait for the start of TLS, or the opening had
+    /// already ended.
     Close,
-    /// Send `output`; then TLS starts. [`Plain`] needs the version.
-    StartTls(Version),
+    /// Send `output`; then TLS starts.
+    StartTls(TlsStart),
 }
 
 } // verus!
+
+/// The client has chosen X509Plain, and nothing in clear text is left over. Only
+/// [`Opening`] makes one, and [`Plain::new`] consumes it.
+#[verus_verify]
+pub struct TlsStart {
+    version: Version,
+}
 
 #[verus_verify]
 pub struct OpeningStep {
@@ -145,6 +145,12 @@ spec fn sent_len(chosen: int) -> int {
         22
     } else {
         23
+    }
+}
+
+impl TlsStart {
+    pub closed spec fn version(&self) -> Version {
+        self.version
     }
 }
 
@@ -298,7 +304,7 @@ impl Opening {
             }
             if self.chosen == 7 {
                 self.done = true;
-                OpeningStatus::StartTls(v)
+                OpeningStatus::StartTls(TlsStart { version: v })
             } else {
                 OpeningStatus::Continue
             }
@@ -331,9 +337,10 @@ impl Opening {
             // V-1
             is_prefix(final(self).sent(), server_opening()),
             match r.status {
-                OpeningStatus::StartTls(v) => {
-                    &&& client_opening(final(self).received(), v)
+                OpeningStatus::StartTls(start) => {
+                    &&& client_opening(final(self).received(), start.version())
                     &&& final(self).sent() == server_opening()
+                    &&& r.consumed == input.len()
                 },
                 _ => true,
             },
@@ -381,8 +388,13 @@ impl Opening {
                 assert(self.sent@ =~= old(self).sent@ + output@);
             }
             consumed += 1;
-            if !matches!(next.status, OpeningStatus::Continue) {
-                return OpeningStep { consumed, output, status: next.status };
+            match next.status {
+                OpeningStatus::Continue => {},
+                // What has come before TLS starts is not part of it.
+                OpeningStatus::StartTls(_) if consumed < input.len() => {
+                    return OpeningStep { consumed, output, status: OpeningStatus::Close };
+                },
+                status => return OpeningStep { consumed, output, status },
             }
         }
         OpeningStep { consumed, output, status: OpeningStatus::Continue }
@@ -396,8 +408,8 @@ spec fn opened(before: Opening, after: Opening, input: Seq<u8>, at: int, r: Open
     &&& after.received@ == before.received@ + input.subrange(at, at + r.consumed)
     &&& after.sent@ == before.sent@ + r.output@
     &&& match r.status {
-        OpeningStatus::StartTls(v) => {
-            &&& client_opening(after.received@, v)
+        OpeningStatus::StartTls(start) => {
+            &&& client_opening(after.received@, start.version())
             &&& after.sent@ == server_opening()
         },
         _ => true,
@@ -408,30 +420,65 @@ spec fn opened(before: Opening, after: Opening, input: Seq<u8>, at: int, r: Open
 
 } // verus!
 
-// ---- The state machine inside TLS -------------------------------------------
+// ---- Inside TLS -------------------------------------------------------------
 
-verus! {
-
-/// Where the handshake is; private.
-enum Phase {
-    /// Waiting for the user name and the password.
-    Credentials,
-    /// SecurityResult OK was sent; waiting for ClientInit.
-    ClientInit,
-    /// Closed or succeeded; nothing more is consumed or sent.
-    Done,
+/// The user name and the password that a client must send. Each value reads the
+/// credentials of one client once: [`Plain::check`] consumes it.
+#[verus_verify]
+pub struct Plain<'a> {
+    username: &'a [u8],
+    password: &'a [u8],
+    version: Version,
 }
 
-} // verus!
-
+/// What [`Plain::check`] finds at the start of the input.
 #[verus_verify]
-pub struct Plain {
-    username: Vec<u8>,
-    password: Vec<u8>,
+pub enum Check<'a> {
+    /// The credentials are not complete.
+    Wait(Plain<'a>),
+    /// A length is over `MAX_CREDENTIAL`: close the connection. Nothing was
+    /// compared.
+    TooLong,
+    /// The credentials took `consumed` bytes. Whether they are right says
+    /// [`Verdict::reveal`].
+    Read { consumed: usize, verdict: Verdict },
+}
+
+/// Whether the credentials were right. It tells nobody, not even by `Debug`,
+/// until it is revealed for a [`Turn`].
+#[verus_verify]
+#[must_use]
+pub struct Verdict {
+    right: bool,
     version: Version,
-    phase: Phase,
-    received: Ghost<Seq<u8>>,
-    sent: Ghost<Seq<u8>>,
+    username: Ghost<Seq<u8>>,
+    password: Ghost<Seq<u8>>,
+    message: Ghost<Seq<u8>>,
+}
+
+/// A verdict that is recorded, with the bytes to send to the client.
+#[verus_verify]
+pub enum Answer {
+    Right {
+        output: Vec<u8>,
+        login: Login,
+    },
+    /// Close the connection after sending `output`.
+    Wrong {
+        output: Vec<u8>,
+    },
+}
+
+/// The client has sent the right credentials; ClientInit is missing.
+#[verus_verify]
+pub struct Login {
+    // Read by the proofs only.
+    #[allow(dead_code)]
+    username: Ghost<Seq<u8>>,
+    #[allow(dead_code)]
+    password: Ghost<Seq<u8>>,
+    #[allow(dead_code)]
+    message: Ghost<Seq<u8>>,
 }
 
 verus! {
@@ -504,7 +551,7 @@ proof fn lemma_be_u32_of_prefix(b: Seq<u8>, n: int, i: int)
 {
 }
 
-impl Plain {
+impl<'a> Plain<'a> {
     /// The user name that the client must send.
     pub closed spec fn username(&self) -> Seq<u8> {
         self.username@
@@ -519,107 +566,71 @@ impl Plain {
         self.version
     }
 
-    /// Every client byte consumed so far.
-    pub closed spec fn received(&self) -> Seq<u8> {
-        self.received@
-    }
-
-    /// Every byte the server has been told to send so far.
-    pub closed spec fn sent(&self) -> Seq<u8> {
-        self.sent@
-    }
-
-    pub closed spec fn is_done(&self) -> bool {
-        self.phase is Done
-    }
-
-    /// Internal consistency; not part of the specification.
     pub closed spec fn wf(&self) -> bool {
         &&& self.username@.len() <= MAX_CREDENTIAL
         &&& self.password@.len() <= MAX_CREDENTIAL
-        &&& self.received@.len() <= MAX_PLAIN_INPUT
-        &&& plain_output_allowed(self.sent@, self.version)
-        &&& match self.phase {
-            Phase::Credentials => {
-                &&& self.received@ == Seq::<u8>::empty()
-                &&& self.sent@ == Seq::<u8>::empty()
-            },
-            Phase::ClientInit => {
-                &&& credentials_are(self.received@, self.username@, self.password@)
-                &&& self.sent@ == security_result_ok()
-            },
-            Phase::Done => true,
-        }
     }
 
     /// Starts with the first byte inside TLS. The caller checks the lengths when
     /// it reads its configuration.
-    pub fn new(username: &[u8], password: &[u8], version: Version) -> (r: Plain)
+    pub fn new(username: &'a [u8], password: &'a [u8], start: TlsStart) -> (r: Self)
         requires
             username.len() <= MAX_CREDENTIAL,
             password.len() <= MAX_CREDENTIAL,
         ensures
             r.wf(),
-            !r.is_done(),
             r.username() == username@,
             r.password() == password@,
-            r.version() == version,
-            r.received() == Seq::<u8>::empty(),
-            r.sent() == Seq::<u8>::empty(),
+            r.version() == start.version(),
     {
-        let mut u: Vec<u8> = Vec::new();
-        append(&mut u, username);
-        let mut p: Vec<u8> = Vec::new();
-        append(&mut p, password);
-        assert(u@ =~= username@);
-        assert(p@ =~= password@);
-        assert(Seq::<u8>::empty() =~= security_result_ok().subrange(0, 0));
-        Plain {
-            username: u,
-            password: p,
-            version,
-            phase: Phase::Credentials,
-            received: Ghost(Seq::empty()),
-            sent: Ghost(Seq::empty()),
-        }
+        Plain { username, password, version: start.version }
     }
 
-    /// Waits for the credentials, and checks them.
-    fn on_credentials(&mut self, input: &[u8]) -> (r: Advance)
+    /// Reads the credentials from `input`, which is everything that has come
+    /// through TLS.
+    pub fn check(self, input: &[u8]) -> (r: Check<'a>)
         requires
-            old(self).wf(),
-            old(self).phase is Credentials,
+            self.wf(),
         ensures
-            advanced(*old(self), *final(self), input@, 0, r),
+            // V-3
+            match r {
+                Check::Wait(same) => {
+                    &&& same == self
+                    &&& !credentials_too_long(input@)
+                    &&& !credentials_ahead(input@)
+                    &&& input.len() < MAX_CREDENTIALS_MESSAGE
+                },
+                Check::TooLong => credentials_too_long(input@),
+                Check::Read { consumed, verdict } => {
+                    &&& credentials_ahead(input@)
+                    &&& consumed <= input.len()
+                    &&& verdict.message() == input@.subrange(0, consumed as int)
+                    &&& credentials_complete(verdict.message())
+                    &&& verdict.username() == self.username()
+                    &&& verdict.password() == self.password()
+                    &&& verdict.version() == self.version()
+                    &&& verdict.wf()
+                },
+            },
     {
-        let mut output: Vec<u8> = Vec::new();
-        assert(self.received@ =~= self.received@ + input@.subrange(0, 0));
-        assert(self.sent@ =~= self.sent@ + output@);
         if input.len() < 8 {
-            return Advance { consumed: 0, output, status: None };
+            return Check::Wait(self);
         }
         let username_len = read_u32(input, 0) as usize;
         let password_len = read_u32(input, 4) as usize;
         if username_len > MAX_CREDENTIAL || password_len > MAX_CREDENTIAL {
-            self.phase = Phase::Done;
-            return Advance {
-                consumed: 0,
-                output,
-                status: Some(Status::Close { failed_authentication: false }),
-            };
+            return Check::TooLong;
         }
         let middle = 8 + username_len;
         let end = middle + password_len;
         if input.len() < end {
-            return Advance { consumed: 0, output, status: None };
+            return Check::Wait(self);
         }
         // Both, whatever the first one gives.
-        let right_username = same_text(&input[8..middle], self.username.as_slice());
-        let right_password = same_text(&input[middle..end], self.password.as_slice());
+        let right_username = same_text(&input[8..middle], self.username);
+        let right_password = same_text(&input[middle..end], self.password);
         let ghost m = input@.subrange(0, end as int);
-        self.received = Ghost(self.received@ + m);
         proof {
-            assert(self.received@ =~= m);
             lemma_be_u32_of_prefix(input@, end as int, 0);
             lemma_be_u32_of_prefix(input@, end as int, 4);
             assert(m.subrange(8, middle as int) =~= input@.subrange(8, middle as int));
@@ -628,187 +639,122 @@ impl Plain {
                 end as int,
             ));
         }
-        if right_username && right_password {
+        let verdict = Verdict {
+            right: right_username && right_password,
+            version: self.version,
+            username: Ghost(self.username@),
+            password: Ghost(self.password@),
+            message: Ghost(m),
+        };
+        Check::Read { consumed: end, verdict }
+    }
+}
+
+impl Verdict {
+    /// The right user name.
+    pub closed spec fn username(&self) -> Seq<u8> {
+        self.username@
+    }
+
+    /// The right password.
+    pub closed spec fn password(&self) -> Seq<u8> {
+        self.password@
+    }
+
+    /// What the client sent.
+    pub closed spec fn message(&self) -> Seq<u8> {
+        self.message@
+    }
+
+    pub closed spec fn version(&self) -> Version {
+        self.version
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        self.right == credentials_are(self.message@, self.username@, self.password@)
+    }
+
+    /// The only way to learn the verdict. It takes the turn of the client's source
+    /// and records the result, before anything can be sent.
+    pub fn reveal(self, guesses: &mut Guesses, turn: Turn, now: u64) -> (r: Answer)
+        requires
+            self.wf(),
+            old(guesses).wf(),
+        ensures
+            final(guesses).wf(),
+            // V-1, V-2, V-3, V-4
+            match r {
+                Answer::Right { output, login } => {
+                    &&& credentials_are(self.message(), self.username(), self.password())
+                    &&& output@ == security_result_ok()
+                    &&& guess_step(
+                        old(guesses)@,
+                        Call::Succeeded { source: turn.source() },
+                        final(guesses)@,
+                    )
+                    &&& login.wf()
+                    &&& login.username() == self.username()
+                    &&& login.password() == self.password()
+                },
+                Answer::Wrong { output } => {
+                    &&& !credentials_are(self.message(), self.username(), self.password())
+                    &&& output@ == security_result_failed(self.version())
+                    &&& guess_step(
+                        old(guesses)@,
+                        Call::Failed { source: turn.source(), now },
+                        final(guesses)@,
+                    )
+                },
+            },
+    {
+        let mut output: Vec<u8> = Vec::new();
+        if self.right {
+            guesses.succeeded(turn);
             let ok: [u8; 4] = [0, 0, 0, 0];
             append(&mut output, &ok);
             assert(output@ =~= security_result_ok());
-            self.sent = Ghost(self.sent@ + output@);
-            assert(self.sent@ =~= security_result_ok());
-            assert(self.sent@ =~= security_result_ok().subrange(0, 4));
-            self.phase = Phase::ClientInit;
-            Advance { consumed: end, output, status: None }
-        } else {
-            append_failure(&mut output, self.version);
-            self.sent = Ghost(self.sent@ + output@);
-            proof {
-                let failed = security_result_failed(self.version);
-                assert(self.sent@ =~= failed);
-                assert(self.sent@ =~= failed.subrange(0, failed.len() as int));
-            }
-            self.phase = Phase::Done;
-            Advance {
-                consumed: end,
-                output,
-                status: Some(Status::Close { failed_authentication: true }),
-            }
-        }
-    }
-
-    /// Waits for ClientInit.
-    fn on_client_init(&mut self, input: &[u8], at: usize) -> (r: Advance)
-        requires
-            old(self).wf(),
-            old(self).phase is ClientInit,
-            at <= input.len(),
-        ensures
-            advanced(*old(self), *final(self), input@, at as int, r),
-    {
-        let output: Vec<u8> = Vec::new();
-        assert(self.sent@ =~= self.sent@ + output@);
-        if at == input.len() {
-            assert(self.received@ =~= self.received@ + input@.subrange(at as int, at as int));
-            return Advance { consumed: 0, output, status: None };
-        }
-        let shared = input[at] != 0;
-        let ghost m = self.received@;
-        self.received = Ghost(m + input@.subrange(at as int, at + 1));
-        assert(self.received@.subrange(0, self.received@.len() - 1) =~= m);
-        let auth = Authenticated::new_plain(
-            Ghost(self.username@),
-            Ghost(self.password@),
-            Ghost(m),
-        );
-        self.phase = Phase::Done;
-        Advance { consumed: 1, output, status: Some(Status::Success { auth, shared }) }
-    }
-
-    /// Processes client bytes. The bytes of the credentials are consumed only
-    /// once all have come, so the caller keeps at most `MAX_PLAIN_INPUT` bytes and
-    /// one read.
-    pub fn step(&mut self, input: &[u8]) -> (r: Step)
-        requires
-            old(self).wf(),
-        ensures
-            final(self).wf(),
-            final(self).username() == old(self).username(),
-            final(self).password() == old(self).password(),
-            final(self).version() == old(self).version(),
-            r.consumed <= input.len(),
-            final(self).received() == old(self).received() + input@.subrange(0, r.consumed as int),
-            final(self).sent() == old(self).sent() + r.output@,
-            // V-1
-            plain_output_allowed(final(self).sent(), final(self).version()),
-            final(self).received().len() <= MAX_PLAIN_INPUT,
-            // V-2
-            match r.status {
-                Status::Success { auth, shared } => {
-                    &&& plain_authenticated(
-                        final(self).received(),
-                        final(self).username(),
-                        final(self).password(),
-                    )
-                    &&& auth.username() == Some(final(self).username())
-                    &&& auth.password() == final(self).password()
-                },
-                _ => true,
-            },
-            // V-3
-            match r.status {
-                Status::Close { failed_authentication } => {
-                    &&& old(self).is_done() ==> !failed_authentication
-                    &&& !old(self).is_done() ==> failed_authentication == plain_failed(
-                        final(self).received(),
-                        final(self).username(),
-                        final(self).password(),
-                    )
-                },
-                _ => true,
-            },
-            // Never waits for more than the limits allow.
-            r.status is Continue ==> input.len() - r.consumed < MAX_PLAIN_INPUT,
-            (r.status is Continue) == !final(self).is_done(),
-    {
-        assert(self.received@ =~= self.received@ + input@.subrange(0, 0));
-        assert(self.sent@ =~= self.sent@ + Seq::<u8>::empty());
-        let mut consumed: usize = 0;
-        let mut output: Vec<u8> = Vec::new();
-        if let Phase::Done = self.phase {
-            return Step {
-                consumed,
-                output,
-                status: Status::Close { failed_authentication: false },
+            let login = Login {
+                username: self.username,
+                password: self.password,
+                message: self.message,
             };
-        }
-        if let Phase::Credentials = self.phase {
-            let first = self.on_credentials(input);
-            consumed = first.consumed;
-            output = first.output;
-            if let Some(status) = first.status {
-                return Step { consumed, output, status };
-            }
-            if consumed == 0 {
-                return Step { consumed, output, status: Status::Continue };
-            }
-        }
-        let ghost middle = *self;
-        let ghost before = output@;
-        let last = self.on_client_init(input, consumed);
-        append(&mut output, last.output.as_slice());
-        proof {
-            let c = consumed as int;
-            assert(input@.subrange(0, c + last.consumed) =~= input@.subrange(0, c)
-                + input@.subrange(c, c + last.consumed));
-            assert(self.received@ =~= old(self).received@ + input@.subrange(0, c + last.consumed));
-            assert(self.sent@ =~= old(self).sent@ + output@);
-        }
-        consumed += last.consumed;
-        match last.status {
-            Some(status) => Step { consumed, output, status },
-            None => Step { consumed, output, status: Status::Continue },
+            Answer::Right { output, login }
+        } else {
+            guesses.failed(turn, now);
+            append_failure(&mut output, self.version);
+            assert(output@ =~= security_result_failed(self.version));
+            Answer::Wrong { output }
         }
     }
 }
 
-} // verus!
-
-/// The result of one phase.
-#[verus_verify]
-struct Advance {
-    consumed: usize,
-    output: Vec<u8>,
-    status: Option<Status>,
-}
-
-verus! {
-
-/// The contract of every phase: as `Plain::step`, for the input from `at`.
-spec fn advanced(before: Plain, after: Plain, input: Seq<u8>, at: int, r: Advance) -> bool {
-    &&& after.wf()
-    &&& after.username@ == before.username@
-    &&& after.password@ == before.password@
-    &&& after.version == before.version
-    &&& at + r.consumed <= input.len()
-    &&& after.received@ == before.received@ + input.subrange(at, at + r.consumed)
-    &&& after.sent@ == before.sent@ + r.output@
-    &&& match r.status {
-        Some(Status::Success { auth, shared }) => {
-            &&& plain_authenticated(after.received@, after.username@, after.password@)
-            &&& auth.username() == Some(after.username@)
-            &&& auth.password() == after.password@
-        },
-        Some(Status::Close { failed_authentication }) => failed_authentication == plain_failed(
-            after.received@,
-            after.username@,
-            after.password@,
-        ),
-        Some(Status::Continue) => false,
-        None => {
-            &&& r.consumed == 0 ==> after.phase == before.phase && input.len() - at
-                < MAX_PLAIN_INPUT
-            &&& r.consumed > 0 ==> before.phase is Credentials && after.phase is ClientInit
-        },
+impl Login {
+    pub closed spec fn username(&self) -> Seq<u8> {
+        self.username@
     }
-    &&& (r.status is Some) == (after.phase is Done)
+
+    pub closed spec fn password(&self) -> Seq<u8> {
+        self.password@
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        credentials_are(self.message@, self.username@, self.password@)
+    }
+
+    /// Takes ClientInit, 1 byte. Returns the proof of authentication and the shared
+    /// flag; ServerInit comes next.
+    pub fn client_init(self, byte: u8) -> (r: (Authenticated, bool))
+        requires
+            self.wf(),
+        ensures
+            // V-2
+            r.0.username() == Some(self.username()),
+            r.0.password() == self.password(),
+            r.1 == (byte != 0),
+    {
+        let auth = Authenticated::new_plain(self.username, self.password, self.message);
+        (auth, byte != 0)
+    }
 }
 
 } // verus!
@@ -816,6 +762,7 @@ spec fn advanced(before: Plain, after: Plain, input: Seq<u8>, at: int, r: Advanc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::Source;
 
     const CHOICES: [u8; 7] = [19, 0, 2, 0, 0, 1, 6];
 
@@ -823,8 +770,23 @@ mod tests {
         [b"RFB 003.", version, b"\n", choices].concat()
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum End {
+        Continue,
+        Close,
+        StartTls(Version),
+    }
+
+    fn end(status: &OpeningStatus) -> End {
+        match status {
+            OpeningStatus::Continue => End::Continue,
+            OpeningStatus::Close => End::Close,
+            OpeningStatus::StartTls(start) => End::StartTls(start.version),
+        }
+    }
+
     /// Everything sent, the bytes consumed, and the last status.
-    fn open(input: &[u8], piece: usize) -> (Vec<u8>, usize, OpeningStatus) {
+    fn open(input: &[u8], piece: usize) -> (Vec<u8>, usize, End) {
         let (mut o, mut sent) = Opening::new();
         let (mut offset, mut available) = (0, 0);
         loop {
@@ -832,9 +794,9 @@ mod tests {
             let step = o.step(&input[offset..available]);
             sent.extend(&step.output);
             offset += step.consumed;
-            match step.status {
-                OpeningStatus::Continue if available < input.len() => {}
-                status => return (sent, offset, status),
+            match end(&step.status) {
+                End::Continue if available < input.len() => {}
+                end => return (sent, offset, end),
             }
         }
     }
@@ -843,9 +805,7 @@ mod tests {
     fn the_opening_leads_to_tls() {
         for (minor, version) in [(b"007", Version::V3_7), (b"008", Version::V3_8)] {
             for piece in [1, 5, 12, 13, 100] {
-                // What follows is left to the caller.
-                let input = [opening(minor, &CHOICES), vec![0x16, 3, 1]].concat();
-                let (sent, consumed, status) = open(&input, piece);
+                let (sent, consumed, end) = open(&opening(minor, &CHOICES), piece);
                 let mut expected = b"RFB 003.008\n".to_vec();
                 expected.extend([1, 19]); // one type: VeNCrypt
                 expected.extend([0, 2]); // version 0.2
@@ -853,9 +813,15 @@ mod tests {
                 expected.push(1); // accepted
                 assert_eq!(sent, expected, "piece {piece}");
                 assert_eq!(consumed, MAX_OPENING_INPUT, "piece {piece}");
-                assert_eq!(status, OpeningStatus::StartTls(version), "piece {piece}");
+                assert_eq!(end, End::StartTls(version), "piece {piece}");
             }
         }
+    }
+
+    #[test]
+    fn clear_text_behind_the_choices_closes() {
+        let input = [opening(b"008", &CHOICES), vec![0x16]].concat();
+        assert_eq!(open(&input, 100).2, End::Close);
     }
 
     #[test]
@@ -868,14 +834,14 @@ mod tests {
         assert!(o.step(&[0, 0, 1]).output.is_empty());
         assert_eq!(o.step(&[6]).output, [1]);
         let after = o.step(&[1]);
-        assert_eq!((after.consumed, after.status), (0, OpeningStatus::Close));
+        assert_eq!((after.consumed, end(&after.status)), (0, End::Close));
     }
 
     #[test]
     fn other_choices_close() {
         for version in [&b"003"[..], b"005", b"006", b"00x"] {
             let (sent, _, status) = open(&opening(version, &CHOICES), 100);
-            assert_eq!(status, OpeningStatus::Close);
+            assert_eq!(status, End::Close);
             assert_eq!(sent.len(), 12, "nothing after ProtocolVersion");
         }
         for wrong in [
@@ -887,7 +853,7 @@ mod tests {
             &[19, 0, 2, 0, 0, 1, 4], // X509None: no password
         ] {
             let (sent, _, status) = open(&opening(b"008", wrong), 100);
-            assert_eq!(status, OpeningStatus::Close, "{wrong:?}");
+            assert_eq!(status, End::Close, "{wrong:?}");
             assert!(sent.len() < 23, "not accepted: {wrong:?}");
         }
     }
@@ -900,31 +866,50 @@ mod tests {
         m
     }
 
-    fn log_in(version: Version, input: &[u8], piece: usize) -> (Vec<u8>, usize, Status) {
-        let mut p = Plain::new(b"operator", b"a long password", version);
-        let (mut sent, mut offset, mut available) = (Vec::new(), 0, 0);
-        loop {
+    const SOURCE: Source = Source(1);
+
+    /// Feeds `input` in pieces until the credentials are read. `None`: more is
+    /// needed.
+    fn check(version: Version, input: &[u8], piece: usize) -> Option<(usize, Verdict)> {
+        let mut plain = Plain::new(b"operator", b"a long password", TlsStart { version });
+        let mut available = 0;
+        while available < input.len() {
             available = (available + piece).min(input.len());
-            let step = p.step(&input[offset..available]);
-            sent.extend(&step.output);
-            offset += step.consumed;
-            match step.status {
-                Status::Continue if available < input.len() => {}
-                status => return (sent, offset, status),
+            match plain.check(&input[..available]) {
+                Check::Wait(same) => plain = same,
+                Check::TooLong => panic!("too long"),
+                Check::Read { consumed, verdict } => return Some((consumed, verdict)),
             }
+        }
+        None
+    }
+
+    /// `Ok`: the credentials are right. The bytes to send in both cases. The clock
+    /// stands at 5000.
+    fn reveal(verdict: Verdict, guesses: &mut Guesses) -> Result<(Vec<u8>, Login), Vec<u8>> {
+        let Entered::Turn(turn) = guesses.enter(SOURCE, 5000) else {
+            panic!("no turn");
+        };
+        match verdict.reveal(guesses, turn, 5000) {
+            Answer::Right { output, login } => Ok((output, login)),
+            Answer::Wrong { output } => Err(output),
         }
     }
 
     #[test]
     fn the_right_credentials() {
         let mut input = message(b"operator", b"a long password");
-        let length = input.len() + 1;
-        input.extend([1, 3, 1, 0]); // ClientInit; the next message stays
+        let length = input.len();
+        assert!(check(Version::V3_8, &input[..length - 1], 1).is_none());
+        input.extend([1, 3, 1, 0]); // ClientInit; the next message
         for piece in [1, 7, 8, 9, 100] {
-            let (sent, consumed, status) = log_in(Version::V3_8, &input, piece);
-            assert_eq!(sent, [0, 0, 0, 0], "piece {piece}");
+            let (consumed, verdict) = check(Version::V3_8, &input, piece).unwrap();
             assert_eq!(consumed, length, "piece {piece}");
-            assert!(matches!(status, Status::Success { shared: true, .. }));
+            let mut guesses = Guesses::new(Vec::new());
+            let (output, login) = reveal(verdict, &mut guesses).ok().unwrap();
+            assert_eq!(output, [0, 0, 0, 0]);
+            assert!(login.client_init(1).1);
+            assert!(matches!(guesses.enter(SOURCE, 5000), Entered::Turn(_)));
         }
     }
 
@@ -942,44 +927,40 @@ mod tests {
             // The same bytes, divided in another place.
             (b"operatora", b" long password"),
         ] {
-            let mut input = message(username, password);
-            let length = input.len();
-            input.push(1);
-            let (sent, consumed, status) = log_in(Version::V3_8, &input, 100);
-            assert!(matches!(
-                status,
-                Status::Close {
-                    failed_authentication: true
-                }
-            ));
-            assert_eq!(consumed, length, "ClientInit is not consumed");
+            let input = message(username, password);
             let mut expected = vec![0, 0, 0, 1, 0, 0, 0, 21];
             expected.extend_from_slice(b"authentication failed");
-            assert_eq!(sent, expected);
-            let (sent, _, _) = log_in(Version::V3_7, &input, 100);
-            assert_eq!(sent, [0, 0, 0, 1], "3.7 has no reason");
+            for (version, expected) in [
+                (Version::V3_8, &expected[..]),
+                (Version::V3_7, &[0, 0, 0, 1]), // 3.7 has no reason
+            ] {
+                let (consumed, verdict) = check(version, &input, 100).unwrap();
+                assert_eq!(consumed, input.len());
+                let mut guesses = Guesses::new(Vec::new());
+                let output = reveal(verdict, &mut guesses).err().unwrap();
+                assert_eq!(output, expected);
+                // It is recorded, and the turn has ended.
+                let next = guesses.enter(SOURCE, 5000);
+                assert!(matches!(next, Entered::NotBefore(6000)), "{next:?}");
+            }
         }
     }
 
     #[test]
     fn too_long_is_refused_at_once() {
+        let version = Version::V3_8;
         for lengths in [[1025u32, 1], [1, 1025], [u32::MAX, u32::MAX]] {
             let input: Vec<u8> = lengths.iter().flat_map(|n| n.to_be_bytes()).collect();
-            let (sent, _, status) = log_in(Version::V3_8, &input, 100);
-            assert!(sent.is_empty());
-            assert!(matches!(
-                status,
-                Status::Close {
-                    failed_authentication: false
-                }
-            ));
+            let plain = Plain::new(b"operator", b"password", TlsStart { version });
+            assert!(matches!(plain.check(&input), Check::TooLong));
         }
         let long = [b'x'; MAX_CREDENTIAL];
-        let mut p = Plain::new(&long, &long, Version::V3_8);
-        let mut input = message(&long, &long);
-        input.push(0);
-        assert_eq!(input.len(), MAX_PLAIN_INPUT);
-        let status = p.step(&input).status;
-        assert!(matches!(status, Status::Success { shared: false, .. }));
+        let input = message(&long, &long);
+        assert_eq!(input.len(), MAX_CREDENTIALS_MESSAGE);
+        let plain = Plain::new(&long, &long, TlsStart { version });
+        let Check::Read { verdict, .. } = plain.check(&input) else {
+            panic!("not read");
+        };
+        assert!(reveal(verdict, &mut Guesses::new(Vec::new())).is_ok());
     }
 }

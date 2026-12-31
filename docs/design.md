@@ -350,7 +350,7 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 
 | Target | Tool | Property |
 |---|---|---|
-| Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; X509Plain: nothing but the choice of it before TLS (V-1 to V-3); delay bookkeeping is monotone |
+| Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; X509Plain: nothing but the choice of it before TLS, and no answer without a turn (V-1 to V-4); delay bookkeeping is monotone |
 | RFB client-message parser | Verus (bounds), fuzzing | no panic, no overflow, bounded allocation for any input |
 | Message round trip | Kani, property tests | `parse(serialize(m)) == m` |
 | Shared-memory reader | Verus (layout: Kani) | no out-of-bounds access for any header and damage content; single-fetch discipline; the private frame reproduces the section |
