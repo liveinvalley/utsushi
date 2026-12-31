@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drives the stack for the keyboard tests before P4. See README.md.
+# Drives the stack for the input tests of P4. See README.md.
 set -euo pipefail
 cd "$(dirname "$0")"
 STACK=UtsushiInputTest
@@ -50,9 +50,15 @@ case ${1:-} in
   guacamole)
     instance=$(output LinuxInstanceId)
     online "$instance"
+    # $2: the .jar of guacamole-remote-ime, if it is to be installed.
+    bucket='' extension=''
+    if [ -n "${2:-}" ]; then
+      bucket=$(output BucketName) extension=extensions/$(basename "$2")
+      aws s3 cp --only-show-errors "$2" "s3://$bucket/$extension"
+    fi
     ssm "$instance" AWS-RunShellScript \
       "echo $(gzip -9c remote/guacamole.sh | base64 -w0) | base64 -d | gunzip > /root/guacamole.sh" \
-      "bash /root/guacamole.sh $REGION $(output WindowsPrivateIp) $(output VncSecret) $(output GuacSecret)"
+      "bash /root/guacamole.sh $REGION $(output WindowsPrivateIp) $(output VncSecret) $(output GuacSecret) $bucket $extension"
     ;;
   windows)
     # $2: folder with utsushi.exe and utsushi-helper.exe for x64, from CI.
@@ -74,7 +80,7 @@ case ${1:-} in
       "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret) -RdpSecret $(output RdpSecret)"
     ;;
   passwords)
-    for s in Guac Windows Vnc; do
+    for s in Guac Windows Rdp Vnc; do
       printf '%-8s %s\n' "$s" "$(aws secretsmanager get-secret-value --secret-id "$(output ${s}Secret)" --query SecretString --output text)"
     done
     ;;
@@ -82,7 +88,9 @@ case ${1:-} in
     case ${2:-guacamole} in
       guacamole) keep_forwarding "$(output LinuxInstanceId)" 8080 18080 ;;
       vnc) keep_forwarding "$(output WindowsInstanceId)" 5900 15900 ;;
-      *) echo "forward: guacamole or vnc" >&2; exit 2 ;;
+      vnc-rdp) keep_forwarding "$(output WindowsInstanceId)" 5901 15901 ;;
+      rdp) keep_forwarding "$(output WindowsInstanceId)" 3389 13389 ;;
+      *) echo "forward: guacamole, vnc, vnc-rdp or rdp" >&2; exit 2 ;;
     esac
     ;;
   keyboard)
@@ -94,6 +102,22 @@ case ${1:-} in
     case ${2:-} in on) value=0 ;; off) value=1 ;; *) echo "cad: on or off" >&2; exit 2 ;; esac
     ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
       "Set-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System -Name DisableCAD -Value $value -Type DWord"
+    ;;
+  sas)
+    # The policy that Ctrl+Alt+Del needs. The new instance has no such value, so
+    # "off" removes it. utsushi reads it at start, so the service starts again.
+    key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    case ${2:-} in
+      on) change="Set-ItemProperty $key -Name SoftwareSASGeneration -Value 3 -Type DWord" ;;
+      off) change="Remove-ItemProperty $key -Name SoftwareSASGeneration -ErrorAction SilentlyContinue" ;;
+      *) echo "sas: on or off" >&2; exit 2 ;;
+    esac
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "'before: ' + (Get-ItemProperty $key).SoftwareSASGeneration" \
+      "$change" \
+      "'now: ' + (Get-ItemProperty $key).SoftwareSASGeneration" \
+      "Restart-Service utsushi" "Start-Sleep 3" \
+      "Get-Content C:\\ProgramData\\utsushi\\utsushi.log -Tail 40 | Select-String SoftwareSASGeneration | Select-Object -Last 1"
     ;;
   probe)
     # $2: utsushi-probe.exe for x64, from the CI artefact utsushi-probe-x64.
@@ -123,8 +147,18 @@ case ${1:-} in
     ;;
   rdp-end) ssm "$(output LinuxInstanceId)" AWS-RunShellScript "pkill xfreerdp3 || true" ;;
   log) ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript "Get-Content C:\\ProgramData\\utsushi\\utsushi.log -Tail ${2:-60}" ;;
+  save-log)
+    # $2: the file to write. The whole log, which "log" would cut.
+    [ -n "${2:-}" ] || { echo "save-log: name a file" >&2; exit 2; }
+    bucket=$(output BucketName)
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "\$ErrorActionPreference = 'Stop'" \
+      "Copy-Item C:\\ProgramData\\utsushi\\utsushi.log C:\\setup\\utsushi.log" \
+      "Write-S3Object -BucketName $bucket -Key logs/utsushi.log -File C:\\setup\\utsushi.log"
+    aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
+    ;;
   *)
-    echo "usage: run.sh deploy | guacamole | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc] | cad on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | destroy" >&2
+    echo "usage: run.sh deploy | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc|vnc-rdp|rdp] | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

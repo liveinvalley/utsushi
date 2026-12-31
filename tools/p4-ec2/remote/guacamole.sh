@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds Guacamole from the fixed commits of ADR-020 and starts it.
-# Usage: guacamole.sh <region> <windows ip> <vnc secret> <guacamole secret>
+# Usage: guacamole.sh <region> <windows ip> <vnc secret> <guacamole secret> [<bucket> <key of an extension>]
 set -euo pipefail
 export HOME=/root DEBIAN_FRONTEND=noninteractive
-REGION=$1 WINDOWS_IP=$2 VNC_SECRET=$3 GUAC_SECRET=$4
+REGION=$1 WINDOWS_IP=$2 VNC_SECRET=$3 GUAC_SECRET=$4 BUCKET=${5:-} EXTENSION=${6:-}
 SERVER=8e9609e1dc15ff847f571a159e44398b59306a1f
 CLIENT=b07bd5176e48a133335c2950f3a09e1aefe4150f
 
@@ -41,6 +41,11 @@ wait $web || { failed=1; echo "web application failed"; tail -n 40 /var/log/buil
 value() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
 mkdir -p /opt/guacamole-home
 umask 077
+rm -rf /opt/guacamole-home/extensions
+if [ -n "$EXTENSION" ]; then
+  mkdir /opt/guacamole-home/extensions
+  aws s3 cp --only-show-errors --region "$REGION" "s3://$BUCKET/$EXTENSION" /opt/guacamole-home/extensions/
+fi
 cat > /opt/guacamole-home/user-mapping.xml <<XML
 <user-mapping>
     <authorize username="owner" password="$(value "$GUAC_SECRET")">
@@ -48,6 +53,12 @@ cat > /opt/guacamole-home/user-mapping.xml <<XML
             <protocol>vnc</protocol>
             <param name="hostname">$WINDOWS_IP</param>
             <param name="port">5900</param>
+            <param name="password">$(value "$VNC_SECRET")</param>
+        </connection>
+        <connection name="utsushi rdp">
+            <protocol>vnc</protocol>
+            <param name="hostname">$WINDOWS_IP</param>
+            <param name="port">5901</param>
             <param name="password">$(value "$VNC_SECRET")</param>
         </connection>
     </authorize>
@@ -68,3 +79,4 @@ done
 curl -fs -o /dev/null -w 'web application: HTTP %{http_code}\n' http://127.0.0.1:8080/guacamole/
 grep -hoE 'checking for rfbClient.GotXCutTextUTF8.*' /var/log/build-guacd.log | head -1
 docker logs guacd 2>&1 | tail -n 5
+docker logs guacamole 2>&1 | grep -i extension || true

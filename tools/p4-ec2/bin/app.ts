@@ -32,6 +32,8 @@ const role = new iam.Role(stack, "InstanceRole", {
   managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("AmazonSSMManagedInstanceCore")],
 });
 bucket.grantRead(role);
+// For the log of utsushi, which is too long for the output of a command.
+bucket.grantPut(role, "logs/*");
 
 function secret(id: string, description: string, length: number, exclude?: string) {
   const s = new secrets.Secret(stack, id, {
@@ -62,7 +64,7 @@ const guacPassword = secret("GuacPassword", "utsushi input test: Guacamole user 
 
 const linuxGroup = new ec2.SecurityGroup(stack, "LinuxGroup", { vpc });
 const windowsGroup = new ec2.SecurityGroup(stack, "WindowsGroup", { vpc });
-windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcp(5900), "VNC from Guacamole");
+windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcpRange(5900, 5901), "VNC from Guacamole");
 windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcp(3389), "RDP from FreeRDP");
 
 const windows = new ec2.Instance(stack, "Windows", {
