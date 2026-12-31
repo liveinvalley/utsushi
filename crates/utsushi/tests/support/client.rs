@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use utsushi_rfb::clipboard::{
@@ -148,8 +148,8 @@ pub struct Timing {
     pub challenge_wait: Duration,
 }
 
-pub struct Client {
-    stream: TcpStream,
+pub struct Client<S = TcpStream> {
+    stream: S,
     pub format: Format,
     pub width: u32,
     pub height: u32,
@@ -198,7 +198,10 @@ pub struct UpdateInfo {
     pub ext_key_ack: bool,
 }
 
-async fn read_exact(stream: &mut TcpStream, n: usize) -> std::io::Result<Vec<u8>> {
+pub async fn read_exact(
+    stream: &mut (impl AsyncRead + Unpin),
+    n: usize,
+) -> std::io::Result<Vec<u8>> {
     let mut b = vec![0u8; n];
     timeout(TIMEOUT, stream.read_exact(&mut b))
         .await
@@ -210,7 +213,7 @@ fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
 
-fn u32_at(b: &[u8], i: usize) -> u32 {
+pub fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
 
@@ -300,6 +303,22 @@ impl Client {
             return Err(Refused::Failed(reason));
         }
         stream.write_all(&[u8::from(shared)]).await.unwrap();
+        Ok((Self::init(stream).await?, timing))
+    }
+}
+
+impl Client {
+    /// True if nothing arrives within `wait`.
+    pub async fn nothing_within(&mut self, wait: Duration) -> bool {
+        let mut b = [0u8; 1];
+        timeout(wait, self.stream.peek(&mut b)).await.is_err()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    /// Reads ServerInit; the handshake is done.
+    pub async fn init(mut stream: S) -> Result<Self, Refused> {
+        let closed = |_| Refused::Closed;
         let init = read_exact(&mut stream, 24).await.map_err(closed)?;
         let width = u32::from(u16_at(&init, 0));
         let height = u32::from(u16_at(&init, 2));
@@ -307,7 +326,7 @@ impl Client {
         let name = read_exact(&mut stream, u32_at(&init, 20) as usize)
             .await
             .map_err(closed)?;
-        let client = Self {
+        Ok(Self {
             stream,
             format: SERVER_FORMAT,
             width,
@@ -318,12 +337,12 @@ impl Client {
             copy_rects: 0,
             raw_rects: 0,
             updates: 0,
-        };
-        Ok((client, timing))
+        })
     }
 
     pub async fn send(&mut self, bytes: &[u8]) {
         self.stream.write_all(bytes).await.expect("send");
+        self.stream.flush().await.expect("send");
     }
 
     pub async fn set_pixel_format(&mut self, format: Format) {
@@ -520,12 +539,6 @@ impl Client {
             "frame differs from the source in {:?}",
             self.format
         );
-    }
-
-    /// True if nothing arrives within `wait`.
-    pub async fn nothing_within(&mut self, wait: Duration) -> bool {
-        let mut b = [0u8; 1];
-        timeout(wait, self.stream.peek(&mut b)).await.is_err()
     }
 
     /// Waits until the server closes the connection.

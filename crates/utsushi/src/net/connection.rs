@@ -3,9 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
@@ -166,11 +164,11 @@ pub(crate) async fn run(
     shared: &Arc<Shared>,
     id: ConnectionId,
     changes: watch::Receiver<()>,
-    stream: TcpStream,
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
     auth: Authenticated,
     leftover: Vec<u8>,
 ) -> io::Result<()> {
-    let (mut reader, mut writer) = stream.into_split();
     // Gives up the place however the loop ends, wherever the connection has
     // moved by then.
     let mut seat = Seat::take(
@@ -191,7 +189,7 @@ pub(crate) async fn run(
         shared.config.name.as_bytes(),
         &mut out,
     );
-    writer.write_all(&out).await?;
+    write(&mut writer, &out).await?;
 
     let mut connection = Connection {
         shared,
@@ -267,6 +265,12 @@ pub(crate) async fn run(
     }
 }
 
+/// Writes all of `bytes`. TLS may keep the end of them until it is flushed.
+async fn write(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    writer.write_all(bytes).await?;
+    writer.flush().await
+}
+
 impl Connection<'_> {
     fn seat(&mut self) -> &mut Seat {
         self.seat.as_mut().expect("only `follow` takes it")
@@ -316,8 +320,12 @@ impl Connection<'_> {
 
     /// Writes an update. A client that is slow to read it does not hold up a
     /// move, or the end of its output: what it holds there is released at once.
-    async fn send(&mut self, writer: &mut OwnedWriteHalf, update: &[u8]) -> io::Result<()> {
-        let write = writer.write_all(update);
+    async fn send(
+        &mut self,
+        writer: &mut (impl AsyncWrite + Unpin),
+        update: &[u8],
+    ) -> io::Result<()> {
+        let write = write(writer, update);
         tokio::pin!(write);
         loop {
             let notify = self.seat().notify();
