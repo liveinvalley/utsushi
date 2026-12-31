@@ -1,4 +1,4 @@
-//! Both state machines of X509Plain fed arbitrary bytes in arbitrary pieces, as
+//! Both parts of X509Plain fed arbitrary bytes in arbitrary pieces, as
 //! if TLS between them passed the bytes on.
 //!
 //! Input: one byte that picks the piece size, then the client's bytes.
@@ -6,9 +6,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use utsushi_rfb::handshake::Status;
+use utsushi_rfb::failure::Source;
+use utsushi_rfb::guess::{Entered, Guesses};
 use utsushi_rfb::handshake::x509plain::{
-    MAX_OPENING_INPUT, MAX_PLAIN_INPUT, Opening, OpeningStatus, Plain,
+    Answer, Check, MAX_CREDENTIALS_MESSAGE, MAX_OPENING_INPUT, Opening, OpeningStatus, Plain,
 };
 
 const RIGHT: &[u8] = b"\0\0\0\x08\0\0\0\x08operatorpassword";
@@ -19,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let (mut opening, mut sent) = Opening::new();
     let mut consumed = 0;
     let mut available = 0;
-    let version = loop {
+    let start = loop {
         available = (available + piece).min(input.len());
         let step = opening.step(&input[consumed..available]);
         assert!(step.consumed <= available - consumed);
@@ -30,36 +31,49 @@ fuzz_target!(|data: &[u8]| {
         match step.status {
             OpeningStatus::Continue if available < input.len() => {}
             OpeningStatus::Continue | OpeningStatus::Close => return,
-            OpeningStatus::StartTls(version) => break version,
+            OpeningStatus::StartTls(start) => {
+                assert_eq!(consumed, available, "nothing in clear text is left over");
+                break start;
+            }
         }
     };
     assert_eq!(sent.len(), 23);
 
     let input = &input[consumed..];
-    let mut plain = Plain::new(b"operator", b"password", version);
-    let mut consumed = 0;
+    let mut plain = Plain::new(b"operator", b"password", start);
     let mut available = 0;
-    loop {
+    let (consumed, verdict) = loop {
         available = (available + piece).min(input.len());
-        let step = plain.step(&input[consumed..available]);
-        assert!(step.consumed <= available - consumed);
-        consumed += step.consumed;
-        assert!(consumed <= MAX_PLAIN_INPUT);
-        match step.status {
-            Status::Continue if available < input.len() => {}
-            Status::Continue => return,
-            Status::Close { failed_authentication } => {
-                // V-3: a failure is reported exactly when credentials were read.
-                assert_eq!(failed_authentication, consumed > 0);
-                assert_eq!(failed_authentication, !step.output.is_empty());
+        match plain.check(&input[..available]) {
+            Check::Wait(same) if available < input.len() => plain = same,
+            Check::Wait(_) => {
+                assert!(available < MAX_CREDENTIALS_MESSAGE);
                 assert!(!input.starts_with(RIGHT));
                 return;
             }
-            Status::Success { .. } => {
-                assert!(input.starts_with(RIGHT));
-                assert_eq!(consumed, RIGHT.len() + 1);
+            Check::TooLong => {
+                assert!(!input.starts_with(RIGHT));
                 return;
             }
+            Check::Read { consumed, verdict } => break (consumed, verdict),
+        }
+    };
+    let source = Source(1);
+    let mut guesses = Guesses::new(Vec::new());
+    let Entered::Turn(turn) = guesses.enter(source, 0) else {
+        panic!("no turn");
+    };
+    let right = &input[..consumed] == RIGHT;
+    match verdict.reveal(&mut guesses, turn, 0) {
+        Answer::Right { output, .. } => {
+            assert!(right);
+            assert_eq!(output, [0, 0, 0, 0]);
+            assert!(matches!(guesses.enter(source, 0), Entered::Turn(_)));
+        }
+        Answer::Wrong { output } => {
+            assert!(!right);
+            assert!(output.starts_with(&[0, 0, 0, 1]));
+            assert!(matches!(guesses.enter(source, 0), Entered::NotBefore(1000)));
         }
     }
 });

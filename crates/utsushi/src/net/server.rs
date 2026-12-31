@@ -14,6 +14,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use utsushi_os::service::desk::{Member, Policy};
 use utsushi_rfb::failure::Source;
 use utsushi_rfb::guess::{Entered, Guesses, Turn};
+use utsushi_rfb::handshake::x509plain::{Answer, Verdict};
 use utsushi_rfb::keys::{Millis, Override};
 
 use super::handshake::Passed;
@@ -188,7 +189,8 @@ impl Shared {
     }
 }
 
-/// The right to send one challenge, for one connection. If it is dropped before
+/// The right to send one challenge, or to answer one user name and password, for one
+/// connection. If it is dropped before
 /// the guess has a result, no guess was made.
 pub(crate) struct Guess {
     shared: Arc<Shared>,
@@ -206,6 +208,15 @@ impl Guess {
             let now = self.shared.now_ms();
             guesses.failed(turn, now);
         }
+    }
+
+    /// Records the verdict, and gives the answer to send. The next connection of
+    /// the source gets its turn after that.
+    pub(crate) fn reveal(mut self, verdict: Verdict) -> Answer {
+        let turn = self.turn.take().expect("only a result takes it");
+        let mut guesses = self.shared.guesses();
+        let now = self.shared.now_ms();
+        verdict.reveal(&mut guesses, turn, now)
     }
 
     pub(crate) fn succeeded(&mut self) {
