@@ -65,7 +65,23 @@ keep_forwarding() {
 }
 
 case ${1:-} in
-  deploy) npx cdk deploy --require-approval never ;;
+  deploy)
+    # The other type stops Windows and starts it again; the disk stays.
+    case ${2:-} in '') type=t3.medium ;; gpu) type=g4dn.xlarge ;; *) echo "deploy: nothing or gpu" >&2; exit 2 ;; esac
+    npx cdk deploy --require-approval never -c "windowsType=$type"
+    ;;
+  gpu-driver)
+    # After "deploy gpu", once.
+    instance=$(output WindowsInstanceId)
+    online "$instance"
+    ssm "$instance" AWS-RunPowerShellScript \
+      "[IO.File]::WriteAllBytes('C:\setup\gpu.ps1', [Convert]::FromBase64String('$(base64 -w0 remote/gpu.ps1)'))" \
+      "& C:\setup\gpu.ps1; exit \$LASTEXITCODE"
+    restart "$instance"
+    ssm "$instance" AWS-RunPowerShellScript \
+      "Get-CimInstance Win32_VideoController | Format-Table Name, DriverVersion, Status, CurrentHorizontalResolution, CurrentVerticalResolution | Out-String" \
+      "Get-Content C:\ProgramData\utsushi\utsushi.log -Tail 200 | Select-String 'adapter=' | Select-Object -Last 3"
+    ;;
   destroy) npx cdk destroy --force ;;
   stop | start)
     # Stopped, only the disks cost. Everything on them stays.
@@ -222,7 +238,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

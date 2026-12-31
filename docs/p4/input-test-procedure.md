@@ -1,29 +1,27 @@
 # P4 input test procedure
 
-For the Owner, stage 6 of the [P4 instruction](../instructions/p4.md). It runs on platform B (Windows 11 arm64) for a short part, then on platform C (Windows Server 2025 on EC2).
+For the Owner, stage 6 of the [P4 instruction](../instructions/p4.md). It runs on platform C (Windows Server 2025 on EC2). A short part was planned for platform B (Windows 11 arm64), for want of a graphics card on C. An EC2 instance with one took it over, so B is no longer used.
 
 So far the new input code has run on the CI runners and, with a script as the client, on C. If a step does not work as written, note what happened and go on.
 
 ## Test plan
 
-The checks have the numbers of stage 6. **✓ is for the Owner. S was run by the Implementer with a script** ([results](results/C/results-scripted.md)). C has them all, but for check 1. B has only what may depend on a graphics card or on Windows 11.
+The checks have the numbers of stage 6. **✓ is for the Owner. S was run by the Implementer with a script** ([results](results/C/results-scripted.md); [with a graphics card](results/C/results-gpu.md)).
 
-| # | Check | B | C, `jis` | C, `us` | What it adds |
-|---|---|---|---|---|---|
-| 9 | UAC prompt | ✓ | — | S | Input for processes of the High level and above (ADR-021). B: the question to an administrator. C: a password typed into the prompt |
-| 1 | Lock, then unlock by password | ✓ | — | — | The secure desktop with the new rights of the helper, on a real graphics card |
-| 2 | Guacamole: Japanese with the server's IME | a, b | ✓ | ✓ | The exit criterion by the product; the extension in a real Guacamole. B: the IME of Windows 11 |
-| 3 | Guacamole: the signs of the 38 keys | — | ✓ | ✓ | Keys and Unicode mixed, on both layouts |
-| 4 | TigerVNC: Japanese keys and text | — | ✓ | — | The path by scan code, through the arbiter |
-| 5 | Ctrl+Alt+Del | — | — | ✓ | Both paths of ADR-016 by the product, an unlock by scan code, and an RDP session |
-| 6 | Two clients; `exclusive` | — | — | S | Counting and the takeover, with a loss of the network that nobody is told of |
-| 7 | Swapped mouse buttons | — | — | S | The swap back, by the product |
-| 8 | Clipboard: three clients, and 2 MB | — | — | ✓ | The clipboard of a signed-in user; the extended messages with real clients |
-| 10 | Passwords on the clipboard | — | — | S | Real marks, set by real programs |
+| # | Check | C, `jis` | C, `us` | What it adds |
+|---|---|---|---|---|
+| 1 | Lock, then unlock by password | S | — | The secure desktop with the new rights of the helper, on a real graphics card |
+| 2 | Guacamole: Japanese with the server's IME | ✓ | ✓ | The exit criterion by the product; the extension in a real Guacamole |
+| 3 | Guacamole: the signs of the 38 keys | ✓ | ✓ | Keys and Unicode mixed, on both layouts |
+| 4 | TigerVNC: Japanese keys and text | ✓ | — | The path by scan code, through the arbiter |
+| 5 | Ctrl+Alt+Del | — | ✓ | Both paths of ADR-016 by the product, an unlock by scan code, and an RDP session |
+| 6 | Two clients; `exclusive` | S | — | Counting and the takeover, with a loss of the network that nobody is told of |
+| 7 | Swapped mouse buttons | S | — | The swap back, by the product |
+| 8 | Clipboard: three clients, and 2 MB | — | ✓ | The clipboard of a signed-in user; the extended messages with real clients |
+| 9 | UAC prompt, with a password | S | — | Input for processes of the High level and above (ADR-021), without and with a real graphics card |
+| 10 | Passwords on the clipboard | S | — | Real marks, set by real programs |
 
-**B comes first.** If the new rights of the helper fail on a real graphics card, the design changes, and C would have to be done again.
-
-S ran with `jis`; the keyboard makes no difference there.
+The keyboard makes no difference for S.
 
 **Pass, for every check:**
 
@@ -35,137 +33,12 @@ S ran with `jis`; the keyboard makes no difference there.
 
 ## 0. Before you start
 
-- **VNC is not encrypted.** On B use a home network, and type only a throwaway password in the viewer. On C everything goes through an encrypted tunnel of AWS.
-- **Client device**: the Windows PC of the earlier tests, with its Japanese keyboard and the Microsoft IME, the TigerVNC viewer, the Microsoft client (`mstsc`), Edge, and Docker ([P1 procedure, section 1](../p1/client-test-procedure.md#1-client-device-once)). Docker is needed for B only: C has its own Guacamole and noVNC.
+- **VNC is not encrypted**, but here everything goes through an encrypted tunnel of AWS.
+- **Client device**: the Windows PC of the earlier tests, with its Japanese keyboard and the Microsoft IME, the TigerVNC viewer, the Microsoft client (`mstsc`), and Edge ([P1 procedure, section 1](../p1/client-test-procedure.md#1-client-device-once)). The stack has its own Guacamole and noVNC; Docker is not needed.
 - No password is typed into a command line, except the VNC test password.
-- The executables are unsigned. If Smart App Control blocks them on B, note that and stop there; do not switch it off.
 - **Note only the time at the start of each check and what you see.** The rest is read from the log afterwards. The times in the log are UTC.
 
-## 1. Client device: the new Guacamole, for B
-
-Guacamole must be the build of [ADR-020](../decisions.md), not 1.6.0, and it needs the extension for the Japanese keys.
-
-1. In the devcontainer, fetch the extension:
-
-   ```
-   gh run download 52495743482 -R liveinvalley/guacamole-remote-ime --name extension --dir handover/p4-stage-6
-   ```
-
-2. On the client device copy the new `docker-compose.yml` of `tools/client-test` over the one in `C:\tools\client-test`, and `guacamole-remote-ime-0.1.0.jar` into `C:\tools\client-test\home\extensions` (create the folder).
-3. Make sure that `.env` and `home\user-mapping.xml` exist, as in the [P1 procedure, section 1](../p1/client-test-procedure.md#1-client-device-once), step 2. `user-mapping.xml` must have **no** `clipboard-encoding`; the port is `5900`.
-4. Build and start, in **PowerShell**. It compiles both programs. If a download stalls, repeat the line.
-
-   ```
-   cd C:\tools\client-test
-   docker compose down
-   docker compose --progress plain build guacd 2>&1 | Tee-Object guacd-build.log | Select-String "GotXCutTextUTF8"
-   docker compose build
-   docker compose up -d
-   docker compose logs guacamole | Select-String "Remote IME"
-   ```
-
-   - The third line must print `checking for rfbClient.GotXCutTextUTF8... yes`. Without it, Unicode text cannot be copied. If it prints nothing because the image was built before, look into the `guacd-build.log` of the first build.
-   - The last line must name the extension `Remote IME`.
-5. Open `http://localhost:8080/guacamole/` in Edge and sign in as `owner`. If Edge asks whether the page may use the clipboard, allow it.
-
-After section 2 set the address of B in **both** `.env` (`TESTED_IP`) and `home\user-mapping.xml` (`hostname`), then `docker compose up -d`.
-
-## 2. Install on B
-
-1. Set the network to **Private**. Record the machine: edition, version and build (`winver`); GPU; resolution and scaling; keyboard layout; IME.
-2. Download `utsushi-arm64` of the newest successful CI run on `main`, for example in the devcontainer: `gh run download <run id> --name utsushi-arm64 --dir handover/p4-stage-6/arm64`. Use the same run for C, and note its number. Copy `utsushi.exe` and `utsushi-helper.exe` to the `Downloads` folder of B.
-3. Open **Command Prompt as administrator** and paste, with `test1234` replaced by a test VNC password of up to 8 characters (no space before `>`):
-
-   ```
-   mkdir "C:\Program Files\utsushi"
-   copy /y "%USERPROFILE%\Downloads\utsushi.exe" "C:\Program Files\utsushi\"
-   copy /y "%USERPROFILE%\Downloads\utsushi-helper.exe" "C:\Program Files\utsushi\"
-   mkdir C:\ProgramData\utsushi
-   icacls C:\ProgramData\utsushi /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F
-   echo test1234>C:\ProgramData\utsushi\password.txt
-   ```
-
-4. The configuration file. Paste all of it; the prompt says `More?` until the last line:
-
-   ```
-   > C:\ProgramData\utsushi\utsushi.toml (
-   echo [[listener]]
-   echo name = 'sample'
-   echo bind = '0.0.0.0:5900'
-   echo password_file = 'C:\ProgramData\utsushi\password.txt'
-   echo [listener.keysym_overrides]
-   echo Zenkaku_Hankaku = { key = "VK_KANJI", repeat = false }
-   echo Muhenkan = "VK_NONCONVERT"
-   echo 0xff23 = "VK_CONVERT"
-   echo Hiragana_Katakana = 0xF2
-   echo 0xff25 = 0xF2
-   )
-   type C:\ProgramData\utsushi\utsushi.toml
-   ```
-
-5. The service and the firewall rule:
-
-   ```
-   sc.exe create utsushi binPath= "\"C:\Program Files\utsushi\utsushi.exe\" service --config C:\ProgramData\utsushi\utsushi.toml --log C:\ProgramData\utsushi\utsushi.log" start= demand
-   netsh advfirewall firewall add rule name="utsushi P4" dir=in action=allow protocol=TCP localport=5900 profile=private program="C:\Program Files\utsushi\utsushi.exe"
-   sc.exe start utsushi
-   timeout /t 5
-   findstr /c:"listening listener" /c:"SoftwareSASGeneration" /c:"helper started" /c:"integrity level" /c:"dpi awareness" /c:"Z ERROR" C:\ProgramData\utsushi\utsushi.log
-   ```
-
-   - `listening listener=…` once;
-   - `SoftwareSASGeneration is not 3 …`: expected on B, where no check sends Ctrl+Alt+Del;
-   - `helper started helper=1 … token_us=… handles_us=… create_us=… job_us=… resume_us=…`, the time of each step;
-   - **`integrity level 0x3000, ui_access=true`**. With another value stop here;
-   - `dpi awareness of the thread thread=… before=… after=…`, for each thread that captures, reads the outputs or injects;
-   - no `ERROR`.
-6. `ipconfig` gives the machine's address, below `<ip>`.
-
-## 3. Platform B
-
-All of it with **Guacamole**, `http://localhost:8080/guacamole/`.
-
-### Check 9: UAC prompt
-
-Sign in as yourself, an administrator, at B's own screen. No password is typed here.
-
-1. In the viewer: Start, type `cmd`, right-click Command Prompt → **Run as administrator**. The prompt appears in Guacamole. Note whether the desktop behind it is dimmed.
-2. Click **Yes** in Guacamole.
-3. In the new window, "Administrator: Command Prompt", type `whoami` in Guacamole, Enter. The answer appears: input reaches a window of an elevated program. Close it with a click on its X.
-
-Log: `helper desktop switched desktop=Winlogon`, then `desktop=Default`; no `input was refused` that is not followed by `input is accepted again`.
-
-### A test account
-
-The password of check 1 crosses the network in clear text. So use an account that is good for nothing else.
-
-1. In the Command Prompt as administrator. It asks for the password twice and shows nothing. Choose one with small and capital letters, a digit, `@` and `:`, for example in the form `xxxX1@x:x`:
-
-   ```
-   net user utsushi-p4 * /add
-   ```
-
-2. Sign out, and sign in as `utsushi-p4` **at B's own screen**. If Windows offers a PIN, skip it.
-3. Check that the input language is Japanese with the Microsoft IME, and that the IME is off (`A` in the taskbar).
-
-### Check 1: lock and unlock
-
-1. In Guacamole: Start → the account picture → **Lock**, with the mouse. Click the lock screen, type the password, Enter. The desktop appears.
-2. If the password is refused, press the eye symbol in the field and look at what arrived. Note which characters are wrong.
-
-Log: `session change event="lock"`, `helper desktop switched desktop=Winlogon`, `session change event="unlock"`, `helper desktop switched desktop=Default`.
-
-### Check 2, the first two steps: the IME of Windows 11
-
-Open Notepad in Guacamole and click into it. Press Hankaku/Zenkaku: the server's IME goes on (`あ`) and **stays** on. Then `nihongo`, Space, Enter, Enter: `日本語`. The IME of the client device must not react.
-
-Then sign out `utsushi-p4` and sign in as yourself. Do section 6 for B. Remove the account in a Command Prompt as administrator:
-
-```
-net user utsushi-p4 /delete
-```
-
-Its folder under `C:\Users` stays; delete it in Settings or by hand.
+Sections 1 to 3 and 6 were for platform B and are gone. The other numbers stay, so that references to them hold.
 
 ## 4. Platform C (EC2)
 
@@ -173,10 +46,11 @@ The user has the input languages English (US) and Japanese. The stack costs mone
 
 ### 4.1 Create the stack
 
-In the devcontainer, with the files of sections 1 and 2 in `handover/p4-stage-6`. Plan about an hour, mostly the installation of the Japanese language.
+In the devcontainer. `<run id>`: the newest successful CI run on `main`; note its number. Plan about an hour, mostly the installation of the Japanese language.
 
 ```
 gh run download <run id> --name utsushi-x64 --dir handover/p4-stage-6/x64
+gh run download 52495743482 -R liveinvalley/guacamole-remote-ime --name extension --dir handover/p4-stage-6
 cd tools/p4-ec2
 npm ci
 ./run.sh destroy
@@ -430,7 +304,7 @@ Log: two `connected` lines for `listener="exclusive"`. The connection of the scr
 2. It asks for an administrator. It offers `Administrator`: scroll down in the prompt, **More choices**, `admintester`. Enter that password and click **Yes**.
 3. **Click into the new window**, which may not have the focus, and type `whoami` in the viewer, Enter: `…\admintester`. Input reaches a window of an elevated program. Close it with a click on its X.
 
-Log: as on B.
+Log: `helper desktop switched desktop=Winlogon`, then `desktop=Default`; no `input was refused` that is not followed by `input is accepted again`.
 
 #### Check 10: passwords on the clipboard
 
@@ -453,7 +327,7 @@ Log, for step 2: `the clipboard is not to be monitored`, then `clipboard changed
 ## 5. The record
 
 ```
-# P4 input tests, platform <B or C>
+# P4 input tests, platform C
 
 Machine: … (edition, build, x64/arm64, GPU, resolution and scaling, keyboard layout, IME) · date: … · utsushi from CI run …
 Client device: OS, keyboard, Edge …; TigerVNC viewer …; noVNC 1.7.0
@@ -461,9 +335,6 @@ Guacamole: guacamole-server 8e9609e1dc15ff847f571a159e44398b59306a1f, guacamole-
 
 | # | Check | Time | Seen | Nothing pressed, no `closing` | Notes |
 |---|---|---|---|---|---|
-| 9 | UAC, question (B) | | Yes: · `whoami`: | | dimmed: yes/no |
-| 1 | Lock, unlock (B) | | | | |
-| 2 | IME on, `日本語` (B) | | | | client's IME reacted: yes/no |
 | 2 | Server's IME (C, `jis`) | | a: b: c: d: e: f: g: h: i: | | client's IME reacted: yes/no |
 | 3 | 33 signs (C, `jis`) | | the line as it came: | | |
 | 4 | TigerVNC (C, `jis`) | | a: b: c: d: e: f: g: h: i: · the line: | | client's IME reacted: yes/no |
@@ -476,35 +347,15 @@ Guacamole: guacamole-server 8e9609e1dc15ff847f571a159e44398b59306a1f, guacamole-
 Notes (anything unusual):
 ```
 
-## 6. Hand over, and remove (B)
-
-1. In a Command Prompt as administrator:
-
-   ```
-   sc.exe stop utsushi
-   timeout /t 5
-   copy /y C:\ProgramData\utsushi\utsushi.log "%USERPROFILE%\Downloads\utsushi-p4.log"
-   findstr /c:" closing" /c:"Z ERROR" /c:"input was refused" /c:"releasing what the last helper" "%USERPROFILE%\Downloads\utsushi-p4.log"
-   ```
-
-   The last command should print nothing, or `input was refused` followed in the log by `input is accepted again`.
-2. Hand over the log and the table of section 5. The log has the addresses of your devices, but no typed text and no copied text. The Implementer puts both into `docs/p4/results/<platform>/`.
-3. Remove utsushi:
-
-   ```
-   sc.exe delete utsushi
-   netsh advfirewall firewall delete rule name="utsushi P4"
-   rmdir /s /q C:\ProgramData\utsushi
-   rmdir /s /q "C:\Program Files\utsushi"
-   ```
-
-4. On the client device: `docker compose down`, and delete `.env` and `home\user-mapping.xml`.
-
 ## 7. What this plan leaves out
 
-- **Platform A**, by decision of the Owner (2026-12-31): the checks planned there run on C. Not seen with the new rights: the driver of a graphics card on x64.
-- **An unlock by scan code on a real graphics card, and checks 3 to 8 and 10 on Windows 11**: the code of utsushi is the same as on C, and CI runs its tests on Windows 11 arm64.
-- **Checks 6, 7, 9 (on C) and 10 with a real client**: the server sees only its messages and the state of the network, and the script gives it both.
+- **Platforms A and B**, by decision of the Owner (2026-12-31): the checks planned there run on C. Checks 1 and 9 passed there with an NVIDIA Tesla T4. Not seen with the new rights of the helper:
+  - Windows 11 on a real machine, with its IME;
+  - a graphics card on arm64, graphics of Intel or AMD, and a card that drives a real monitor;
+  - the UAC question to an administrator, who has only to click **Yes**. It is on the same desktop as the prompt for a password.
+- **Checks 1 and 9 on the graphics card with Guacamole**: a script was the client. The unlock with a real client is part of check 5, without the card.
+- **An unlock by scan code on a real graphics card, and checks 2 to 8 and 10 on Windows 11**: the code of utsushi is the same as on C, and CI runs its tests on Windows 11 arm64.
+- **Checks 6, 7, 9 and 10 with a real client**: the server sees only its messages and the state of the network, and the script gives it both.
 - **`first`, `view_only`, `shared_flag`**: tested over TCP on Linux; the client makes no difference (instruction, stage 6).
 - **User Account Control turned off**: no check planned (stage 4 report).
 - **A text over 1 MiB that packs to less**: the unpacking stops by proof (X-1), and a fuzz target covers it. The 2 MB of check 8 go through the other branch, the one that closed the connection until P3.

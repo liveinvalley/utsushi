@@ -79,7 +79,8 @@ const windows = new ec2.Instance(stack, "Windows", {
   role,
   securityGroup: windowsGroup,
   associatePublicIpAddress: true,
-  instanceType: ec2.InstanceType.of(ec2.InstanceClass.T3, ec2.InstanceSize.MEDIUM),
+  // "run.sh deploy gpu" gives one with a graphics card.
+  instanceType: new ec2.InstanceType(app.node.tryGetContext("windowsType") ?? "t3.medium"),
   machineImage: ec2.MachineImage.fromSsmParameter(
     "/aws/service/ami-windows-latest/Windows_Server-2025-English-Full-Base",
     { os: ec2.OperatingSystemType.WINDOWS },

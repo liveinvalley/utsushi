@@ -37,3 +37,18 @@ npm ci
 - The sign-in screen does not ask for Ctrl+Alt+Del (`DisableCAD`) until `./run.sh cad on`.
 - The passwords are generated in Secrets Manager. That of `tester` can be typed by hand and has symbols that sit on different keys of a JIS and a US keyboard.
 - **Run `./run.sh destroy` when you are done.** It deletes everything, the log included.
+
+## With a graphics card
+
+For checks that need one. It takes a quota of 4 vCPUs for "Running On-Demand G and VT instances", and `g4dn.xlarge` costs about 0.89 USD an hour (Windows, Tokyo) instead of 0.07.
+
+```
+npx cdk diff -c windowsType=g4dn.xlarge   # only InstanceType may change
+./run.sh deploy gpu       # stops Windows and starts it as g4dn.xlarge; the disk stays
+./run.sh gpu-driver       # once: NVIDIA's driver, a restart, the adapters and the log
+./run.sh deploy           # back to t3.medium
+```
+
+- **Installing the driver accepts the [NVIDIA GRID Cloud EULA](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nvidia-GRID-driver.html).**
+- **The disk of 30 GB is too small for the driver.** `gpu-driver` wants about 7 GB free. Enlarge the volume first, with `aws ec2 modify-volume --size 50` and `Resize-Partition` on Windows; not in the CDK app, where another size could replace the instance. A volume cannot be made smaller again.
+- Windows shows the sign-in screen and the prompts on the first screen, that of the Microsoft Basic Display Adapter. To have them on the card, disable that adapter (`Disable-PnpDevice`). **Enable it again before `./run.sh deploy`**: `t3.medium` has no other.
