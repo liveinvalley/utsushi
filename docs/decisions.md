@@ -291,6 +291,8 @@ Whether `Katakana`, `Hiragana_Katakana` and the other keysyms in the range are e
 
 **Consequences.** Traffic, including keystrokes, is not encrypted; documented as a deployment requirement (trusted network, IPsec or loopback).
 
+**Amended (2026-12-31).** A listener may use X509Plain instead (ADR-022). VNC Authentication stays the default.
+
 ---
 
 ## ADR-013: MIT OR Apache-2.0; no code from GPL sources
@@ -568,3 +570,38 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 | More formats in the list of exceptions in the registry (`UIPI\Clipboard\ExceptionFormats`) | The numbers of registered formats are given at run time, and it would weaken the whole machine |
 | A list of programs whose texts are not sent | Never complete |
 | A short process for each copy | The clipboard can change before it looks |
+
+---
+
+## ADR-022: X509Plain as a second security type
+
+**Context.** ADR-012 leaves encryption to the network. The Owner wants clients to be able to log in with X509Plain: the VeNCrypt security type with TLS, a certificate for the server, and a user name and password inside TLS.
+
+Of the clients of design §2, only TigerVNC supports it. By their sources (2026-12-31), guacd refuses the request of libvncclient for certificate settings, without which there is no X509 type, and noVNC knows only the subtype Plain, without TLS.
+
+**Decision** (the first two by the Owner, 2026-12-31).
+
+1. **Each listener has one security type**, `"vnc"` (default) or `"x509plain"`. It never offers both: the list of types goes in clear text, so an attacker could lead a client to VNC Authentication.
+2. **The user name and the password are in the configuration**, one pair for each listener. They are not a Windows account.
+3. X509Plain (262) is the only subtype. No anonymous TLS, since it does not protect against an attacker in between, and no Plain without TLS.
+4. TLS comes from `rustls` with AWS-LC. Its versions are 1.2 and 1.3.
+5. The two parts of the handshake around TLS are state machines in `utsushi-rfb`, proved with Verus (V-1 to V-3, [P1 specifications](p1/specifications.md) §3.4). TLS itself is trusted.
+6. The increasing delay is the same as for VNC Authentication, and counts for the answer: the server reads the credentials, waits for the turn of the source, and only then says whether they were right. So one source learns the result of one guess for each delay (D-4), and somebody who takes a while to type keeps nobody else waiting.
+7. A client has 30 s for each step before TLS and for TLS, and 2 minutes after that to log in, since a viewer may first show the certificate and then ask for the password.
+
+**Consequences.**
+
+- A Guacamole or noVNC gateway needs a listener with `"vnc"`.
+- The administrator has to supply a certificate and renew it. A new one counts after a restart of the service.
+- The build compiles C and assembler code (`aws-lc-sys`). For x64 Windows the assembler objects come prebuilt with the crate.
+- The password file and the private key are plain files. Design §13 plans DPAPI for passwords (P6); the key should get the same.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Windows accounts (`LogonUser`) | Account lock-out by a guessing client, domains, and rights to manage. Not wanted now |
+| Both types on one listener | See 1 |
+| `ring` instead of AWS-LC | No post-quantum key exchange; `rustls` has deprecated it |
+| Schannel | Could use the certificate store of Windows, but could not be tested on Linux |
+| A TLS proxy in front of utsushi | The usual VNC clients cannot connect to one: they start TLS only through VeNCrypt |

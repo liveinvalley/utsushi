@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedMutexGuard, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -15,8 +16,10 @@ use utsushi_rfb::failure::Source;
 use utsushi_rfb::guess::{Entered, Guesses, Turn};
 use utsushi_rfb::keys::{Millis, Override};
 
+use super::handshake::Passed;
 use super::input::{ConnectionId, ConnectionIds};
 use super::seat::{Bound, Stills};
+use super::security::Security;
 use super::{connection, handshake};
 use crate::config::{DEFAULT_DEBOUNCE, Monitor, SharedFlag};
 
@@ -30,8 +33,7 @@ pub const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
-    /// The VNC password; only its first 8 bytes count.
-    pub password: Vec<u8>,
+    pub security: Security,
     /// The desktop name sent in ServerInit.
     pub name: String,
     /// Connections beyond this number are closed at once.
@@ -52,9 +54,9 @@ impl ServerConfig {
     /// The defaults of the command line and of the configuration file, for the
     /// first listener: name `utsushi`, 8 clients, no trusted source, all outputs,
     /// and everyone operates.
-    pub fn new(password: Vec<u8>) -> Self {
+    pub fn new(security: Security) -> Self {
         Self {
-            password,
+            security,
             name: "utsushi".into(),
             max_clients: DEFAULT_MAX_CLIENTS,
             trusted_sources: Vec::new(),
@@ -377,17 +379,47 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
     if let Err(e) = stream.set_nodelay(true) {
         debug!(error = %e, "set_nodelay failed");
     }
-    let (auth, shares, leftover) = match handshake::run(shared, &mut stream, peer.ip()).await {
-        Ok(Some(done)) => done,
+    match &shared.config.security {
+        Security::Vnc { password } => {
+            let result = handshake::run(shared, password, &mut stream, peer.ip()).await;
+            if let Some(passed) = passed(result) {
+                let (reader, writer) = stream.into_split();
+                serve_client(shared, id, reader, writer, passed).await;
+            }
+        }
+        Security::X509Plain(security) => {
+            let result = handshake::run_x509plain(shared, security, stream, peer.ip()).await;
+            if let Some((stream, passed)) = passed(result) {
+                let (reader, writer) = tokio::io::split(stream);
+                serve_client(shared, id, reader, writer, passed).await;
+            }
+        }
+    }
+}
+
+/// What a handshake gave, or `None` with a note in the log.
+fn passed<T>(result: io::Result<Option<T>>) -> Option<T> {
+    match result {
+        Ok(Some(done)) => Some(done),
         Ok(None) => {
             info!("closed during the handshake");
-            return;
+            None
         }
         Err(e) => {
             info!(error = %e, "handshake ended");
-            return;
+            None
         }
-    };
+    }
+}
+
+/// Serves a client that has passed the handshake.
+async fn serve_client(
+    shared: &Arc<Shared>,
+    id: ConnectionId,
+    reader: impl AsyncRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    (auth, shares, leftover): Passed,
+) {
     let rule = shared.config.shared_flag;
     let Some(mut admitted) = shared.clients.enter(id, rule, shares) else {
         info!("refused: it asks for exclusive access while others are connected");
@@ -405,7 +437,7 @@ async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, p
         }
         // Dropped if the other branch is taken: what the client holds is
         // released then, as at any other end.
-        result = connection::run(shared, id, changes, stream, auth, leftover) => result,
+        result = connection::run(shared, id, changes, reader, writer, auth, leftover) => result,
     };
     match result {
         Ok(()) => info!("closed"),

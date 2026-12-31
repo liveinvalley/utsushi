@@ -6,6 +6,7 @@ Version 1.2 (2026-12-10), P1 stage 2: the Kani cross-check of F-2 is removed, by
 Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by the Owner under ADR-015 (second amendment); the Kani harness is removed.
 Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them. The Owner approved their formal text as merged with pull request #14 (2026-12-10); from then on it is fixed like that of versions 1.0 to 1.3 (§1).
 Version 1.5 (2026-12-10): exec code moves to the Verus attribute form (§3.1), by the Owner's decision (ADR-018). The formal text is unchanged word for word.
+Version 1.6 (2026-12-31), **for approval by the Owner** (ADR-015): V-1 to V-3 for X509Plain (§3.4), and a second constructor of `Authenticated` (H-3). The text of H-1, H-2 and H-4 is unchanged.
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -264,6 +265,32 @@ Stage 4 connects the proved core crates to sockets and a frame source in `crates
 | F-8 | Proved; `utsushi-fb` 129 items, about 55 s | Leaving out the last column of each rectangle; leaving out the first pixel of each row |
 
 No `rlimit` was raised, and no new proof escape: `verification-allowlist.txt` is unchanged.
+
+### 3.4 X509Plain (version 1.6)
+
+ADR-022. The handshake is in two parts with the TLS handshake between them, so there are two state machines, both in `handshake/x509plain.rs`: `Opening` for what goes in clear text and `Plain` for what goes through TLS. That the bytes of `Plain` really went through TLS is up to the networking code and `rustls`; neither is verified.
+
+**V-1** (`Opening::step` and `Plain::step`, `ensures` marked V-1; `server_opening`, `client_opening`, `plain_output_allowed`). Words: *before TLS the server sends nothing but the fixed offer of X509Plain, and TLS starts only if the client has chosen exactly that; inside TLS, until the handshake ends, it sends nothing but a SecurityResult.* Formal text: what `Opening` has sent is a prefix of `server_opening()`, 23 bytes spelt out. `StartTls(v)` implies that all of them are sent, and that the client's bytes are a ProtocolVersion that maps to `v`, 3.7 or 3.8, then type 19, version 0.2 and subtype 262. What `Plain` has sent is a prefix of SecurityResult OK or of SecurityResult failed.
+
+**V-2** (`Plain::step`, `ensures` marked V-2; `plain_authenticated`, `credentials_are`). Words: *the handshake reports success only if the client has sent the right user name and the right password.* Formal text: `Success` implies that the bytes received are both lengths, exactly the user name, exactly the password, and one byte for ClientInit.
+
+**V-3** (`Plain::step`, `ensures` marked V-3; `plain_failed`, `credentials_complete`). Words: *the handshake reports a failed authentication exactly when complete credentials within the limits were read and are not the right ones, at most once per handshake.* As H-4. Lengths over `MAX_CREDENTIAL` (1024) close the connection without counting as a failure: nothing was compared, so the client learns nothing.
+
+In addition, `Opening` consumes at most 19 bytes and `Plain` at most `MAX_PLAIN_INPUT` (2057), and `Plain` never waits while that many bytes are there.
+
+**H-3, changed.** `Authenticated` has a second constructor, `new_plain`, also `pub(super)`. It requires `credentials_are(message, username, password)`. The new `username()` is `None` for VNC Authentication, which `new` now also ensures; everything else in `new` and `lemma_response_correct` is as approved. For a value made by `new_plain`, `username()` is `Some`, `challenge()` is empty, and `response()` has no meaning.
+
+**D-4, how it is used.** Its words speak of the right to send a challenge. X509Plain has none; there the turn is the right to send the answer to the credentials.
+
+**Not stated formally:** that the comparison takes the same time wherever the texts differ (`same_text` always goes over 1024 bytes and combines the differences).
+
+| Property | Result | Deliberate error tried, refused by Verus |
+|---|---|---|
+| V-1 | Proved; `utsushi-rfb` 252 items | Not checking the last byte of the subtype |
+| V-2 | Proved, same run | Accepting a right user name *or* a right password; not comparing the lengths |
+| V-3 | Proved, same run | Reporting wrong credentials as not a failure |
+
+No new proof escape. The fuzz target `x509plain` runs both state machines and asserts V-1 to V-3 at run time.
 
 ## 4. Readings where the words left a choice
 
