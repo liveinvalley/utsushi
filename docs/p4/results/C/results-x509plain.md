@@ -33,6 +33,6 @@ Date: 2026-12-31 · utsushi from CI run 53049295075 (22dec59), keyboard `us` · 
 
 **All passed.**
 
-**Found: 30 s are short for the warning.** TigerVNC shows it *during* the TLS handshake, not after it as ADR-022 (point 7) assumes, and utsushi waits 30 s for TLS. The answer in test 1 came after 29 s. Another connection (23:03:48) ended with `TLS handshake timed out` after 30 s, with the warning left open. A user who reads longer has to connect again. With the right certificate there is no warning. Proposal: 2 minutes for TLS too. **Open, for the Owner.**
+**Found: the warning counts against the 30 s for TLS.** TigerVNC shows it *during* the TLS handshake, not after it as ADR-022 (point 7) assumes, and utsushi waits 30 s for TLS. The answer in test 1 came after 29 s. Another connection (23:03:48) ended with `TLS handshake timed out` after 30 s, with the warning left open; the Owner took a picture of it, among other things. A user who reads longer has to connect again. With the right certificate there is no warning. **The 30 s stay for now** (Owner, 2026-12-31).
 
 Afterwards the listener, the certificate and its key were deleted, the configuration and the log level set back, and the machine stopped.
