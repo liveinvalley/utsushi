@@ -33,6 +33,26 @@ online() { # <instance id>
     --query 'InstanceInformationList[0].PingStatus' --output text)" = Online ]; do sleep 5; done
 }
 
+boot_time() { # <Windows instance id>
+  ssm "$1" AWS-RunPowerShellScript \
+    "'boot ' + (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks" | grep -oE 'boot [0-9]+' || true
+}
+
+# restart <Windows instance id>: returns once Windows has started again. It may
+# go on for minutes before it shuts down, and counts as online all that time.
+restart() {
+  local before now
+  before=$(boot_time "$1")
+  [ -n "$before" ] || { echo "the time of the last start cannot be read" >&2; return 1; }
+  aws ec2 reboot-instances --instance-ids "$1"
+  while :; do
+    sleep 20
+    online "$1"
+    now=$(boot_time "$1")
+    [ -z "$now" ] || [ "$now" = "$before" ] || break
+  done
+}
+
 # keep_forwarding <instance id> <remote port> <local port>
 # Needs session-manager-plugin on the PATH.
 # An idle session ends after some minutes, so it is started again. End with Ctrl+C.
@@ -47,6 +67,17 @@ keep_forwarding() {
 case ${1:-} in
   deploy) npx cdk deploy --require-approval never ;;
   destroy) npx cdk destroy --force ;;
+  stop | start)
+    # Stopped, only the disks cost. Everything on them stays.
+    instances=("$(output WindowsInstanceId)" "$(output LinuxInstanceId)")
+    aws ec2 "$1-instances" --instance-ids "${instances[@]}" --output text > /dev/null
+    if [ "$1" = stop ]; then
+      aws ec2 wait instance-stopped --instance-ids "${instances[@]}"
+    else
+      aws ec2 wait instance-running --instance-ids "${instances[@]}"
+      for i in "${instances[@]}"; do online "$i"; done
+    fi
+    ;;
   guacamole)
     instance=$(output LinuxInstanceId)
     online "$instance"
@@ -73,9 +104,7 @@ case ${1:-} in
     ssm "$instance" AWS-RunPowerShellScript \
       "Read-S3Object -BucketName $bucket -KeyPrefix remote -Folder C:\\setup | Out-Null" \
       "& C:\\setup\\windows1.ps1 -Keyboard $keyboard"
-    aws ec2 reboot-instances --instance-ids "$instance"
-    sleep 60
-    online "$instance"
+    restart "$instance"
     ssm "$instance" AWS-RunPowerShellScript \
       "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret) -RdpSecret $(output RdpSecret)"
     ;;
@@ -158,7 +187,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc|vnc-rdp|rdp] | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc|vnc-rdp|rdp] | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

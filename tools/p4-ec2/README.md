@@ -22,6 +22,7 @@ npm ci
 ./run.sh rdp-end
 ./run.sh log
 ./run.sh save-log <file>    # the whole log
+./run.sh stop               # between two days of tests; "./run.sh start" goes on
 ./run.sh destroy
 ```
 

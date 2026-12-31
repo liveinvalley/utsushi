@@ -118,7 +118,7 @@ For each tested machine set its address in **both** `.env` (`TESTED_IP`) and `ho
    netsh advfirewall firewall add rule name="utsushi P4" dir=in action=allow protocol=TCP localport=5900-5902 profile=private program="C:\Program Files\utsushi\utsushi.exe"
    sc.exe start utsushi
    timeout /t 5
-   findstr /c:"listening listener" /c:"SoftwareSASGeneration" /c:"helper started" /c:"integrity level" /c:"dpi awareness" /c:"ERROR" C:\ProgramData\utsushi\utsushi.log
+   findstr /c:"listening listener" /c:"SoftwareSASGeneration" /c:"helper started" /c:"integrity level" /c:"dpi awareness" /c:"Z ERROR" C:\ProgramData\utsushi\utsushi.log
    ```
 
    - `listening listener=…` three times;
@@ -348,9 +348,10 @@ npm ci
 ./run.sh passwords
 ```
 
-- **`destroy` deletes an older stack with everything on it.** The one of 2026-12-29 still exists, with both instances stopped.
+- **`destroy` deletes an older stack with everything on it.**
+- On 2026-12-31 the Implementer created the stack this way, with the build of CI run 52818824037, and tried the commands of this section. If that stack still exists and its build is the one to test, `./run.sh start` and `./run.sh passwords` are enough. A newer build: `./run.sh windows …` again. `./run.sh stop` between two days saves most of the cost.
 - `guacamole` must print `checking for rfbClient.GotXCutTextUTF8... yes`, `HTTP 200`, and a line that names the extension `Remote IME`.
-- `windows` ends with the log: two `listening` lines and `helper started`.
+- `windows` ends with the log: two `listening` lines. `helper started` can come some seconds later (`./run.sh log`).
 
 The gateway reaches utsushi inside the network of the stack; no port is open to the internet. The client device reaches it through these forwarded ports. Start each in a terminal of its own and leave it running:
 
@@ -399,7 +400,7 @@ Log, each time: `Ctrl+Alt+Del session=… path=Console`.
 
 Log: `Ctrl+Alt+Del session=… path=Process`, `the Ctrl+Alt+Del process has ended`.
 
-**c. In an RDP session.** Here the Microsoft client is used; so far only FreeRDP was tried, and it never showed the request for Ctrl+Alt+Del.
+**c. In an RDP session.** Here the Microsoft client is used; so far only FreeRDP was tried, and its locked session showed the password field at once, without asking for Ctrl+Alt+Del.
 
 5. `mstsc /v:localhost:13389`, user `.\rdptester`, with the password that `./run.sh passwords` prints. If it does not connect, use `./run.sh rdp` instead, and note it.
 6. TigerVNC to `localhost::15901` shows its desktop. Send Ctrl+Alt+Del in the viewer: the screen with **Lock**, **Sign out** and **Task Manager** comes up. This shows that it arrives.
@@ -428,7 +429,7 @@ Log: `Ctrl+Alt+Del session=… path=Process` for step 6, and `the desktop change
    sc.exe stop utsushi
    timeout /t 5
    copy /y C:\ProgramData\utsushi\utsushi.log "%USERPROFILE%\Downloads\utsushi-p4.log"
-   findstr /c:" closing" /c:"ERROR" /c:"input was refused" /c:"releasing what the last helper" "%USERPROFILE%\Downloads\utsushi-p4.log"
+   findstr /c:" closing" /c:"Z ERROR" /c:"input was refused" /c:"releasing what the last helper" "%USERPROFILE%\Downloads\utsushi-p4.log"
    ```
 
    The last command should print nothing, or `input was refused` followed in the log by `input is accepted again`.
