@@ -8,7 +8,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use utsushi_rfb::clipboard::{
-    ACTION_NOTIFY, ACTION_PROVIDE, ACTION_REQUEST, FORMAT_TEXT, unpack_text,
+    ACTION_CAPS, ACTION_NOTIFY, ACTION_PEEK, ACTION_PROVIDE, ACTION_REQUEST, FORMAT_TEXT,
+    unpack_text,
 };
 use utsushi_rfb::zlib::{Zlib, pack};
 
@@ -407,6 +408,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self.send(&m).await;
     }
 
+    /// The client's *caps*: every action, and no text unasked, as TigerVNC and
+    /// noVNC send them.
+    pub async fn send_clipboard_caps(&mut self) {
+        let actions = ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
+        self.extended_text(actions | FORMAT_TEXT, &[0; 4]).await;
+    }
+
     /// Reads one ServerCutText.
     pub async fn read_cut_text(&mut self) -> CutText {
         let header = read_exact(&mut self.stream, 8).await.expect("a text");
@@ -420,7 +428,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         CutText::Extended(u32_at(&body, 0), body[4..].to_vec())
     }
 
-    /// The client knows the extension: waits for *notify*, asks for the text, and
+    /// The client has sent its *caps*: waits for *notify*, asks for the text, and
     /// returns it as it came, but for its CR and null.
     pub async fn copied_text(&mut self) -> String {
         let told = self.read_cut_text().await;

@@ -27,6 +27,11 @@ pub const MAX_SKIPPED: usize = 67_108_864;
 #[verus_verify]
 pub const MAX_TEXT: usize = 1_048_576;
 
+/// The longest text that a client without *caps* takes unasked, as the
+/// specification of the extension says.
+#[verus_verify]
+pub const DEFAULT_UNASKED: u32 = 20 * 1_048_576;
+
 /// The most bytes that one step of the unpacking adds.
 #[verus_verify]
 pub const UNPACK_STEP: usize = 16_384;
@@ -872,15 +877,23 @@ pub open spec fn knows(p: PeerView, action: u32) -> bool {
     }
 }
 
-/// The client gave this size for a text that it takes unasked. Without *caps*
-/// none is assumed: implementations differ.
+/// The client takes a text of this size unasked: it gave the size in its
+/// *caps*, or it sent none and the size of the specification holds.
 pub open spec fn unasked(p: PeerView, length: nat) -> bool {
-    p.caps matches Some((_, Some(size))) && length <= size
+    match p.caps {
+        Some((_, Some(size))) => length <= size,
+        Some((_, None)) => false,
+        None => length <= DEFAULT_UNASKED,
+    }
 }
 
+/// A client without *caps* gets the text at once: libvncclient 0.9.15, which
+/// Guacamole uses, sends none and ignores a *notify*.
 pub open spec fn offer(p: PeerView, length: nat) -> Offer {
     if !p.extended {
         Offer::Plain
+    } else if p.caps is None && unasked(p, length) {
+        Offer::Provide
     } else if knows(p, ACTION_NOTIFY) {
         Offer::Notify
     } else if knows(p, ACTION_PROVIDE) && unasked(p, length) {
@@ -987,13 +1000,16 @@ impl Peer {
             Some(actions) => (actions & ACTION_NOTIFY != 0, actions & ACTION_PROVIDE != 0),
             None => (true, true),
         };
-        let unasked = match text_size {
-            Some(size) => length <= size as usize,
-            None => false,
+        let unasked = match (actions, text_size) {
+            (None, _) => length <= DEFAULT_UNASKED as usize,
+            (Some(_), Some(size)) => length <= size as usize,
+            (Some(_), None) => false,
         };
         self.announced = None;
         if !self.extended {
             Offer::Plain
+        } else if actions.is_none() && unasked {
+            Offer::Provide
         } else if notify {
             self.announced = Some(serial);
             Offer::Notify
@@ -1216,6 +1232,12 @@ mod tests {
         assert_eq!(peer.changed(1, 5), Offer::Plain);
         assert_eq!(peer.requested(), None);
         assert!(peer.encodings(&[0, ENCODING_EXTENDED_CLIPBOARD]));
+        // Without *caps*: at once, up to the size of the specification.
+        assert_eq!(peer.changed(2, 5), Offer::Provide);
+        assert_eq!(peer.requested(), None);
+        assert_eq!(peer.changed(2, DEFAULT_UNASKED as usize), Offer::Provide);
+        assert_eq!(peer.changed(2, DEFAULT_UNASKED as usize + 1), Offer::Notify);
+        peer.caps(ACTION_CAPS | ACTION_NOTIFY | ACTION_PROVIDE, Some(5));
         assert_eq!(peer.changed(2, 5), Offer::Notify);
         assert_eq!(peer.requested(), Some(2));
         peer.moved();

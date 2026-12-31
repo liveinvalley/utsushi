@@ -489,6 +489,8 @@ Status: Accepted (2026-12-28).
 
 **Consequences.** New messages in the proved parser. zlib comes in P4, not P5, with a limit on what is unpacked. TigerVNC, noVNC and the fixed guacd need no setting for Unicode. Clients without the extension, Guacamole 1.6.0 among them, copy Latin-1 only.
 
+**Found in P4 stage 6 (2026-12-31).** libvncclient 0.9.15 sends no *caps*, ignores a *notify* and never asks for a text. It takes one only if it comes unasked. So nothing copied in the session reached Guacamole, until such clients got the text at once ([P4 specifications](p4/specifications.md) §6).
+
 The version that the source of guacd names is no help: it is 1.6.1 on `patch` and on `main` alike. So records name the commit.
 
 The commit alone does not fix the whole build. The Dockerfile of guacamole-server takes the newest version tag of libvncclient, so the build also sets `WITH_LIBVNCCLIENT=LibVNCServer-0.9.15`. With an older one guacd still builds, but without the extension; the output of `configure` shows it (`checking for rfbClient.GotXCutTextUTF8`).
