@@ -14,8 +14,25 @@ A listener with `security = "x509plain"` ([ADR-022](../../../decisions.md)) on `
 | Viewer that allows only VNC Authentication | 12:45:55 | `No matching security types`: the server offers only VeNCrypt with X509Plain |
 | The listener `plain` with VNC Authentication | 12:45:57 (client) | `Authentication success!`, the same picture |
 
-All as expected. **Not checked:** input and clipboard through X509Plain, a connection without the tunnel, and the delay after failed logins (the logins were too far apart; the tests in `crates/utsushi/tests/x509plain.rs` cover it).
+All as expected. **Not checked here:** input and clipboard through X509Plain (the second test, below), a connection without the tunnel, and the delay after failed logins (the logins were too far apart; the tests in `crates/utsushi/tests/x509plain.rs` cover it).
 
 When the viewer is closed, the log says `closed error=peer closed connection without sending TLS close_notify`. TigerVNC ends the connection without the end of TLS; nothing is wrong.
 
 Afterwards the build, the configuration and the state of the machine (stopped) were set back to what they were.
+
+## Second test: the Owner with TigerVNC on Windows
+
+Date: 2026-12-31 · utsushi from CI run 53049295075 (22dec59), keyboard `us` · TigerVNC viewer on Windows (version not noted), through the same tunnel · a new certificate for `localhost`, made in the same way. Times are UTC; the lines are at the end of [the log](utsushi-owner.log).
+
+| # | Test | Time | Seen |
+|---|---|---|---|
+| 1 | Without `X509CA` | 23:01:20 | The viewer warns: "This certificate has been signed by an unknown authority". Its serial number and `pin-sha256` are those of the certificate made on the server. After **No**: `TLS handshake failed error=received fatal alert: UnknownCA`, before any login |
+| 2 | With the certificate as `X509CA` | 23:05:41 | No warning; the login works |
+| 3 | Input | 23:06:43 | Sign-in as `tester`, then `abc ABC 123 @&*():=+` in Notepad, all right |
+| 4 | Clipboard, over the same connection | 23:07:31 to 23:08:23 | Two Japanese lines right in both directions (59 and 60 bytes); 2 MB skipped (1,514,961 bytes), the connection stays, and a short text arrives |
+
+**All passed.**
+
+**Found: 30 s are short for the warning.** TigerVNC shows it *during* the TLS handshake, not after it as ADR-022 (point 7) assumes, and utsushi waits 30 s for TLS. The answer in test 1 came after 29 s. Another connection (23:03:48) ended with `TLS handshake timed out` after 30 s; probably a warning was open, but that was not confirmed. A user who reads longer has to connect again. With the right certificate there is no warning. Proposal: 2 minutes for TLS too. **Open, for the Owner.**
+
+Afterwards the listener, the certificate and its key were deleted, the configuration and the log level set back, and the machine stopped.

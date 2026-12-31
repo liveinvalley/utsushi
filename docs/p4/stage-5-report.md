@@ -4,9 +4,9 @@ Date: 2026-12-31. Branch: `p4/stage-5-procedure` (pull request #83). Role: Imple
 
 ## Status
 
-Exit criterion: the Owner approves the pull request. **Open.**
+Exit criterion: the Owner approves the pull request. **Met** (2026-12-31, pull request #83).
 
-[input-test-procedure.md](input-test-procedure.md) is written, and its commands for the test stack were tried on AWS. Part of stage 6 is done already, in the same pull request: checks 1, 6, 7, 9 and 10. **Still to do in stage 6: checks 2, 3, 4, 5 and 8, by the Owner.**
+[input-test-procedure.md](input-test-procedure.md) is written, and its commands for the test stack were tried on AWS. Part of stage 6 is done already, in the same pull request: checks 1, 6, 7, 9 and 10. The Owner's checks 2, 3, 4, 5 and 8 came after it: [results](results/C/results.md).
 
 ## Done
 
