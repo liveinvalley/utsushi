@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use utsushi::net::{
-    Bound, ConnectionId, ConnectionIds, FrameHub, InputSink, Screen, ServerConfig, serve,
+    Bound, ConnectionId, ConnectionIds, FrameHub, InputSink, Screen, Security, ServerConfig, serve,
 };
 use utsushi_ipc::input::KeyCode;
 use utsushi_os::service::desk::Member;
@@ -163,5 +163,12 @@ pub async fn start_sharing(
 }
 
 pub fn config() -> ServerConfig {
-    ServerConfig::new(PASSWORD.to_vec())
+    ServerConfig::new(vnc())
+}
+
+/// VNC Authentication with [`PASSWORD`].
+pub fn vnc() -> Security {
+    Security::Vnc {
+        password: PASSWORD.to_vec(),
+    }
 }

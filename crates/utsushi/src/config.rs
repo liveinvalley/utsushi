@@ -3,7 +3,7 @@
 //! for its readers. Platform-independent, so that it is tested on Linux.
 //!
 //! A message names the listener and the key, or the line where the file is not
-//! TOML, and nothing else of the file: no value, and nothing of a password file.
+//! TOML, and nothing else of the file: no value, and nothing of the files it names.
 //! The messages of the `toml` crate quote the file, so they are never passed on.
 
 #![forbid(unsafe_code)]
@@ -22,7 +22,7 @@ use utsushi_session::folded::Folded;
 use utsushi_session::select::Selector;
 
 use crate::cli;
-use crate::net::DEFAULT_MAX_CLIENTS;
+use crate::net::{DEFAULT_MAX_CLIENTS, Security, X509Plain};
 
 pub use utsushi_os::service::monitor::Monitor;
 
@@ -48,8 +48,8 @@ pub struct Listener {
     /// Also the desktop name that clients see.
     pub name: String,
     pub bind: SocketAddr,
-    /// The content of `password_file`. Never logged.
-    pub password: Vec<u8>,
+    /// `security` and the keys that go with it. Never logged.
+    pub security: Security,
     pub select: Vec<Selector>,
     pub rebind: Rebind,
     pub monitor: Monitor,
@@ -64,7 +64,7 @@ pub struct Listener {
     pub debounce: Millis,
 }
 
-/// Reads the configuration file and the password files it names. `Err` carries
+/// Reads the configuration file and the files it names. `Err` carries
 /// the message to print; the service then does not start.
 pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
     let bytes = std::fs::read(path)
@@ -88,7 +88,9 @@ pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
     Ok(vec![Listener {
         name: one.name.clone(),
         bind: one.bind,
-        password: cli::password(&contents)?,
+        security: Security::Vnc {
+            password: cli::password(&contents)?,
+        },
         select: vec![Selector::Console],
         rebind: Rebind::Follow,
         monitor: Monitor::All,
@@ -106,7 +108,12 @@ pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
 pub fn warnings(listeners: &[Listener]) -> Vec<String> {
     let mut warnings = Vec::new();
     for l in listeners {
-        if l.password.len() > 8 {
+        // The rest is about VNC Authentication: X509Plain counts the whole password,
+        // and encrypts.
+        let Security::Vnc { password } = &l.security else {
+            continue;
+        };
+        if password.len() > 8 {
             warnings.push(format!(
                 "listener {:?}: the password is longer than 8 bytes; VNC authentication uses only the first 8",
                 l.name
@@ -114,7 +121,7 @@ pub fn warnings(listeners: &[Listener]) -> Vec<String> {
         }
         if !l.bind.ip().is_loopback() {
             warnings.push(format!(
-                "listener {:?}: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)",
+                "listener {:?}: listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13); security = \"x509plain\" encrypts it",
                 l.name
             ));
         }
@@ -122,7 +129,7 @@ pub fn warnings(listeners: &[Listener]) -> Vec<String> {
     warnings
 }
 
-/// [`load`] from the text of the file. `read` reads a password file.
+/// [`load`] from the text of the file. `read` reads a file that it names.
 fn parse(text: &str, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> Result<Vec<Listener>, String> {
     let file: Table = text
         .parse()
@@ -182,9 +189,13 @@ fn clash(a: &Listener, b: &Listener) -> Option<&'static str> {
     }
 }
 
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 18] = [
     "name",
     "bind",
+    "security",
+    "username",
+    "certificate_file",
+    "private_key_file",
     "password_file",
     "select",
     "rebind",
@@ -214,10 +225,7 @@ fn parse_listener(
     let bind = required_string(table, "bind")?
         .parse()
         .map_err(|_| "bind: must be an address and a port")?;
-    let contents = read(Path::new(required_string(table, "password_file")?))
-        .map_err(|e| format!("password_file: cannot be read: {}", e.kind()))?;
-    let password =
-        cli::password(&contents).map_err(|message| format!("password_file: {message}"))?;
+    let security = parse_security(table, read)?;
     let select = match table.get("select") {
         None => vec![Selector::Console],
         Some(value) => strings(value)
@@ -292,7 +300,7 @@ fn parse_listener(
     Ok(Listener {
         name: name.into(),
         bind,
-        password,
+        security,
         select,
         rebind,
         monitor,
@@ -304,6 +312,42 @@ fn parse_listener(
         keysym_overrides,
         debounce,
     })
+}
+
+/// `security`, and the keys that depend on it.
+fn parse_security(
+    table: &Table,
+    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Security, String> {
+    let file = |key: &str| {
+        read(Path::new(required_string(table, key)?))
+            .map_err(|e| format!("{key}: cannot be read: {}", e.kind()))
+    };
+    let password = || {
+        cli::password(&file("password_file")?)
+            .map_err(|message| format!("password_file: {message}"))
+    };
+    match table.get("security").map(Value::as_str) {
+        None | Some(Some("vnc")) => {
+            // Not ignored: whoever writes them expects encryption.
+            for key in ["username", "certificate_file", "private_key_file"] {
+                if table.contains_key(key) {
+                    return Err(format!("{key}: only with security = \"x509plain\""));
+                }
+            }
+            Ok(Security::Vnc {
+                password: password()?,
+            })
+        }
+        Some(Some("x509plain")) => X509Plain::new(
+            required_string(table, "username")?.into(),
+            password()?,
+            &file("certificate_file")?,
+            &file("private_key_file")?,
+        )
+        .map(Security::X509Plain),
+        Some(_) => Err("security: must be \"vnc\" or \"x509plain\"".into()),
+    }
 }
 
 fn required_string<'a>(table: &'a Table, key: &str) -> Result<&'a str, String> {
@@ -355,11 +399,21 @@ mod tests {
     const REQUIRED: &str =
         "name = \"operate\"\nbind = \"127.0.0.1:5900\"\npassword_file = 'good.pw'\n";
 
-    /// Fake password files.
+    /// A certificate and its key, new with every call.
+    fn certificate() -> (String, String) {
+        let made = rcgen::generate_simple_self_signed(["utsushi.test".to_owned()]).unwrap();
+        (made.cert.pem(), made.signing_key.serialize_pem())
+    }
+
+    /// Fake files. The key is not that of the certificate, since each call makes
+    /// new ones.
     fn read(path: &Path) -> io::Result<Vec<u8>> {
         match path.to_str() {
             Some("good.pw") => Ok(b"secret\r\n".to_vec()),
             Some("empty.pw") => Ok(b"\r\nhidden".to_vec()),
+            Some("long.pw") => Ok(vec![b'x'; 1025]),
+            Some("server.pem") => Ok(certificate().0.into_bytes()),
+            Some("server.key") => Ok(certificate().1.into_bytes()),
             _ => Err(io::ErrorKind::NotFound.into()),
         }
     }
@@ -371,6 +425,13 @@ mod tests {
     /// One listener with the required keys and `extra`.
     fn listener(extra: &str) -> Listener {
         listeners(&format!("[[listener]]\n{REQUIRED}{extra}")).remove(0)
+    }
+
+    fn vnc_password(l: &Listener) -> &[u8] {
+        match &l.security {
+            Security::Vnc { password } => password,
+            Security::X509Plain(_) => panic!("X509Plain"),
+        }
     }
 
     fn error(text: &str) -> String {
@@ -392,7 +453,7 @@ mod tests {
         let l = listener("");
         assert_eq!(l.name, "operate");
         assert_eq!(l.bind, "127.0.0.1:5900".parse().unwrap());
-        assert_eq!(l.password, b"secret");
+        assert_eq!(vnc_password(&l), b"secret");
         assert_eq!(l.select, [Selector::Console]);
         assert_eq!(l.rebind, Rebind::Follow);
         assert_eq!(l.monitor, Monitor::All);
@@ -662,13 +723,89 @@ mod tests {
         }
     }
 
+    const X509PLAIN: &str = "security = 'x509plain'\nusername = 'operator'\n\
+        certificate_file = 'server.pem'\nprivate_key_file = 'server.key'\n";
+
+    #[test]
+    fn x509plain() {
+        let (certificate, key) = certificate();
+        let read = |path: &Path| match path.to_str() {
+            Some("server.pem") => Ok(certificate.clone().into_bytes()),
+            Some("server.key") => Ok(key.clone().into_bytes()),
+            _ => read(path),
+        };
+        let text = format!("[[listener]]\n{REQUIRED}{X509PLAIN}");
+        let mut l = parse(&text, read).ok().unwrap().remove(0);
+        assert!(matches!(l.security, Security::X509Plain(_)));
+        assert_eq!(format!("{:?}", l.security), "X509Plain", "no secrets");
+        // It is encrypted, so there is nothing to warn of.
+        l.bind = "0.0.0.0:5900".parse().unwrap();
+        assert!(warnings(&[l]).is_empty());
+        assert!(matches!(
+            listener("security = 'vnc'").security,
+            Security::Vnc { .. }
+        ));
+    }
+
+    #[test]
+    fn x509plain_mistakes() {
+        let wrong = |old: &str, new: &str| {
+            let keys = format!("{REQUIRED}{X509PLAIN}");
+            assert!(keys.contains(old), "{old}");
+            let message = error(&format!("[[listener]]\n{}", keys.replace(old, new)));
+            let message = message.strip_prefix("listener \"operate\": ");
+            message.expect("names the listener").to_owned()
+        };
+        assert_eq!(
+            wrong("'x509plain'", "'tls'"),
+            "security: must be \"vnc\" or \"x509plain\""
+        );
+        assert_eq!(
+            wrong("security = 'x509plain'\n", ""),
+            "username: only with security = \"x509plain\""
+        );
+        assert_eq!(
+            wrong("username = 'operator'\n", ""),
+            "username: is required"
+        );
+        assert_eq!(wrong("'operator'", "''"), "username: must not be empty");
+        assert_eq!(
+            wrong("good.pw", "long.pw"),
+            "password_file: more than 1024 bytes"
+        );
+        assert_eq!(
+            wrong("certificate_file = 'server.pem'\n", ""),
+            "certificate_file: is required"
+        );
+        assert_eq!(
+            wrong("server.key", "none"),
+            "private_key_file: cannot be read: entity not found"
+        );
+        assert_eq!(
+            wrong("server.pem", "good.pw"),
+            "certificate_file: holds no certificate in PEM form"
+        );
+        assert_eq!(
+            wrong("server.key", "server.pem"),
+            "private_key_file: holds no unencrypted private key in PEM form"
+        );
+        assert_eq!(
+            wrong("name = \"operate\"", "name = \"operate\""),
+            "private_key_file: not the key of the certificate"
+        );
+    }
+
     #[test]
     fn warnings_name_the_listener() {
         let mut quiet = listener("");
-        quiet.password = b"12345678".to_vec();
+        quiet.security = Security::Vnc {
+            password: b"12345678".to_vec(),
+        };
         let mut long = listener("");
         long.name = "long".into();
-        long.password = b"123456789".to_vec();
+        long.security = Security::Vnc {
+            password: b"123456789".to_vec(),
+        };
         let mut open = listener("");
         open.name = "open".into();
         open.bind = "0.0.0.0:5901".parse().unwrap();
@@ -713,7 +850,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let missing = load(&config);
 
-        assert_eq!(loaded.ok().unwrap()[0].password, b"secret");
+        assert_eq!(vnc_password(&loaded.ok().unwrap()[0]), b"secret");
         assert_eq!(from_options.ok().unwrap()[0].name, "operate");
         assert_eq!(
             monitors,
@@ -721,7 +858,7 @@ mod tests {
         );
         let one = one.ok().unwrap().remove(0);
         assert_eq!((one.name.as_str(), one.max_clients), ("desk", 3));
-        assert_eq!(one.password, b"secret");
+        assert_eq!(vnc_password(&one), b"secret");
         assert_eq!(one.select, [Selector::Console]);
         assert_eq!(one.trusted_sources.len(), 1);
         assert_eq!(

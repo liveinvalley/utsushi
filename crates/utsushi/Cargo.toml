@@ -8,7 +8,11 @@ publish.workspace = true
 
 [dependencies]
 getrandom = "0.4"
+# TLS for X509Plain (ADR-022). AWS-LC and not `ring`, which has no post-quantum key
+# exchange.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The configuration file. `serde` is what gives `toml::Table`.
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"
@@ -38,6 +42,8 @@ windows = { version = "=0.101.0", features = [
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+# The certificates of the X509Plain tests.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
 
 # The CI test of the installed service (tests/service.rs).

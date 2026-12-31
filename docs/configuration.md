@@ -12,7 +12,7 @@ password_file = 'C:\ProgramData\utsushi\operate.pw'
 select        = ["rdp:active", "console"]
 ```
 
-**VNC traffic is not encrypted**, keystrokes and passwords typed in the session included. Listen on `127.0.0.1` or on a network that you trust.
+**By default, VNC traffic is not encrypted**, keystrokes and passwords typed in the session included. Then listen on `127.0.0.1` or on a network that you trust, or use [`security = "x509plain"`](#encryption-x509plain).
 
 ## Keys of a listener
 
@@ -20,7 +20,11 @@ select        = ["rdp:active", "console"]
 |---|---|---|
 | `name` | The name that clients see. No two listeners share one | required |
 | `bind` | Address and port | required |
-| `password_file` | File with the VNC password. Only its first 8 bytes count | required |
+| `security` | How clients log in. `"vnc"`: VNC Authentication, with a password and no encryption. `"x509plain"`: TLS with a certificate, a user name and a password, [see below](#encryption-x509plain) | `"vnc"` |
+| `password_file` | File with the password, in its first line. With `"vnc"`, only the first 8 bytes count; with `"x509plain"`, all of them, at most 1024 | required |
+| `username` | The user name that clients must give, at most 1024 bytes. Not a Windows account | required with `"x509plain"`, else not allowed |
+| `certificate_file` | The certificate of the server, in PEM form, followed by those that lead to its CA | required with `"x509plain"`, else not allowed |
+| `private_key_file` | The private key of the certificate, in PEM form, not encrypted | required with `"x509plain"`, else not allowed |
 | `select` | Which session to show: a list, and the first entry that matches counts. `console`, `rdp:active`, `rdp:signin`, `rdp:user=<name>`, `rdp:user=<domain>\<name>`, `session=<id>` ([meaning](design.md#61-select)) | `["console"]` |
 | `rebind` | `"follow"`: clients move to another session when `select` gives another one. `"on_connect"`: they stay until the last one leaves | `"follow"` |
 | `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
@@ -33,13 +37,41 @@ select        = ["rdp:active", "console"]
 | `keysym_overrides` | Keys to replace, see below | none |
 | `keysym_toggle_debounce_ms` | For entries with `repeat = false`, see below. 0 or more | 50 |
 
+## Encryption: `x509plain`
+
+```toml
+[[listener]]
+name             = "remote"
+bind             = "0.0.0.0:5901"
+security         = "x509plain"
+username         = "operator"
+password_file    = 'C:\ProgramData\utsushi\remote.pw'
+certificate_file = 'C:\ProgramData\utsushi\server.pem'
+private_key_file = 'C:\ProgramData\utsushi\server.key'
+```
+
+The client must support the VeNCrypt security type `X509Plain`:
+
+| Client | `x509plain` |
+|---|---|
+| TigerVNC viewer | Works (tested with 1.15) |
+| Guacamole | **Does not work**: guacd refuses to give the certificate settings that its VNC library asks for (by its source) |
+| noVNC | **Does not work**: it knows no VeNCrypt type with TLS (by its source) |
+
+For Guacamole and noVNC, use another listener with `"vnc"`, on an address that only the gateway reaches. One listener never offers both: an attacker on the network could lead a client to the weaker one.
+
+- **The client must check the certificate**, or it may give the password to someone else. The name or address that the client connects to must be in the certificate as a subject alternative name. If the certificate is not from a CA that the client knows, give the client the certificate itself or that of your CA (TigerVNC: `X509CA`), instead of accepting a warning.
+- Only SYSTEM and Administrators should be able to read the private key and the password file.
+- The files are read when the service starts. After you renew the certificate, restart the service.
+- TLS 1.2 and 1.3 are accepted.
+
 ## Clipboard
 
 Text goes both ways between a session and its clients: at most 1 MiB, and nothing but text.
 
 - Clients with the Extended Clipboard extension (such as TigerVNC and noVNC) get any text. The others get Latin-1 only, with `?` for every other character.
 - A client's text is taken only while that client may operate the session (`view_only`, `input`).
-- Every client of the session that is not `view_only` gets what is copied in it. **The traffic is not encrypted.** A text that a program marks as not to be monitored, or as not to be kept in the clipboard history, is not sent. Most password managers set such a mark; **Microsoft Edge does not** when a password is copied from its settings (version 158). **A program that sets none cannot be recognised**: where this matters, use `view_only` for the listener, or do not copy passwords in the session.
+- Every client of the session that is not `view_only` gets what is copied in it. **Without `x509plain`, the traffic is not encrypted.** A text that a program marks as not to be monitored, or as not to be kept in the clipboard history, is not sent. Most password managers set such a mark; **Microsoft Edge does not** when a password is copied from its settings (version 158). **A program that sets none cannot be recognised**: where this matters, use `view_only` for the listener, or do not copy passwords in the session.
 - After a client has moved to another session, it gets only what is copied there from then on.
 
 ## Ctrl+Alt+Del

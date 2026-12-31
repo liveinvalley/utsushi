@@ -19,10 +19,10 @@ use utsushi_session::reading::{
 };
 use utsushi_session::select::Selector;
 
-use super::PASSWORD;
 use super::client::{Client, FORMATS, TIMEOUT};
 use super::helper::{FakeHelper, FakeLink, helper};
 use super::source::Model;
+use super::{PASSWORD, vnc};
 
 pub const RAW: i32 = 0;
 pub const COPY_RECT: i32 = 1;
@@ -36,7 +36,7 @@ pub fn listener(name: &str, select: &[Selector], rebind: Rebind) -> Listener {
     Listener {
         name: name.into(),
         bind: "127.0.0.1:0".parse().unwrap(),
-        password: PASSWORD.to_vec(),
+        security: vnc(),
         select: select.to_vec(),
         rebind,
         monitor: Monitor::All,

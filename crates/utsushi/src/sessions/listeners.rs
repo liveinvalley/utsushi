@@ -67,7 +67,7 @@ pub async fn serve_all(
             shared_flag: listener.shared_flag,
             keysym_overrides: listener.keysym_overrides,
             debounce: listener.debounce,
-            ..ServerConfig::new(listener.password)
+            ..ServerConfig::new(listener.security)
         };
         let socket = socket.listen(BACKLOG)?;
         tasks.spawn(serve(socket, config, Arc::clone(&ids), bound));

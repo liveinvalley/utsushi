@@ -34,7 +34,7 @@ It also serves reduced-size, rate-limited views of the same sessions for overvie
 
 ### Non-goals
 
-- Transport encryption (TLS/VeNCrypt). VNC authentication only (ADR-012).
+- Encryption with Guacamole and noVNC. They support no security type with TLS that utsushi offers (ADR-022); VNC Authentication is for them.
 - File transfer, audio, printing.
 - Keeping a disconnected RDP session visible (ADR-005).
 - RemoteApp sessions.
@@ -280,7 +280,7 @@ A View is identified by (session, monitor selection, scale, update mode). Listen
 Sources: RFC 6143 and the community-maintained RFB specification. No code is taken from GPL implementations (ADR-013).
 
 - Protocol 3.8 (3.3/3.7 accepted for compatibility).
-- Security type: VNC Authentication only.
+- Security types: VNC Authentication, or VeNCrypt 0.2 with the one subtype X509Plain (ADR-022). A listener offers exactly one of them. X509Plain needs protocol 3.7 or 3.8.
 - Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020), pointer position where the client supports it.
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
@@ -333,9 +333,10 @@ One per session.
   - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3, or if User Account Control is off, since the first path is not expected to work then. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
 - Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
-## 13. Security (ADR-012)
+## 13. Security (ADR-012, ADR-022)
 
-- VNC authentication is weak: 8 significant password characters, DES challenge-response, no encryption of the session (keystrokes travel in clear text). The server is meant for trusted networks, an IPsec tunnel, or loopback behind a gateway.
+- VNC authentication is weak: 8 significant password characters, DES challenge-response, no encryption of the session (keystrokes travel in clear text). A listener with it is meant for trusted networks, an IPsec tunnel, or loopback behind a gateway.
+- X509Plain: TLS 1.2 or 1.3 with the certificate of the listener, and in it one user name and password for each listener, of which every byte counts. What the client sends before TLS starts is never used after it.
 - Failed authentication: per-source increasing delay, not hard lock-out (a gateway such as guacd concentrates many users behind one address). Addresses listed in `trusted_sources` are exempt.
 - No screen data, input or clipboard before authentication succeeds (proved).
 - Passwords in the configuration file are replaced on first load by a value encrypted with DPAPI **in the LocalSystem user scope** (not machine scope). The file is writable by Administrators and SYSTEM only.
@@ -349,7 +350,7 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 
 | Target | Tool | Property |
 |---|---|---|
-| Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; delay bookkeeping is monotone |
+| Authentication / handshake state machine | Verus | nothing but handshake messages is processed or emitted before success; X509Plain: nothing but the choice of it before TLS, and no answer without a turn (V-1 to V-4); delay bookkeeping is monotone |
 | RFB client-message parser | Verus (bounds), fuzzing | no panic, no overflow, bounded allocation for any input |
 | Message round trip | Kani, property tests | `parse(serialize(m)) == m` |
 | Shared-memory reader | Verus (layout: Kani) | no out-of-bounds access for any header and damage content; single-fetch discipline; the private frame reproduces the section |

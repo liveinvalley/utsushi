@@ -37,6 +37,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "x509plain"
+path = "fuzz_targets/x509plain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_messages"
 path = "fuzz_targets/helper_messages.rs"
 test = false

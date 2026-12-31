@@ -6,8 +6,11 @@
 //! when more bytes arrive. The challenge comes in as a value; the caller takes
 //! it from the OS random generator and applies the failed-authentication delay
 //! (`crate::failure`) before it starts the handshake.
+//!
+//! The other security type, `X509Plain`, is in [`x509plain`].
 
 mod authenticated;
+pub mod x509plain;
 
 use vstd::prelude::*;
 
@@ -389,6 +392,23 @@ fn vnc_key_exec(password: &[u8]) -> (k: [u8; 8])
     k
 }
 
+/// Appends SecurityResult failed.
+fn append_failure(out: &mut Vec<u8>, v: Version)
+    ensures
+        final(out)@ == old(out)@ + security_result_failed(v),
+{
+    let failed: [u8; 4] = [0, 0, 0, 1];
+    append(out, &failed);
+    if let Version::V3_8 = v {
+        let reason: [u8; 25] = [
+            0, 0, 0, 21, 0x61, 0x75, 0x74, 0x68, 0x65, 0x6e, 0x74, 0x69, 0x63, 0x61, 0x74, 0x69,
+            0x6f, 0x6e, 0x20, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64,
+        ];
+        append(out, &reason);
+    }
+    assert(out@ =~= old(out)@ + security_result_failed(v));
+}
+
 /// The version for the 12 bytes at `input[at..]`.
 // `vstd` has no specification of `RangeInclusive::contains`.
 #[allow(clippy::manual_range_contains)]
@@ -673,15 +693,7 @@ impl Handshake {
             }
             Advance { consumed: 16, output, status: None }
         } else {
-            let failed: [u8; 4] = [0, 0, 0, 1];
-            append(&mut output, &failed);
-            if let Version::V3_8 = v {
-                let reason: [u8; 25] = [
-                    0, 0, 0, 21, 0x61, 0x75, 0x74, 0x68, 0x65, 0x6e, 0x74, 0x69, 0x63, 0x61, 0x74,
-                    0x69, 0x6f, 0x6e, 0x20, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64,
-                ];
-                append(&mut output, &reason);
-            }
+            append_failure(&mut output, v);
             assert(output@ =~= security_result_failed(v));
             self.sent = Ghost(self.sent@ + output@);
             self.phase = Phase::Done;
