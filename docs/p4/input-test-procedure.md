@@ -6,22 +6,24 @@ So far the new input code has run on the CI runners and, with a script as the cl
 
 ## Test plan
 
-The checks have the numbers of stage 6. C has them all, but for check 1. B has only what may depend on a graphics card or on Windows 11.
+The checks have the numbers of stage 6. **✓ is for the Owner. S was run by the Implementer with a script** ([results](results/C/results-scripted.md)). C has them all, but for check 1. B has only what may depend on a graphics card or on Windows 11.
 
 | # | Check | B | C, `jis` | C, `us` | What it adds |
 |---|---|---|---|---|---|
-| 9 | UAC prompt | ✓ | — | ✓ | Input for processes of the High level and above (ADR-021). B: the question to an administrator. C: a password typed into the prompt |
+| 9 | UAC prompt | ✓ | — | S | Input for processes of the High level and above (ADR-021). B: the question to an administrator. C: a password typed into the prompt |
 | 1 | Lock, then unlock by password | ✓ | — | — | The secure desktop with the new rights of the helper, on a real graphics card |
 | 2 | Guacamole: Japanese with the server's IME | a, b | ✓ | ✓ | The exit criterion by the product; the extension in a real Guacamole. B: the IME of Windows 11 |
 | 3 | Guacamole: the signs of the 38 keys | — | ✓ | ✓ | Keys and Unicode mixed, on both layouts |
 | 4 | TigerVNC: Japanese keys and text | — | ✓ | — | The path by scan code, through the arbiter |
 | 5 | Ctrl+Alt+Del | — | — | ✓ | Both paths of ADR-016 by the product, an unlock by scan code, and an RDP session |
-| 6 | Two clients; `exclusive` | — | — | ✓ | Counting and the takeover, with a real client, a second one by script, and a loss of the network that nobody is told of |
-| 7 | Swapped mouse buttons | — | — | ✓ | The swap back, by the product |
+| 6 | Two clients; `exclusive` | — | — | S | Counting and the takeover, with a loss of the network that nobody is told of |
+| 7 | Swapped mouse buttons | — | — | S | The swap back, by the product |
 | 8 | Clipboard: three clients, and 2 MB | — | — | ✓ | The clipboard of a signed-in user; the extended messages with real clients |
-| 10 | Passwords on the clipboard | — | — | ✓ | Real marks, set by real programs |
+| 10 | Passwords on the clipboard | — | — | S | Real marks, set by real programs |
 
 **B comes first.** If the new rights of the helper fail on a real graphics card, the design changes, and C would have to be done again.
+
+S ran with `jis`; the keyboard makes no difference there.
 
 **Pass, for every check:**
 
@@ -186,7 +188,7 @@ npm ci
 ```
 
 - **`destroy` deletes an older stack with everything on it.**
-- On 2026-12-31 the Implementer created the stack this way, with the build of CI run 52818824037, and tried its commands, and with a script as the client check 6 and the UAC prompt of check 9. It is set to `jis`. If that stack still exists and its build is the one to test, `./run.sh start` and `./run.sh passwords` are enough. A newer build: `./run.sh windows …` again; it takes some minutes then, as the language is installed. `./run.sh stop` between two days saves most of the cost.
+- On 2026-12-31 the Implementer created the stack this way, with the build of CI run 52818824037, tried its commands, and ran the checks of 4.5. It is set to `jis`; KeePass and Chrome are on it. If that stack still exists and its build is the one to test, `./run.sh start` and `./run.sh passwords` are enough. A newer build: `./run.sh windows …` again; it takes some minutes then, as the language is installed. `./run.sh stop` between two days saves most of the cost.
 - `guacamole` must print `checking for rfbClient.GotXCutTextUTF8... yes`, `HTTP 200`, and a line that names the extension `Remote IME`.
 - `windows` ends with the log: four `listening` lines. `helper started` can come some seconds later (`./run.sh log`).
 
@@ -197,7 +199,6 @@ The gateway reaches utsushi inside the network of the stack; no port is open to 
 | `./run.sh forward` | `http://localhost:18080/guacamole/`, user `owner`; connection `utsushi` for the console, `utsushi rdp` for the RDP session |
 | `./run.sh forward novnc` | `http://localhost:16080/vnc.html`, the console (check 8) |
 | `./run.sh forward vnc` | TigerVNC to `localhost::15900`, the console |
-| `./run.sh forward vnc-exclusive` | TigerVNC to `localhost::15902`, the console, listener `exclusive` (check 6) |
 | `./run.sh forward vnc-rdp` | TigerVNC to `localhost::15901`, the RDP session (check 5) |
 | `./run.sh forward rdp` | `mstsc /v:localhost:13389` (check 5) |
 
@@ -319,45 +320,7 @@ Log: `Ctrl+Alt+Del session=… path=Process` for step 6, and `the desktop change
 
 Then `./run.sh cad off`, and sign in as `tester` at the console.
 
-#### Check 6: two clients
-
-The other client is a script on the Linux instance. One mouse cannot hold a button in one viewer and move in another.
-
-**Counting.**
-
-1. TigerVNC to `localhost::15900`. Open Notepad, **maximise it**, and type ten lines of any text.
-2. In the devcontainer `./run.sh second-client button`. After some seconds the script presses the left button in the text and holds it for 40 s without moving. You see the caret jump.
-3. Within these 40 s move the pointer over the text, with no button: the selection follows it. Click once in the text, and move again: a new selection starts where you clicked, and it **still follows**, although you have let go.
-4. The script lets go, and its output appears. The selection jumps to the script's point; move again: it no longer follows.
-
-**Takeover.** The script is cut off while it holds Shift.
-
-5. Close the viewer. TigerVNC to `localhost::15902`. Open an **empty** Notepad, and leave the caret in it.
-6. `./run.sh second-client cut`. Touch nothing in the viewer until `X` appears in Notepad: the script now holds Shift, and is cut off 2 s later.
-7. As soon as you see `X`, type slowly, about one letter each second, `abcdefghijklmnopqrst`.
-8. **Expected:** the first letters do not arrive. About 10 s after the `X` they do, and **in lower case**: Shift was released before the first of them. Write down the text.
-9. Wait until the script has ended (about 45 s).
-
-Log: two `connected` lines for `listener="exclusive"`. The connection of the script ends later with `closed`, perhaps with an error: that is expected here.
-
-#### Check 7: swapped mouse buttons
-
-1. TigerVNC to `localhost::15900`. In it: Settings → Bluetooth & devices → Mouse → **Primary mouse button: Right**.
-2. In the viewer:
-   - a **left** click on Start opens it, and closes it again;
-   - a **right** click on the desktop opens its menu;
-   - drag with the left button over text in Notepad: it is selected.
-3. Set the primary button back to **Left**, by a left click in the viewer, and click once more: the left button still works.
-
-#### Check 9: UAC prompt, with a password
-
-1. TigerVNC to `localhost::15900`, as `tester`, who is no administrator: Start, type `cmd`, right-click Command Prompt → **Run as administrator**. The prompt appears in the viewer. Note whether the desktop behind it is dimmed.
-2. It asks for an administrator. It offers `Administrator`: scroll down in the prompt, **More choices**, `admintester`. Enter that password and click **Yes**.
-3. **Click into the new window**, which may not have the focus, and type `whoami` in the viewer, Enter: `…\admintester`. Input reaches a window of an elevated program. Close it with a click on its X.
-
-Log: as on B.
-
-#### Switch on the detailed log for checks 8 and 10
+#### Switch on the detailed log for check 8
 
 That a text was copied is in the log at the level `debug` only, with its length, never its content. This restarts utsushi; connect again.
 
@@ -414,22 +377,6 @@ Log:
 
 Log: `a text of the client is too long; skipped bytes=…`, and no `closing`.
 
-#### Check 10: passwords on the clipboard
-
-**Use invented passwords only.** If the check fails, they cross the network and land on the client's clipboard.
-
-TigerVNC to `localhost::15900`. For each of the two programs:
-
-1. On the server copy the word `before` in Notepad. Paste on the client device: `before`.
-2. On the server copy the invented password:
-   - **KeePass 2**, with its settings as installed (the portable ZIP from <https://keepass.info>, downloaded with Edge on the server; note the version): a new database with one entry, then right-click it → **Copy Password**;
-   - **Edge**: Settings → Passwords → add a password for `https://example.com`, open the entry, and copy it with the button beside the password. Windows may ask for the password of `tester`.
-3. Paste on the server, to see that it is on the clipboard there. KeePass takes it away again after some seconds.
-4. Paste on the client device: **not** the password. `before` or nothing are both right.
-5. On the server copy the word `after`, and paste it on the client device: `after`. So texts still go over.
-
-Log, for step 2: `the clipboard is not to be monitored`, then `clipboard changed bytes=0`, and **no** `text of the session` before the one of step 5.
-
 ### 4.4 Put back and delete
 
 ```
@@ -442,6 +389,66 @@ grep -E ' closing|Z ERROR|input was refused|releasing what the last helper' ../.
 `sas off` removes the value again, as it was on the new instance. If `sas on` printed an old value, set that one instead. **Look into the saved log before `destroy`**: the one on the server is deleted. The `grep` should print nothing, or `input was refused` followed in the log by `input is accepted again`.
 
 Hand over the log and the table of section 5.
+
+### 4.5 The checks that the Implementer runs
+
+**Not for the Owner.** Run on 2026-12-31 with a script as the client: [results](results/C/results-scripted.md). The steps are for a repetition, with the script or by hand; they go before 4.4, with the detailed log on for check 10.
+
+#### Check 6: two clients
+
+The other client is a script on the Linux instance. One mouse cannot hold a button in one viewer and move in another.
+
+**Counting.**
+
+1. TigerVNC to `localhost::15900`. Open Notepad, **maximise it**, and type ten lines of any text.
+2. In the devcontainer `./run.sh second-client button`. After some seconds the script presses the left button in the text and holds it for 40 s without moving. You see the caret jump.
+3. Within these 40 s move the pointer over the text, with no button: the selection follows it. Click once in the text, and move again: a new selection starts where you clicked, and it **still follows**, although you have let go.
+4. The script lets go, and its output appears. The selection jumps to the script's point; move again: it no longer follows.
+
+**Takeover.** The script is cut off while it holds Shift.
+
+5. Close the viewer. `./run.sh forward vnc-exclusive`, and TigerVNC to `localhost::15902`. Open an **empty** Notepad, and leave the caret in it.
+6. `./run.sh second-client cut`. Touch nothing in the viewer until `X` appears in Notepad: the script now holds Shift, and is cut off 2 s later.
+7. As soon as you see `X`, type slowly, about one letter each second, `abcdefghijklmnopqrst`.
+8. **Expected:** the first letters do not arrive. About 10 s after the `X` they do, and **in lower case**: Shift was released before the first of them. Write down the text.
+9. Wait until the script has ended (about 45 s).
+
+Log: two `connected` lines for `listener="exclusive"`. The connection of the script ends later with `closed`, perhaps with an error: that is expected here.
+
+#### Check 7: swapped mouse buttons
+
+1. TigerVNC to `localhost::15900`. In it: Settings → Bluetooth & devices → Mouse → **Primary mouse button: Right**.
+2. In the viewer:
+   - a **left** click on Start opens it, and closes it again;
+   - a **right** click on the desktop opens its menu;
+   - drag with the left button over text in Notepad: it is selected.
+3. Set the primary button back to **Left**, by a left click in the viewer, and click once more: the left button still works.
+
+#### Check 9: UAC prompt, with a password
+
+1. TigerVNC to `localhost::15900`, as `tester`, who is no administrator: Start, type `cmd`, right-click Command Prompt → **Run as administrator**. The prompt appears in the viewer. Note whether the desktop behind it is dimmed.
+2. It asks for an administrator. It offers `Administrator`: scroll down in the prompt, **More choices**, `admintester`. Enter that password and click **Yes**.
+3. **Click into the new window**, which may not have the focus, and type `whoami` in the viewer, Enter: `…\admintester`. Input reaches a window of an elevated program. Close it with a click on its X.
+
+Log: as on B.
+
+#### Check 10: passwords on the clipboard
+
+**Use invented passwords only.** If the check fails, they cross the network and land on the client's clipboard.
+
+TigerVNC to `localhost::15900`. For each of the two programs:
+
+1. On the server copy the word `before` in Notepad. Paste on the client device: `before`.
+2. On the server copy the invented password:
+   - **KeePass 2**, with its settings as installed (the portable ZIP from <https://keepass.info>, downloaded with Edge on the server; note the version): a new database with one entry, then right-click it → **Copy Password**;
+   - **Chrome**, `chrome://password-manager`: add a password for `https://example.com`, open the entry, and copy it with the button beside the password. Windows may ask for the password of `tester`.
+3. Paste on the server, to see that it is on the clipboard there. KeePass takes it away again after some seconds.
+4. Paste on the client device: **not** the password. `before` or nothing are both right.
+5. On the server copy the word `after`, and paste it on the client device: `after`. So texts still go over.
+
+Edge sets no mark, and its passwords do go to the clients (note 1 of the results).
+
+Log, for step 2: `the clipboard is not to be monitored`, then `clipboard changed bytes=0`, and **no** `text of the session` before the one of step 5.
 
 ## 5. The record
 
@@ -463,13 +470,8 @@ Guacamole: guacamole-server 8e9609e1dc15ff847f571a159e44398b59306a1f, guacamole-
 | 3 | 33 signs (C, `us`) | | the line as it came: | | |
 | 2 | Server's IME (C, `us`) | | a: b: c: d: e: f: g: h: i: | | client's IME reacted: yes/no |
 | 5 | Ctrl+Alt+Del (C) | | a Guacamole: · a TigerVNC: · b: · c unlocked: · c locked: | | locked RDP session asked for it: yes/no; client: mstsc/FreeRDP |
-| 6 | Two clients (C) | | selection followed after the click: yes/no · stopped at the end: yes/no | | |
-| 6 | `exclusive` (C) | | the text that came: | | |
-| 7 | Swapped buttons (C) | | left: · right: · drag: | | |
-| 9 | UAC, password (C) | | prompt: · `whoami`: | | dimmed: yes/no |
 | 8 | Clipboard (C) | | TigerVNC to/from: · noVNC to/from: · Guacamole to/from: | | |
 | 8 | 2 MB (C) | | connection stays: yes/no | | |
-| 10 | Passwords (C) | | KeePass …: · Edge …: | | |
 
 Notes (anything unusual):
 ```
@@ -502,7 +504,7 @@ Notes (anything unusual):
 
 - **Platform A**, by decision of the Owner (2026-12-31): the checks planned there run on C. Not seen with the new rights: the driver of a graphics card on x64.
 - **An unlock by scan code on a real graphics card, and checks 3 to 8 and 10 on Windows 11**: the code of utsushi is the same as on C, and CI runs its tests on Windows 11 arm64.
-- **Two real clients at once**: the server sees only their messages and the state of the network, and the script gives it both.
+- **Checks 6, 7, 9 (on C) and 10 with a real client**: the server sees only its messages and the state of the network, and the script gives it both.
 - **`first`, `view_only`, `shared_flag`**: tested over TCP on Linux; the client makes no difference (instruction, stage 6).
 - **User Account Control turned off**: no check planned (stage 4 report).
 - **A text over 1 MiB that packs to less**: the unpacking stops by proof (X-1), and a fuzz target covers it. The 2 MB of check 8 go through the other branch, the one that closed the connection until P3.

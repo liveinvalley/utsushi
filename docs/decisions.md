@@ -545,7 +545,7 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 1. The service starts each helper with its own token, as before, but at the High level (0x3000) and with the UIAccess flag. The account stays LocalSystem, which the desktop `Winlogon` and the capture need.
 2. The service reads the flag back, and does not start a helper without it. **Without it, input for the lock screen is lost and `SendInput` reports success** (measured).
 3. The helper looks at its own level. If it is above High, it sends no text of the session at all.
-4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password pages of Chromium set only the second.
+4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password page of Chrome set only the second. (Measured in P4 stage 6 for KeePass and Chrome. **Edge sets neither on its password page**, so its passwords are sent: [results](p4/results/C/results-scripted.md).)
 5. The clipboard is closed under the anonymous token. Windows keeps the token of the last writer and gives it to any program that asks (measured). What a program at the Medium level could do with that of LocalSystem was limited to identification. Chromium does the same. A text is put there only if the thread has just been able to take that token.
 6. The process and its thread get a descriptor with SYSTEM as owner and access for SYSTEM only, as in ADR-016 (added 2026-12-30).
 
