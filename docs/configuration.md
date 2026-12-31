@@ -54,7 +54,7 @@ The client must support the VeNCrypt security type `X509Plain`:
 
 | Client | `x509plain` |
 |---|---|
-| TigerVNC viewer | Works (tested with 1.15) |
+| TigerVNC viewer | Works (tested with 1.15 on Linux and 1.16.2 on Windows) |
 | Guacamole | **Does not work**: guacd refuses to give the certificate settings that its VNC library asks for (by its source) |
 | noVNC | **Does not work**: it knows no VeNCrypt type with TLS (by its source) |
 

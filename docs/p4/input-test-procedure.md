@@ -76,7 +76,7 @@ The gateway reaches utsushi inside the network of the stack; no port is open to 
 | `./run.sh forward vnc-rdp` | TigerVNC to `localhost::15901`, the RDP session (check 5) |
 | `./run.sh forward rdp` | `mstsc /v:localhost:13389` (check 5) |
 
-If a port does not answer, add it in the **Ports** panel of VS Code.
+If a port does not answer, add it in the **Ports** panel of VS Code. `Test-NetConnection localhost -Port 13389` in PowerShell shows whether it does.
 
 **Typing a password in TigerVNC.** The sign-in screen, the lock screen and the UAC prompt use the English layout, and TigerVNC sends the position of a key. So the signs in the passwords of `tester` and `admintester` are on these keys of the Japanese keyboard:
 
@@ -156,7 +156,7 @@ It restarts Windows. The forwarded ports come back by themselves.
 **Do not press Ctrl+Alt+Del on the client device**: its own Windows takes it. Send it so:
 
 - **Guacamole**: Ctrl+Alt+**End**;
-- **TigerVNC**: F8 → **Send Ctrl-Alt-Del**.
+- **TigerVNC**: the menu (Ctrl+Alt+M, in older versions F8) → **Send Ctrl-Alt-Del**.
 
 Prepare, in the devcontainer:
 
@@ -183,7 +183,17 @@ Log: `Ctrl+Alt+Del session=… path=Process`, `the Ctrl+Alt+Del process has ende
 
 **c. In an RDP session.** Here the Microsoft client is used; so far only FreeRDP was tried, and its locked session showed the password field at once, without asking for Ctrl+Alt+Del.
 
-5. `mstsc /v:localhost:13389`, user `.\rdptester`, with the password that `./run.sh passwords` prints. If it does not connect, use `./run.sh rdp` instead, and note it.
+5. `mstsc /v:localhost:13389`, user `.\rdptester`, with the password that `./run.sh passwords` prints. If it does not connect although the port answers, the client may go through an RD gateway. Then save these lines as an `.rdp` file and open it:
+
+   ```
+   full address:s:127.0.0.1:13389
+   username:s:.\rdptester
+   gatewayusagemethod:i:0
+   gatewayprofileusagemethod:i:1
+   prompt for credentials:i:1
+   ```
+
+   If that fails too, use `./run.sh rdp` instead, and note it.
 6. TigerVNC to `localhost::15901` shows its desktop. Send Ctrl+Alt+Del in the viewer: the screen with **Lock**, **Sign out** and **Task Manager** comes up. This shows that it arrives.
 7. Click **Lock** there, in the viewer. Note what the locked session shows: the request for Ctrl+Alt+Del, or the password field at once.
 8. If it asks, send Ctrl+Alt+Del. Type the password in the viewer. The desktop appears.
