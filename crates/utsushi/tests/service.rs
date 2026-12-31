@@ -882,6 +882,7 @@ async fn characters_and_texts_arrive() {
         client.read_cut_text().await,
         CutText::Extended(..)
     ));
+    client.send_clipboard_caps().await;
     client.copy_text(JAPANESE).await;
     is_pasted(&JAPANESE.replace('\n', "\r\n")).await;
     // The other client gets it in Latin-1.

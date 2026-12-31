@@ -1,6 +1,6 @@
 # P4 specifications
 
-Version 1.2 (2026-12-30). Changed in 1.2, with stage 4: `Running::request` and `step` are given the time, and `turn` joins them to the supervisor (§5); the service, not the helper, knows whose text it is (§6, §8); a second mark for texts that are not sent, and the level of the helper (§8, ADR-021); the question of §2.5 is answered. Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
+Version 1.3 (2026-12-31). Changed in 1.3, after check 8 of stage 6: a client that sends no *caps* gets a text at once, no longer a *notify* (§1.1 point 8, §6; `unasked` and `offer`). Changed in 1.2, with stage 4: `Running::request` and `step` are given the time, and `turn` joins them to the supervisor (§5); the service, not the helper, knows whose text it is (§6, §8); a second mark for texts that are not sent, and the level of the helper (§8, ADR-021); the question of §2.5 is answered. Version 1.1 (2026-12-29). Version 1.0 was approved by the Owner on 2026-12-29 with pull request #76. Changed in 1.1, by decision of the Owner after stage 3: a slot keeps its notes (§3.2, `notes_kept`), what counts as a key for a character (§2.5), and a form recorded for later (§2.7).
 
 This document maps each property of the [P4 instruction](../instructions/p4.md) §4 to its formal text and says how the text expresses the words. It also gives the mapping of keys (§2), what is noted for the next helper (§3), the right to operate (§4), Ctrl+Alt+Del (§5), the clipboard (§6), the messages (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -40,7 +40,7 @@ The decisions of 2026-12-29 are carried out as decided. The formal text needed a
 | 5 | With `first`, an older connection that moves to the session takes the right from a younger one | §4.1 |
 | 6 | Delete that was held before Ctrl and Alt does not ask for Ctrl+Alt+Del | §5 |
 | 7 | The limits of the clipboard: 64 MiB for skipping, parts of 64 KiB, 16 KiB for a step of the unpacking | §6 |
-| 8 | A client that sent no *caps* gets a *notify*, never a text unasked | §6 |
+| 8 | A client that sent no *caps* gets the text at once, up to the 20 MiB that the specification of the extension names. Until 1.2 it got a *notify*, which libvncclient, and so Guacamole, ignores | §6 |
 | 9 | The arbiter is in `utsushi-os`, not in `utsushi-session` as design §4 has it, since it shares its definitions with the helper. `utsushi-rfb` depends on `utsushi-ipc` for the type of a key. | §4 |
 
 ## 2. The mapping of keys
@@ -275,9 +275,11 @@ Listeners do not affect each other. Any input of a client counts, a movement of 
 | The client | Gets |
 |---|---|
 | Without the extension | `ServerCutText` in Latin-1, `?` for what is missing there |
-| With it | *notify*, then the text when it asks |
+| With it, and it has sent no *caps* | The text at once |
+| With it, and its *caps* have *notify* | *notify*, then the text when it asks |
 | With it, and its *caps* have no *notify* | The text at once, if it is within the size that the client gave |
 
+- **A client without *caps*** is taken for one that knows every action and takes a text of up to 20 MiB unasked, as the specification says. libvncclient 0.9.15 is such a client: it sends no *caps*, ignores a *notify* and never asks (`rfbClientProcessExtServerCutText`). TigerVNC's server does the same. A client that sends its *caps* later can get a text unasked before they arrive; the specification allows it.
 - The server sends its *caps* after each `SetEncodings` that lists the encoding, with the size 0.
 - After a move the client may no longer ask for the text of the old session (`moved`).
 

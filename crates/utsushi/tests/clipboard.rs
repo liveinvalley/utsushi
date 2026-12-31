@@ -11,8 +11,9 @@ use utsushi::config::Listener;
 use utsushi_os::service::desk::Policy;
 use utsushi_rfb::clipboard::{
     ACTION_CAPS, ACTION_NOTIFY, ACTION_PEEK, ACTION_PROVIDE, ACTION_REQUEST,
-    ENCODING_EXTENDED_CLIPBOARD, FORMAT_TEXT, MAX_TEXT,
+    ENCODING_EXTENDED_CLIPBOARD, FORMAT_TEXT, MAX_TEXT, unpack_text,
 };
+use utsushi_rfb::zlib::Zlib;
 use utsushi_session::binding::Rebind;
 use utsushi_session::reading::ConnectState;
 use utsushi_session::select::Selector;
@@ -34,14 +35,24 @@ fn rig(listeners: Vec<Listener>) -> (Rig, FakeHelper) {
     (rig, helper)
 }
 
-/// A client with the extension, which has the server's *caps*.
-async fn extended(addr: std::net::SocketAddr) -> Client {
+/// A client with the extension that sends no *caps* of its own, as
+/// libvncclient 0.9.15 does. It has the server's.
+async fn without_caps(addr: std::net::SocketAddr) -> Client {
     let mut c = client(addr).await;
     let encodings = [DESKTOP_SIZE, RAW, ENCODING_EXTENDED_CLIPBOARD];
     c.set_encodings(&encodings).await;
     let actions = ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
     let caps = CutText::Extended(actions | FORMAT_TEXT, vec![0; 4]);
     assert_eq!(c.read_cut_text().await, caps);
+    c
+}
+
+/// A client with the extension and *caps*, which wants no text unasked, as
+/// TigerVNC and noVNC do.
+async fn extended(addr: std::net::SocketAddr) -> Client {
+    let mut c = without_caps(addr).await;
+    c.send_clipboard_caps().await;
+    handled(&mut c).await;
     c
 }
 
@@ -78,6 +89,27 @@ async fn unicode_goes_both_ways_with_the_extension() {
     assert!(helper.pasted() == long);
     helper.copy(&long);
     assert!(c.copied_text().await == long);
+}
+
+/// libvncclient 0.9.15, and so Guacamole, ignores a *notify* and never asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_without_caps_gets_the_text_at_once() {
+    let (rig, mut helper) = rig(vec![console("one")]);
+    let mut c = without_caps(rig.addr[0]).await;
+    for text in [JAPANESE.to_owned(), "\u{3042}".repeat(MAX_TEXT / 3)] {
+        helper.copy(&text);
+        let CutText::Extended(flags, body) = c.read_cut_text().await else {
+            panic!("a plain text");
+        };
+        assert_eq!(flags, ACTION_PROVIDE | FORMAT_TEXT);
+        let raw = unpack_text(&mut Zlib::new(&body)).expect("a text");
+        assert!(raw == text.as_bytes());
+    }
+    // Its own text does not come back.
+    c.extended_text(ACTION_PROVIDE | FORMAT_TEXT, &provided(JAPANESE.as_bytes()))
+        .await;
+    assert_eq!(helper.pasted(), JAPANESE);
+    hears_nothing(&mut c).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

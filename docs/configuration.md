@@ -69,7 +69,7 @@ For Guacamole and noVNC, use another listener with `"vnc"`, on an address that o
 
 Text goes both ways between a session and its clients: at most 1 MiB, and nothing but text.
 
-- Clients with the Extended Clipboard extension (such as TigerVNC and noVNC) get any text. The others get Latin-1 only, with `?` for every other character.
+- Clients with the Extended Clipboard extension (such as TigerVNC, noVNC, and Guacamole from 1.6.2 on) get any text. The others get Latin-1 only, with `?` for every other character.
 - A client's text is taken only while that client may operate the session (`view_only`, `input`).
 - Every client of the session that is not `view_only` gets what is copied in it. **Without `x509plain`, the traffic is not encrypted.** A text that a program marks as not to be monitored, or as not to be kept in the clipboard history, is not sent. Most password managers set such a mark; **Microsoft Edge does not** when a password is copied from its settings (version 158). **A program that sets none cannot be recognised**: where this matters, use `view_only` for the listener, or do not copy passwords in the session.
 - After a client has moved to another session, it gets only what is copied there from then on.
