@@ -7,7 +7,7 @@ Version 1.3 (2026-12-10), P1 stage 3: P-5 moves to Verus (§3.2), approved by th
 Version 1.4 (2026-12-10), P1 stage 4: H-4, P-6 and F-8 are added (§3.3), approved by the Owner under rule 5. They close gaps found in stage 4 between the proved core crates and the networking code that calls them. The Owner approved their formal text as merged with pull request #14 (2026-12-10); from then on it is fixed like that of versions 1.0 to 1.3 (§1).
 Version 1.5 (2026-12-10): exec code moves to the Verus attribute form (§3.1), by the Owner's decision (ADR-018). The formal text is unchanged word for word.
 Version 1.6 (2026-12-31), approved by the Owner on 2026-12-31 with pull request #84: V-1 to V-3 for X509Plain (§3.4), and a second constructor of `Authenticated` (H-3). The text of H-1, H-2 and H-4 is unchanged.
-Version 1.7 (2026-12-31), **for approval by the Owner** (ADR-015): V-1 to V-3 are stronger, V-4 is new (§3.4).
+Version 1.7 (2026-12-31), approved by the Owner on 2026-12-31 with pull request #85: V-1 to V-3 are stronger, V-4 is new (§3.4).
 
 This document maps each verified property of the [P1 instruction](../instructions/p1.md) §4 to its formal text, and says how the text expresses the words. The formal text is in the code; where this document and the code differ, the code is what gets approved.
 

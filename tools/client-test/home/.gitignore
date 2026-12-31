@@ -1,2 +1,4 @@
 # Holds passwords; made from user-mapping.example.xml.
 user-mapping.xml
+# Extensions of Guacamole, copied here by hand.
+extensions/

@@ -547,16 +547,16 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 1. The service starts each helper with its own token, as before, but at the High level (0x3000) and with the UIAccess flag. The account stays LocalSystem, which the desktop `Winlogon` and the capture need.
 2. The service reads the flag back, and does not start a helper without it. **Without it, input for the lock screen is lost and `SendInput` reports success** (measured).
 3. The helper looks at its own level. If it is above High, it sends no text of the session at all.
-4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password pages of Chromium set only the second.
+4. Not sent is a text with `ExcludeClipboardContentFromMonitorProcessing`, and one with `CanIncludeInClipboardHistory` = 0. Bitwarden, Proton Pass and the password page of Chrome set only the second. (Measured in P4 stage 6 for KeePass and Chrome. **Edge sets neither on its password page**, so its passwords are sent: [results](p4/results/C/results-scripted.md).)
 5. The clipboard is closed under the anonymous token. Windows keeps the token of the last writer and gives it to any program that asks (measured). What a program at the Medium level could do with that of LocalSystem was limited to identification. Chromium does the same. A text is put there only if the thread has just been able to take that token.
 6. The process and its thread get a descriptor with SYSTEM as owner and access for SYSTEM only, as in ADR-016 (added 2026-12-30).
 
 **Consequences.**
 
 - Like ADR-016, this relies on a service being able to set UIAccess in a token, which Microsoft does not document. CI covers it: input on the Ctrl+Alt+Del screen, and an unlock by password.
-- **Not measured yet:** the UAC prompt, the sign-in screen, RDP sessions, real graphics cards, and User Account Control turned off. P4 stage 6 does so. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
+- **Measured in P4 stage 6:** the UAC prompt, the sign-in screen and the lock screen, on Server 2025 without and with a real graphics card (NVIDIA Tesla T4): input and capture work ([results](p4/results/C/results-gpu.md)). **Not measured yet:** RDP sessions with a real client, Windows 11 with a graphics card, and User Account Control turned off. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
 - Programs that run as administrator are now at the level of the helper, not below it, and can send messages to its window. Such programs have full control of the machine anyway. For the user's other programs nothing changes.
-- A program that sets no mark cannot be recognised. Against that only `view_only` helps.
+- A program that sets no mark cannot be recognised. Against that only `view_only` helps. **Edge is such a program: a known limitation, accepted by the Owner on 2026-12-31.** Not taken: to look at the URL of the source that Edge puts beside a copied text. That would be a rule for one product, and an update of Edge could end it without notice.
 
 **Alternatives.**
 

@@ -1,0 +1,473 @@
+2026-12-31T16:24:24.541384Z  INFO utsushi::os::service: utsushi service starting version="0.0.0"
+2026-12-31T16:24:24.579022Z  WARN utsushi::os::service: listener "console": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-31T16:24:24.579054Z  WARN utsushi::os::service: listener "rdp": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-31T16:24:24.579060Z  WARN utsushi::os::service: listener "exclusive": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-31T16:24:24.579066Z  WARN utsushi::os::service: listener "plain": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13)
+2026-12-31T16:24:24.579703Z  WARN utsushi::os::sas: SoftwareSASGeneration is not 3: clients cannot send Ctrl+Alt+Del in every session value=None
+2026-12-31T16:24:24.602937Z  INFO utsushi::os::service: service process job in_job=false
+2026-12-31T16:24:24.609325Z  INFO utsushi::os::service: running
+2026-12-31T16:24:24.612594Z  INFO utsushi::os::supervisor: console session console=Some(1) previous=None
+2026-12-31T16:24:24.612641Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=1266
+2026-12-31T16:24:24.612650Z  INFO utsushi::os::supervisor: session appeared session=0 state=Disconnected signed_in=false protocol=Unknown
+2026-12-31T16:24:24.612658Z  INFO utsushi::os::supervisor: session appeared session=1 state=Other signed_in=false protocol=Console
+2026-12-31T16:24:24.619851Z  INFO utsushi::net::server: listening listener="console"
+2026-12-31T16:24:24.619893Z  INFO utsushi::net::server: listening listener="rdp"
+2026-12-31T16:24:24.619908Z  INFO utsushi::net::server: listening listener="exclusive"
+2026-12-31T16:24:24.619951Z  INFO utsushi::net::server: listening listener="plain"
+2026-12-31T16:24:25.116697Z  INFO utsushi::os::supervisor: session change event="console connect" session=1 console=Some(1)
+2026-12-31T16:24:25.116729Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=190
+2026-12-31T16:24:25.116736Z  INFO utsushi::os::supervisor: session changed session=1 state=Connected signed_in=false protocol=Console previous_state=Other previous_signed_in=false previous_protocol=Console
+2026-12-31T16:24:25.119432Z  INFO utsushi::sessions::bindings: binding changed listener="console" from=None to=Some(1) selector="console" place=Some(0)
+2026-12-31T16:24:25.119451Z  INFO utsushi::sessions::bindings: binding changed listener="exclusive" from=None to=Some(1) selector="console" place=Some(0)
+2026-12-31T16:24:25.119455Z  INFO utsushi::sessions::bindings: binding changed listener="plain" from=None to=Some(1) selector="console" place=Some(0)
+2026-12-31T16:24:25.134480Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=false
+2026-12-31T16:24:25.135036Z  INFO utsushi::os::supervisor: helper started helper=1 session=1 pid=4208 token_us=0 handles_us=42 create_us=15333 job_us=32 resume_us=3
+2026-12-31T16:24:25.235229Z  INFO session{id=1}: utsushi::helper::source: helper hello codec_version=4 session_id=1 process_id=4208
+2026-12-31T16:24:25.238419Z  INFO session{id=1}: helper: helper started version=0.0.0 session_id=1 process_id=4208
+2026-12-31T16:24:25.241178Z  INFO session{id=1}: helper: integrity level 0x3000, ui_access=true
+2026-12-31T16:24:25.241203Z  INFO session{id=1}: helper: dpi awareness per_monitor_v2=true
+2026-12-31T16:24:25.247271Z  INFO session{id=1}: helper: dpi awareness of the thread thread=input before=per monitor v2 after=per monitor v2
+2026-12-31T16:24:25.248143Z  INFO session{id=1}: helper: dpi awareness of the thread thread=manager before=per monitor v2 after=per monitor v2
+2026-12-31T16:24:25.249869Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:24:25.281924Z  INFO session{id=1}: helper: output number=0 output=\\.\DISPLAY1 left=0 top=0 width=800 height=600
+2026-12-31T16:24:25.281952Z  INFO session{id=1}: helper: output number=1 output=\\.\DISPLAY2 left=800 top=0 width=1280 height=800
+2026-12-31T16:24:25.281959Z  INFO session{id=1}: helper: screen size width=2080 height=800 arrangement=1 outputs=2
+2026-12-31T16:24:25.282033Z  INFO session{id=1}: utsushi::helper::source: new section generation=1 arrangement=1 width=2080 height=800
+2026-12-31T16:24:25.282155Z  INFO session{id=1}: helper: section mapped generation=1 width=2080 height=800 arrangement=1
+2026-12-31T16:24:25.282769Z  INFO session{id=1}: helper: dpi awareness of the thread thread=capture 0 before=per monitor v2 after=per monitor v2
+2026-12-31T16:24:25.282861Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:24:25.283009Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-31T16:24:25.283597Z  INFO session{id=1}: helper: dpi awareness of the thread thread=capture 1 before=per monitor v2 after=per monitor v2
+2026-12-31T16:24:25.283632Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:24:25.748906Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=800 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:24:25.913019Z  WARN session{id=1}: helper: capture error function=IDXGIOutput5::DuplicateOutput1 error=E_ACCESSDENIED number=0
+2026-12-31T16:24:26.021195Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2026-12-31T16:24:26.024117Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:24:26.034576Z  INFO session{id=1}: helper: capture back end backend=dxgi number=1
+2026-12-31T16:24:26.034602Z  INFO session{id=1}: utsushi::helper::source: helper capture backend backend=Dxgi
+2026-12-31T16:24:26.034652Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:24:26.039492Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:24:26.046921Z  INFO session{id=1}: helper: black first picture was held back held_ms=13 ended_by=the next picture number=1
+2026-12-31T16:24:26.052246Z  INFO session{id=1}: helper: capture back end backend=dxgi number=0
+2026-12-31T16:24:26.052263Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2026-12-31T16:24:26.071340Z  INFO session{id=1}: utsushi::net::hub: frame size changed width=2080 height=800 outputs=2
+2026-12-31T16:24:26.071379Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:24:26.071392Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:24:26.160100Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:24:34.600916Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-31T16:24:35.354611Z  INFO session{id=1}: helper: capture summary publishes=2 rects=2 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:24:44.579396Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:24:54.566542Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:25:04.561465Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:25:14.558503Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:25:23.294667Z  INFO connection{id=1 peer=127.0.0.1:49774 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:25:23.317418Z  INFO connection{id=1 peer=127.0.0.1:49774 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:25:24.334007Z  INFO connection{id=1 peer=127.0.0.1:49774 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:25:24.336689Z  WARN session{id=1}: helper: capture error function=(output not at its place) error=DXGI_ERROR_NOT_FOUND number=1
+2026-12-31T16:25:24.337125Z  WARN session{id=1}: helper: capture error function=(output not at its place) error=DXGI_ERROR_NOT_FOUND number=0
+2026-12-31T16:25:24.556417Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:25:24.596035Z  INFO session{id=1}: helper: output number=0 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800
+2026-12-31T16:25:24.596066Z  INFO session{id=1}: helper: output number=1 output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600
+2026-12-31T16:25:24.596525Z  INFO session{id=1}: helper: screen size width=2080 height=800 arrangement=2 outputs=2
+2026-12-31T16:25:24.597041Z  INFO session{id=1}: utsushi::helper::source: new section generation=2 arrangement=2 width=2080 height=800
+2026-12-31T16:25:24.598686Z  INFO session{id=1}: helper: section mapped generation=2 width=2080 height=800 arrangement=2
+2026-12-31T16:25:24.598706Z  INFO session{id=1}: helper: dpi awareness of the thread thread=capture 0 before=per monitor v2 after=per monitor v2
+2026-12-31T16:25:24.598713Z  INFO session{id=1}: helper: dpi awareness of the thread thread=capture 1 before=per monitor v2 after=per monitor v2
+2026-12-31T16:25:24.598719Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:25:24.598725Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:25:24.844558Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:25:24.846751Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:25:24.852848Z  INFO session{id=1}: helper: capture back end backend=dxgi number=1
+2026-12-31T16:25:24.852872Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=1
+2026-12-31T16:25:24.856665Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:25:25.104460Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:25:25.107340Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:25:25.110861Z  INFO session{id=1}: helper: black first picture was held back held_ms=257 ended_by=the next picture number=1
+2026-12-31T16:25:25.114607Z  INFO session{id=1}: helper: capture back end backend=dxgi number=0
+2026-12-31T16:25:25.114621Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2026-12-31T16:25:25.134945Z  INFO session{id=1}: utsushi::net::hub: frame size changed width=2080 height=800 outputs=2
+2026-12-31T16:25:25.135299Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:25:25.502856Z  INFO session{id=1}: helper: capture summary publishes=2 rects=3 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:25:34.555815Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=2 move_rects=0 clients=1
+2026-12-31T16:25:35.617920Z  INFO connection{id=1 peer=127.0.0.1:49774 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:25:35.629082Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:25:35.634733Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:25:41.832802Z  INFO connection{id=2 peer=127.0.0.1:49777 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:25:41.853313Z  INFO connection{id=2 peer=127.0.0.1:49777 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:25:42.861588Z  INFO connection{id=2 peer=127.0.0.1:49777 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:25:42.935026Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2026-12-31T16:25:43.149548Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:25:43.152808Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:25:43.157548Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:25:43.158255Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:25:43.166870Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:25:43.169865Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:25:44.174462Z  INFO session{id=1}: helper: black first picture was held back held_ms=1010 ended_by=the time limit number=1
+2026-12-31T16:25:44.554543Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=41 dirty_rects=41 move_rects=0 clients=1
+2026-12-31T16:25:45.578902Z  INFO session{id=1}: helper: capture summary publishes=42 rects=42 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:25:54.554907Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=10 dirty_rects=10 move_rects=0 clients=1
+2026-12-31T16:25:55.628017Z  INFO session{id=1}: helper: capture summary publishes=9 rects=9 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:26:04.554228Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=14 dirty_rects=55 move_rects=0 clients=1
+2026-12-31T16:26:05.670203Z  INFO session{id=1}: helper: capture summary publishes=14 rects=55 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:26:14.554955Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:26:24.554696Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:26:33.676419Z  INFO connection{id=2 peer=127.0.0.1:49777 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:26:33.743593Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:26:33.752021Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:26:34.554878Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-31T16:26:35.929945Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:26:44.554382Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:26:44.971805Z  INFO connection{id=3 peer=127.0.0.1:49781 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:26:44.993293Z  INFO connection{id=3 peer=127.0.0.1:49781 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:26:46.027110Z  INFO connection{id=3 peer=127.0.0.1:49781 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:26:46.032135Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:26:46.044922Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:26:46.051852Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:26:46.229353Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:26:46.238829Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:26:46.241953Z  INFO session{id=1}: helper: black first picture was held back held_ms=191 ended_by=the next picture number=1
+2026-12-31T16:26:46.249397Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:26:54.553855Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=25 dirty_rects=79 move_rects=0 clients=1
+2026-12-31T16:26:55.978285Z  INFO session{id=1}: helper: capture summary publishes=27 rects=81 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:27:04.554519Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=16 dirty_rects=64 move_rects=0 clients=1
+2026-12-31T16:27:06.020690Z  INFO session{id=1}: helper: capture summary publishes=14 rects=62 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:27:14.555222Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:27:24.554804Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:27:34.554082Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:27:43.062001Z  INFO connection{id=3 peer=127.0.0.1:49781 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:27:43.065318Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:27:43.091007Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:27:44.555103Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-31T16:27:46.319176Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:27:54.554470Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:28:04.554306Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2026-12-31T16:28:06.126840Z  INFO connection{id=4 peer=127.0.0.1:49797 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:28:06.146938Z  INFO connection{id=4 peer=127.0.0.1:49797 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:28:07.175070Z  INFO connection{id=4 peer=127.0.0.1:49797 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:28:07.180253Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:28:07.194340Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:07.201349Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:28:07.385871Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:28:07.402991Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:07.406608Z  INFO session{id=1}: helper: black first picture was held back held_ms=207 ended_by=the next picture number=1
+2026-12-31T16:28:07.413239Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:28:14.554598Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=24 dirty_rects=61 move_rects=0 clients=1
+2026-12-31T16:28:16.422969Z  INFO session{id=1}: helper: capture summary publishes=28 rects=65 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:28:21.279553Z  INFO connection{id=4 peer=127.0.0.1:49797 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:28:21.367657Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:28:21.374183Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:28:24.044254Z  INFO connection{id=5 peer=127.0.0.1:49801 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:28:24.064019Z  INFO connection{id=5 peer=127.0.0.1:49801 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:28:24.555390Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=6 dirty_rects=6 move_rects=0 clients=0
+2026-12-31T16:28:25.023123Z  INFO connection{id=5 peer=127.0.0.1:49801 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:28:25.218376Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:28:25.222229Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:28:25.237000Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:25.237637Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:25.245524Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:28:25.248602Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:28:26.330214Z  INFO session{id=1}: helper: black first picture was held back held_ms=1087 ended_by=the time limit number=1
+2026-12-31T16:28:26.431704Z  INFO session{id=1}: helper: capture summary publishes=4 rects=4 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:28:27.647344Z  INFO utsushi::os::supervisor: session change event="logon" session=1 console=Some(1)
+2026-12-31T16:28:27.647376Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=1733
+2026-12-31T16:28:27.647383Z  INFO utsushi::os::supervisor: session changed session=1 state=Active signed_in=true protocol=Console previous_state=Connected previous_signed_in=false previous_protocol=Console
+2026-12-31T16:28:27.789895Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:28:27.789929Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:28:27.789936Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-31T16:28:27.794269Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:28:27.796593Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:27.804366Z  INFO session{id=1}: helper: capture recovered desktop=Default number=1
+2026-12-31T16:28:27.805979Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:28:27.846433Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:28:27.901848Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:28:27.901972Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:28:28.362517Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:28:28.366210Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:28:28.372872Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2026-12-31T16:28:28.377067Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:28:34.554301Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=74 dirty_rects=181 move_rects=0 clients=1
+2026-12-31T16:28:36.514670Z  INFO session{id=1}: helper: capture summary publishes=80 rects=206 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:28:44.554980Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=16 dirty_rects=48 move_rects=0 clients=1
+2026-12-31T16:28:46.546226Z  INFO session{id=1}: helper: capture summary publishes=8 rects=21 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:28:54.554257Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:29:04.554970Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=2 dirty_rects=4 move_rects=0 clients=1
+2026-12-31T16:29:06.625447Z  INFO session{id=1}: helper: capture summary publishes=2 rects=4 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:29:09.067926Z  INFO connection{id=5 peer=127.0.0.1:49801 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:29:09.074729Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:29:09.101306Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:29:12.821492Z  INFO connection{id=6 peer=127.0.0.1:49814 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:29:12.848725Z  INFO connection{id=6 peer=127.0.0.1:49814 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:29:13.893058Z  INFO connection{id=6 peer=127.0.0.1:49814 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:29:13.961653Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:29:14.091130Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:29:14.093888Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:29:14.107519Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:14.110793Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:14.119296Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:29:14.119329Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:29:14.555086Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=9 dirty_rects=27 move_rects=0 clients=1
+2026-12-31T16:29:16.707634Z  INFO session{id=1}: helper: capture summary publishes=14 rects=33 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:29:24.554408Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=19 dirty_rects=21 move_rects=0 clients=1
+2026-12-31T16:29:26.750097Z  INFO session{id=1}: helper: capture summary publishes=14 rects=15 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:29:30.147981Z  INFO connection{id=6 peer=127.0.0.1:49814 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:29:30.200032Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:29:30.228003Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:29:33.336283Z  INFO connection{id=7 peer=127.0.0.1:49820 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:29:33.355453Z  INFO connection{id=7 peer=127.0.0.1:49820 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:29:34.331233Z  INFO connection{id=7 peer=127.0.0.1:49820 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:29:34.544005Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:29:34.544943Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:29:34.551652Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:34.553979Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-31T16:29:34.554245Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:34.560984Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:29:34.563410Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:29:36.845695Z  INFO session{id=1}: helper: capture summary publishes=9 rects=9 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:29:44.554243Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=8 dirty_rects=8 move_rects=0 clients=1
+2026-12-31T16:29:45.964438Z  INFO connection{id=7 peer=127.0.0.1:49820 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:29:46.048624Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:29:46.074777Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:29:46.966927Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:29:49.773227Z  INFO connection{id=8 peer=127.0.0.1:49829 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:29:49.792990Z  INFO connection{id=8 peer=127.0.0.1:49829 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:29:50.746994Z  INFO connection{id=8 peer=127.0.0.1:49829 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:29:50.751967Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:29:50.756182Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:50.762061Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:29:50.947453Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:29:50.960880Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:50.970141Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:29:51.065890Z  INFO utsushi::os::supervisor: session change event="lock" session=1 console=Some(1)
+2026-12-31T16:29:51.084530Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:29:51.084557Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:29:51.084565Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-31T16:29:51.253583Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:29:51.404248Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:29:51.404396Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:29:51.405144Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:29:51.408407Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:51.416528Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:29:51.418959Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:51.423129Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2026-12-31T16:29:51.423186Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=1
+2026-12-31T16:29:51.424714Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=0
+2026-12-31T16:29:51.427357Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:29:51.452885Z  INFO session{id=1}: helper: black first picture was held back held_ms=31 ended_by=the next picture number=0
+2026-12-31T16:29:51.666138Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:29:51.666169Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:29:51.666176Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-31T16:29:51.679184Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:29:51.694838Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:51.739354Z  INFO session{id=1}: helper: capture recovered desktop=Default number=1
+2026-12-31T16:29:51.743057Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=true number=1
+2026-12-31T16:29:51.760914Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:29:51.761003Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:29:51.769687Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:29:52.030644Z  INFO session{id=1}: helper: black first picture was held back held_ms=606 ended_by=the next picture number=1
+2026-12-31T16:29:52.120447Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:29:52.140653Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:29:52.147633Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2026-12-31T16:29:52.150792Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:29:54.554607Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=22 dirty_rects=39 move_rects=0 clients=1
+2026-12-31T16:29:56.993826Z  INFO session{id=1}: helper: capture summary publishes=21 rects=38 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:04.553813Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-31T16:30:05.838333Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:30:05.840828Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:30:05.840857Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-31T16:30:05.844478Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:30:05.852693Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:30:05.871681Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:30:05.871736Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:30:05.872568Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:05.890308Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=1
+2026-12-31T16:30:05.892822Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:30:06.116486Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:30:06.119458Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:06.122411Z  INFO session{id=1}: helper: black first picture was held back held_ms=232 ended_by=the next picture number=1
+2026-12-31T16:30:06.126993Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2026-12-31T16:30:06.130111Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:30:07.051140Z  INFO session{id=1}: helper: capture summary publishes=5 rects=6 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:14.553847Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=13 dirty_rects=14 move_rects=0 clients=1
+2026-12-31T16:30:17.105017Z  INFO session{id=1}: helper: capture summary publishes=9 rects=9 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:18.318609Z  INFO connection{id=8 peer=127.0.0.1:49829 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:30:18.346188Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:30:18.371527Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:30:22.408514Z  INFO connection{id=9 peer=127.0.0.1:49831 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:30:22.427887Z  INFO connection{id=9 peer=127.0.0.1:49831 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:30:23.494664Z  INFO connection{id=9 peer=127.0.0.1:49831 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:30:23.687066Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:30:23.690531Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:30:23.703822Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:23.704783Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:23.711642Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=1
+2026-12-31T16:30:23.714740Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:30:24.492823Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:30:24.553938Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=3 dirty_rects=3 move_rects=0 clients=1
+2026-12-31T16:30:24.753134Z  INFO session{id=1}: helper: black first picture was held back held_ms=1044 ended_by=the time limit number=1
+2026-12-31T16:30:25.478008Z  INFO utsushi::os::supervisor: session change event="unlock" session=1 console=Some(1)
+2026-12-31T16:30:25.551357Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:30:25.551490Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:30:25.551514Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-31T16:30:25.566858Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:30:25.573941Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:25.576184Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:30:25.576351Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:30:25.614143Z  INFO session{id=1}: helper: capture recovered desktop=Default number=1
+2026-12-31T16:30:25.616448Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:30:25.643560Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:30:25.857204Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:30:25.862750Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:30:25.869717Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2026-12-31T16:30:25.872882Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:30:27.146295Z  INFO session{id=1}: helper: capture summary publishes=22 rects=74 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:34.554526Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=27 dirty_rects=80 move_rects=0 clients=1
+2026-12-31T16:30:37.192778Z  INFO session{id=1}: helper: capture summary publishes=8 rects=9 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:41.216800Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:30:44.553901Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=4 dirty_rects=5 move_rects=0 clients=1
+2026-12-31T16:30:47.237728Z  INFO session{id=1}: helper: capture summary publishes=4 rects=5 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:30:54.555202Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=1
+2026-12-31T16:30:59.804034Z  INFO connection{id=9 peer=127.0.0.1:49831 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:30:59.908738Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:30:59.921010Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:31:03.366743Z  INFO connection{id=10 peer=127.0.0.1:49833 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:31:03.385850Z  INFO connection{id=10 peer=127.0.0.1:49833 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:31:04.394799Z  INFO connection{id=10 peer=127.0.0.1:49833 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:31:04.399826Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:31:04.403515Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:04.409645Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:31:04.554132Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-31T16:31:04.604403Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:31:04.613598Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:04.623319Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:31:07.310174Z  INFO session{id=1}: helper: capture summary publishes=12 rects=13 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:31:14.554289Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=140 dirty_rects=192 move_rects=0 clients=1
+2026-12-31T16:31:17.316350Z  INFO session{id=1}: helper: capture summary publishes=129 rects=180 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:31:23.924979Z  INFO connection{id=10 peer=127.0.0.1:49833 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:31:23.984918Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:31:24.011741Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:31:24.554005Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-31T16:31:27.429574Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:31:27.531703Z  INFO connection{id=11 peer=127.0.0.1:49835 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:31:27.551409Z  INFO connection{id=11 peer=127.0.0.1:49835 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:31:28.622782Z  INFO connection{id=11 peer=127.0.0.1:49835 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:31:28.869719Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:31:28.871376Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:31:28.873520Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:28.884817Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:31:28.895307Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:28.904420Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:31:29.232472Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:31:29.232506Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:31:29.232514Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2026-12-31T16:31:29.239157Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:31:29.240747Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:31:29.256840Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:29.266116Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=1
+2026-12-31T16:31:29.267921Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=1
+2026-12-31T16:31:29.280451Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::GetFramePointerShape error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:31:29.281505Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:31:29.532104Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:31:29.549552Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:29.556448Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2026-12-31T16:31:29.559794Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:31:34.553941Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=26 dirty_rects=27 move_rects=0 clients=1
+2026-12-31T16:31:37.493873Z  INFO session{id=1}: helper: capture summary publishes=27 rects=28 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:31:44.554987Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=1
+2026-12-31T16:31:44.673999Z  INFO connection{id=11 peer=127.0.0.1:49835 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:31:44.688074Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:31:44.694481Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:31:47.679358Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:31:48.857616Z  INFO connection{id=12 peer=127.0.0.1:49837 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:31:48.877258Z  INFO connection{id=12 peer=127.0.0.1:49837 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:31:49.859129Z  INFO connection{id=12 peer=127.0.0.1:49837 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:31:49.929513Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2026-12-31T16:31:50.057491Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:31:50.060394Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:31:50.079695Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:50.080484Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:31:50.086452Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=1
+2026-12-31T16:31:50.090328Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:31:54.554699Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=11 dirty_rects=12 move_rects=0 clients=1
+2026-12-31T16:31:57.701551Z  INFO session{id=1}: helper: capture summary publishes=10 rects=11 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:02.692001Z  INFO connection{id=12 peer=127.0.0.1:49837 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:32:02.712944Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:32:02.738130Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:32:04.554971Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=0
+2026-12-31T16:32:05.609849Z  INFO connection{id=13 peer=127.0.0.1:49839 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:32:05.628864Z  INFO connection{id=13 peer=127.0.0.1:49839 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:32:06.602546Z  INFO connection{id=13 peer=127.0.0.1:49839 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:32:06.800516Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:32:06.803337Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:32:06.807286Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:06.813835Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=1
+2026-12-31T16:32:06.835221Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:06.844679Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:32:07.710421Z  INFO session{id=1}: helper: capture summary publishes=20 rects=32 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:14.554482Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=27 dirty_rects=40 move_rects=0 clients=1
+2026-12-31T16:32:17.761398Z  INFO session{id=1}: helper: capture summary publishes=8 rects=9 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:18.801767Z  INFO connection{id=13 peer=127.0.0.1:49839 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:32:18.839329Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:32:18.864859Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:32:21.858430Z  INFO connection{id=14 peer=127.0.0.1:57507 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:32:21.879935Z  INFO connection{id=14 peer=127.0.0.1:57507 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:32:22.875255Z  INFO connection{id=14 peer=127.0.0.1:57507 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:32:22.880417Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:32:22.882828Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:22.888761Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=1
+2026-12-31T16:32:23.080606Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:32:23.083863Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:23.093573Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:32:24.554446Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=7 dirty_rects=19 move_rects=0 clients=1
+2026-12-31T16:32:27.800981Z  INFO session{id=1}: helper: capture summary publishes=18 rects=34 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:34.554059Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=13 dirty_rects=17 move_rects=0 clients=1
+2026-12-31T16:32:35.776853Z  INFO connection{id=14 peer=127.0.0.1:57507 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:32:35.909095Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:32:35.934441Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:32:38.031597Z  INFO session{id=1}: helper: capture summary publishes=3 rects=3 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:38.634234Z  INFO connection{id=15 peer=127.0.0.1:57509 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:32:38.654030Z  INFO connection{id=15 peer=127.0.0.1:57509 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:32:39.664302Z  INFO connection{id=15 peer=127.0.0.1:57509 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:32:39.856662Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:32:39.860143Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:32:39.874357Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:39.875618Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:39.882019Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=1
+2026-12-31T16:32:39.884398Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2026-12-31T16:32:43.050377Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=1
+2026-12-31T16:32:43.050483Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:32:43.050496Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2026-12-31T16:32:43.056659Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:32:43.064176Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2026-12-31T16:32:43.064370Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:32:43.064989Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:43.081738Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:32:43.083159Z  INFO session{id=1}: helper: capture recovered desktop=Default number=1
+2026-12-31T16:32:43.084805Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:32:43.345917Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:32:43.350659Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:32:43.357846Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2026-12-31T16:32:43.361028Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:32:44.554622Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=29 dirty_rects=84 move_rects=0 clients=1
+2026-12-31T16:32:48.101950Z  INFO session{id=1}: helper: capture summary publishes=35 rects=90 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:54.554860Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=19 dirty_rects=19 move_rects=0 clients=1
+2026-12-31T16:32:58.143192Z  INFO session{id=1}: helper: capture summary publishes=19 rects=19 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:32:59.556100Z  INFO connection{id=15 peer=127.0.0.1:57509 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:32:59.626852Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:32:59.653054Z  INFO session{id=1}: helper: capture paused number=0
+2026-12-31T16:33:04.554843Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=10 dirty_rects=10 move_rects=0 clients=0
+2026-12-31T16:33:04.915745Z  INFO connection{id=16 peer=127.0.0.1:57511 listener="plain"}: utsushi::net::server: connected
+2026-12-31T16:33:04.935390Z  INFO connection{id=16 peer=127.0.0.1:57511 listener="plain"}: utsushi::net::handshake: client protocol version version=003.008
+2026-12-31T16:33:05.926907Z  INFO connection{id=16 peer=127.0.0.1:57511 listener="plain"}: utsushi::net::handshake: authenticated shared_flag=true
+2026-12-31T16:33:05.995425Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2026-12-31T16:33:06.128691Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=NVIDIA Tesla T4 output=\\.\DISPLAY2 left=0 top=0 width=1280 height=800 rotation=1
+2026-12-31T16:33:06.129785Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY6 left=1280 top=0 width=800 height=600 rotation=1
+2026-12-31T16:33:06.131523Z  INFO session{id=1}: helper: desktop texture width=1280 height=800 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:33:06.135293Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2026-12-31T16:33:06.142309Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2026-12-31T16:33:06.142335Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=1
+2026-12-31T16:33:08.240454Z  INFO session{id=1}: helper: capture summary publishes=27 rects=29 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:33:14.554831Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=36 dirty_rects=38 move_rects=0 clients=1
+2026-12-31T16:33:18.294675Z  INFO session{id=1}: helper: capture summary publishes=19 rects=19 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2026-12-31T16:33:21.716173Z  INFO connection{id=16 peer=127.0.0.1:57511 listener="plain"}: utsushi::net::server: closed
+2026-12-31T16:33:21.759350Z  INFO session{id=1}: helper: capture paused number=1
+2026-12-31T16:33:21.761975Z  INFO session{id=1}: helper: capture paused number=0
