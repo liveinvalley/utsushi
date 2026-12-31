@@ -106,20 +106,43 @@ case ${1:-} in
       "& C:\\setup\\windows1.ps1 -Keyboard $keyboard"
     restart "$instance"
     ssm "$instance" AWS-RunPowerShellScript \
-      "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret) -RdpSecret $(output RdpSecret)"
+      "& C:\\setup\\windows2.ps1 -Bucket $bucket -WindowsSecret $(output WindowsSecret) -VncSecret $(output VncSecret) -RdpSecret $(output RdpSecret) -AdminSecret $(output AdminSecret)"
+    ;;
+  novnc)
+    # noVNC of tools/client-test, on the Linux instance.
+    instance=$(output LinuxInstanceId)
+    online "$instance"
+    ssm "$instance" AWS-RunShellScript \
+      "mkdir -p /opt/novnc" \
+      "echo $(base64 -w0 < ../client-test/novnc/Dockerfile) | base64 -d > /opt/novnc/Dockerfile" \
+      "docker buildx build --load -t novnc:test /opt/novnc > /var/log/build-novnc.log 2>&1 || { tail -n 40 /var/log/build-novnc.log; exit 1; }" \
+      "docker rm -f novnc 2>/dev/null" \
+      "docker run -d --name novnc --restart unless-stopped -e VNC_TARGET=$(output WindowsPrivateIp):5903 -p 127.0.0.1:6080:6080 novnc:test" \
+      "sleep 3" \
+      "curl -fs -o /dev/null -w 'noVNC: HTTP %{http_code}\n' http://127.0.0.1:6080/vnc.html"
+    ;;
+  second-client)
+    # The second client of check 6, from the Linux instance.
+    case ${2:-} in button | cut) ;; *) echo "second-client: button or cut" >&2; exit 2 ;; esac
+    ssm "$(output LinuxInstanceId)" AWS-RunShellScript \
+      "echo $(gzip -9c remote/second-client.py | base64 -w0) | base64 -d | gunzip > /root/second-client.py" \
+      "PATH=\$PATH:/snap/bin python3 /root/second-client.py $2 $(output WindowsPrivateIp) $REGION $(output VncSecret)"
     ;;
   passwords)
-    for s in Guac Windows Rdp Vnc; do
+    for s in Guac Windows Admin Rdp Vnc; do
       printf '%-8s %s\n' "$s" "$(aws secretsmanager get-secret-value --secret-id "$(output ${s}Secret)" --query SecretString --output text)"
     done
     ;;
   forward)
     case ${2:-guacamole} in
       guacamole) keep_forwarding "$(output LinuxInstanceId)" 8080 18080 ;;
-      vnc) keep_forwarding "$(output WindowsInstanceId)" 5900 15900 ;;
+      novnc) keep_forwarding "$(output LinuxInstanceId)" 6080 16080 ;;
+      # The listener without overrides: only there do TigerVNC's Japanese keys go by scan code.
+      vnc) keep_forwarding "$(output WindowsInstanceId)" 5903 15900 ;;
+      vnc-exclusive) keep_forwarding "$(output WindowsInstanceId)" 5902 15902 ;;
       vnc-rdp) keep_forwarding "$(output WindowsInstanceId)" 5901 15901 ;;
       rdp) keep_forwarding "$(output WindowsInstanceId)" 3389 13389 ;;
-      *) echo "forward: guacamole, vnc, vnc-rdp or rdp" >&2; exit 2 ;;
+      *) echo "forward: guacamole, novnc, vnc, vnc-exclusive, vnc-rdp or rdp" >&2; exit 2 ;;
     esac
     ;;
   keyboard)
@@ -147,6 +170,18 @@ case ${1:-} in
       "'now: ' + (Get-ItemProperty $key).SoftwareSASGeneration" \
       "Restart-Service utsushi" "Start-Sleep 3" \
       "Get-Content C:\\ProgramData\\utsushi\\utsushi.log -Tail 40 | Select-String SoftwareSASGeneration | Select-Object -Last 1"
+    ;;
+  debug)
+    # The log at the level debug, which names the lengths of copied texts.
+    key='HKLM:\SYSTEM\CurrentControlSet\Services\utsushi'
+    case ${2:-} in
+      on) change="Set-ItemProperty $key -Name Environment -Value @('UTSUSHI_LOG=debug') -Type MultiString" ;;
+      off) change="Remove-ItemProperty $key -Name Environment -ErrorAction SilentlyContinue" ;;
+      *) echo "debug: on or off" >&2; exit 2 ;;
+    esac
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "$change" "Restart-Service utsushi" \
+      "'environment of the service: ' + (Get-ItemProperty $key).Environment"
     ;;
   probe)
     # $2: utsushi-probe.exe for x64, from the CI artefact utsushi-probe-x64.
@@ -187,7 +222,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | forward [guacamole|vnc|vnc-rdp|rdp] | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

@@ -5,7 +5,10 @@
 param([ValidateSet('us', 'jis')][string]$Keyboard = 'us')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-Install-Language ja-JP | Format-Table | Out-String | Write-Output
+# Not again in a second run, for another build or keyboard.
+if ('ja-JP' -notin (Get-InstalledLanguage).LanguageId) {
+    Install-Language ja-JP | Format-Table | Out-String | Write-Output
+}
 $policies = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 Set-ItemProperty $policies -Name DisableCAD -Value 1 -Type DWord
 Set-ItemProperty $policies -Name dontdisplaylastusername -Value 1 -Type DWord
