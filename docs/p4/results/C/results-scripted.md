@@ -33,5 +33,5 @@ Two clients watched the clipboard in check 10, one with the extended messages an
    | Chrome, password page | `CanIncludeInClipboardHistory` = 0, `CanUploadToCloudClipboard` = 0 |
    | Edge, password page | `Chromium internal source RFH token`, `Chromium internal source URL`: none of the marks |
 
-   So utsushi does what ADR-021 says, and the check expected too much of Edge. Until there is another answer, only `view_only` keeps such a password from the clients. By the instruction, a failure needs a design answer before P5 starts.
+   So utsushi does what ADR-021 says, and the check expected too much of Edge. Only `view_only` keeps such a password from the clients. **The design answer: a known limitation** (Owner, 2026-12-31; ADR-021, consequences), named in [configuration.md](../../../configuration.md#clipboard).
 2. A click while the other client holds the button starts a new selection where it was made: Windows is given the second press too. The button stays down until the last client lets go, as R-1 says.

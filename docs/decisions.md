@@ -554,7 +554,7 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 - Like ADR-016, this relies on a service being able to set UIAccess in a token, which Microsoft does not document. CI covers it: input on the Ctrl+Alt+Del screen, and an unlock by password.
 - **Not measured yet:** the UAC prompt, the sign-in screen, RDP sessions, real graphics cards, and User Account Control turned off. P4 stage 6 does so. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
 - Programs that run as administrator are now at the level of the helper, not below it, and can send messages to its window. Such programs have full control of the machine anyway. For the user's other programs nothing changes.
-- A program that sets no mark cannot be recognised. Against that only `view_only` helps.
+- A program that sets no mark cannot be recognised. Against that only `view_only` helps. **Edge is such a program: a known limitation, accepted by the Owner on 2026-12-31.** Not taken: to look at the URL of the source that Edge puts beside a copied text. That would be a rule for one product, and an update of Edge could end it without notice.
 
 **Alternatives.**
 
