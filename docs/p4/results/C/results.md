@@ -1,7 +1,7 @@
 # P4 input tests, platform C: the checks of the Owner
 
 Machine: EC2 `t3.medium`, Windows Server 2025 Datacenter 24H2, x64, Microsoft Basic Render Driver, 800×600, English display, Microsoft Japanese IME; keyboard first `jis` (type 7, subtype 0, 12 function keys), then `us` (type 4, subtype 0) · date: 2026-12-31 · utsushi from CI run 53037074665 (`main`, edf87fb); the clipboard with Guacamole again with CI run 53049295075 (pull request #86, 22dec59)
-Client device: Windows with a Japanese keyboard, Edge; TigerVNC viewer (version not noted); noVNC 1.7.0; the Microsoft client (`mstsc`)
+Client device: Windows with a Japanese keyboard, Edge; TigerVNC viewer 1.16.2 (as in P2, by the Owner); noVNC 1.7.0; the Microsoft client (`mstsc`)
 Guacamole: guacamole-server 8e9609e1dc15ff847f571a159e44398b59306a1f, guacamole-client b07bd5176e48a133335c2950f3a09e1aefe4150f, libvncclient 0.9.15 (GotXCutTextUTF8: yes), guacamole-remote-ime 0.1.0
 
 The Owner ran the checks and said what was on the screen; the Implementer (an AI coding assistant) led through them and read the log. Checks 1, 6, 7, 9 and 10 are in [results-gpu.md](results-gpu.md) and [results-scripted.md](results-scripted.md).

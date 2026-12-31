@@ -22,7 +22,7 @@ Afterwards the build, the configuration and the state of the machine (stopped) w
 
 ## Second test: the Owner with TigerVNC on Windows
 
-Date: 2026-12-31 · utsushi from CI run 53049295075 (22dec59), keyboard `us` · TigerVNC viewer on Windows (version not noted), through the same tunnel · a new certificate for `localhost`, made in the same way. Times are UTC; the lines are at the end of [the log](utsushi-owner.log).
+Date: 2026-12-31 · utsushi from CI run 53049295075 (22dec59), keyboard `us` · TigerVNC viewer 1.16.2 on Windows (as in P2, by the Owner), through the same tunnel · a new certificate for `localhost`, made in the same way. Times are UTC; the lines are at the end of [the log](utsushi-owner.log).
 
 | # | Test | Time | Seen |
 |---|---|---|---|
@@ -33,6 +33,6 @@ Date: 2026-12-31 · utsushi from CI run 53049295075 (22dec59), keyboard `us` · 
 
 **All passed.**
 
-**Found: 30 s are short for the warning.** TigerVNC shows it *during* the TLS handshake, not after it as ADR-022 (point 7) assumes, and utsushi waits 30 s for TLS. The answer in test 1 came after 29 s. Another connection (23:03:48) ended with `TLS handshake timed out` after 30 s; probably a warning was open, but that was not confirmed. A user who reads longer has to connect again. With the right certificate there is no warning. Proposal: 2 minutes for TLS too. **Open, for the Owner.**
+**Found: 30 s are short for the warning.** TigerVNC shows it *during* the TLS handshake, not after it as ADR-022 (point 7) assumes, and utsushi waits 30 s for TLS. The answer in test 1 came after 29 s. Another connection (23:03:48) ended with `TLS handshake timed out` after 30 s, with the warning left open. A user who reads longer has to connect again. With the right certificate there is no warning. Proposal: 2 minutes for TLS too. **Open, for the Owner.**
 
 Afterwards the listener, the certificate and its key were deleted, the configuration and the log level set back, and the machine stopped.
