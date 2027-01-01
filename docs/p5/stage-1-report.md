@@ -11,7 +11,7 @@ Date: 2027-01-01. Stage 1 has two pull requests; each adds its part here.
 
 ## Result
 
-1. **Guacamole still lists ZRLE and no Tight, with its default settings** (design §17 item 22). So the order of stages 3 and 5 stays. **But a connection can change it:** with the parameter `encodings` set to `tight zrle copyrect raw`, guacd lists Tight first and gives a JPEG quality. JPEG through Guacamole is therefore a matter of one setting, and ADR-024 is wrong where it rules it out.
+1. **Guacamole still lists ZRLE and no Tight, with its default settings** (design §17 item 22). So the order of stages 3 and 5 stays. **But a connection can change it:** with the parameter `encodings` set to `tight zrle copyrect raw`, guacd lists Tight first and gives a JPEG quality. So JPEG through Guacamole needs one setting of the connection. ADR-024 does not know this yet.
 2. **Only TigerVNC asks for the next update while the last one arrives.** noVNC and guacd ask when it is there.
 3. **The conversion of the pixels is the longest step on the server that was measured**: 6.6 ms of a Full HD frame, although the format does not change. The hub's copies take 0.2 to 0.4 ms.
 4. **The round trip limits the rate.** Without any limit of bandwidth, a round trip of 20 ms leaves about 30 updates a second, and 40 ms about 19. On a local network it does not matter.
@@ -35,7 +35,7 @@ Recorded with `rfb-measure record` between the client and utsushi's networking, 
 
 The slow line let 400 Mbit/s through, so an update took about 0.45 s.
 
-- **guacd's parameters `compress-level` and `quality-level` do nothing.** With 1 and 8 it still sent level 3 and no quality. Its source (Apache-2.0) says why: `src/protocols/vnc/vnc.c` sets them after `rfbInitClient`, which has sent the list already. With `encodings=tight …` the quality is 5, whatever is set.
+- **guacd's parameters `compress-level` and `quality-level` do nothing.** With 1 and 8 it still sent level 3 and no quality. Its source (Apache-2.0) says why: `src/protocols/vnc/vnc.c` sets them after `rfbInitClient`, which has sent the list already. With `encodings=tight …` and `quality-level` 8 it sent quality 5.
 - TigerVNC with `-LowColorLevel=2` asks for 8 bits, and lists the quality all the same. So the rule of the instruction, §3.1, is needed: JPEG only with 16 or 32 bits.
 - noVNC lists H.264 before Tight. Nothing follows from it, since utsushi does not offer it.
 - TigerVNC ran from the Debian package on Linux, noVNC in Chromium 156, and guacd without the web application. That one does not speak VNC.
