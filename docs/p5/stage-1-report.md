@@ -5,7 +5,7 @@ Date: 2027-01-01. Stage 1 has two pull requests; each adds its part here.
 | Part | Status |
 |---|---|
 | 1. What the clients do, and where the time goes | **Done** |
-| 2. Specifications | Not started |
+| 2. Specifications | **Done**, for the Owner's approval |
 
 # Part 1: measurements
 
@@ -145,3 +145,34 @@ The processor is the same in both machines, and slow: the same bench took a quar
 ## Costs
 
 The stack ran for less than an hour, of that about half an hour as `g4dn.xlarge`: below 1 USD by the price in the [README](../../tools/p4-ec2/README.md). Afterwards: back to `t3.medium`, the configuration and the log level as before, both instances stopped.
+
+# Part 2: specifications
+
+[specifications.md](specifications.md), version 1.0. Its §1.1 lists the points beyond the instruction that are approved with it.
+
+## Result
+
+1. **The formal text of all properties of §4 is written.** U-1 to U-4, E-3, W-3 and W-4 and the helper's memory already have bodies, and Verus proves them. E-1, E-2, E-4, W-1, W-2 and W-5 have specifications only.
+2. **The open rules are settled by measurement** ([results/encodings.md](results/encodings.md)): the levels of zlib, the kinds of tiles, the rule for JPEG, the pieces.
+3. **The number of colours does not tell text from pictures**, as had been assumed: half of the cells of a page of text with ClearType have more than 256. The rule also looks at neighbours.
+4. **A trap in `miniz_oxide`** was found by the trial of U-4 ([§4.3](specifications.md#43-u-3-and-u-4)). It would have shown as rectangles whose end comes late.
+5. **Open: whether C reaches 30 frames a second.** These measurements are from the devcontainer. By the ratio of the baseline, encoding alone may take 20 to 40 ms on C for a frame of text.
+
+## Changes
+
+- New modules, none in use by the product yet: the table in [specifications §1](specifications.md#1-what-is-fixed-by-approval). `utsushi-rfb` now depends on `utsushi-fb`.
+- `proofs-pending-modules` of `utsushi-fb`: `pieces`, `pointer`, `scale`, `tight`, `zrle`. All other modules are still proved.
+- `rfb-measure trial`, and `content/dense.html`, the hard case for the JPEG rule.
+- ADR-024 has the addition on Guacamole.
+
+## Checks
+
+- `scripts/verify.sh`: no errors. `check-verus-coverage.sh`, `check-proof-escapes.sh`, `cargo deny check`, clippy and `cargo fmt`: clean.
+- Tests of the workspace on Linux: 355 passed, 0 failed.
+- The trial proofs are not empty: `assert(false)` was refused in all five places ([§10](specifications.md#10-the-trial-bodies)).
+
+## Not done
+
+- No figure for the encodings on x64. It needs the stack on EC2, so the Owner's consent: `rfb-measure trial` runs in about a minute there.
+- The JPEG figures come from a throw-away program, since the crate enters the repository only in stage 5.
+- "Like a video" is made up. No real video was tried; stage 7 does it with check 2.

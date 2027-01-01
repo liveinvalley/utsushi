@@ -7,4 +7,5 @@ pub mod keymap;
 pub mod noted;
 pub mod outputs;
 pub mod pending;
+pub mod spare;
 pub mod typing;

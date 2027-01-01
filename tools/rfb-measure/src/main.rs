@@ -9,6 +9,7 @@ mod record;
 mod serve;
 #[cfg(windows)]
 mod show;
+mod trial;
 mod wire;
 
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ const USAGE: &str = "usage:
               [--size 1920x1080] [--rate 60] [--debug]
   rfb-measure show --content <kind> [--size 1920x1080] [--rate 60] [--seconds 60]   (Windows)
   rfb-measure bench
+  rfb-measure trial [--pictures <png>,<png>]
 kinds of content: text, desktop, full, video, still";
 
 type Given = HashMap<String, String>;
@@ -131,6 +133,13 @@ fn run() -> Result<(), String> {
             bench::run();
             Ok(())
         }
+        "trial" => match given.get("pictures") {
+            Some(files) => trial::rule(files),
+            None => {
+                trial::run();
+                Ok(())
+            }
+        },
         _ => return Err(USAGE.into()),
     };
     result.map_err(|e| e.to_string())

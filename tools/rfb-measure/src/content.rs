@@ -43,7 +43,7 @@ pub struct Content {
 }
 
 /// A PNG without transparency as BGRA.
-fn decode(bytes: &[u8]) -> (Vec<u8>, usize, usize) {
+pub fn decode(bytes: &[u8]) -> (Vec<u8>, usize, usize) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .expect("a PNG");
