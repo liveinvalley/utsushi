@@ -2,15 +2,15 @@
 
 Date: 2027-01-01. Branch: `p4/stage-7-review`. Role: Architect.
 
-Input: stage reports 1 to 5, the results of [C](results/C/results.md) ([scripted](results/C/results-scripted.md), [graphics card](results/C/results-gpu.md), [X509Plain](results/C/results-x509plain.md)) with their logs, [specifications.md](specifications.md), and pull requests #88 to #95, which came after stage 6.
+Input: stage reports 1 to 5, the results of [C](results/C/results.md) ([scripted](results/C/results-scripted.md), [graphics card](results/C/results-gpu.md), [X509Plain](results/C/results-x509plain.md)) with their logs, [specifications.md](specifications.md), pull requests #88 to #95, which came after stage 6, and the record of the [security test](security-test.md) (#97).
 Output: [design.md](../design.md) Draft 0.6; [decisions.md](../decisions.md) with ADR-008, ADR-016 and ADR-021 amended and ADR-024 new; the [P5 instruction](../instructions/p5.md).
 
 ## Verdict
 
 **Go for P5**, with two reservations, both taken into the hardware tests of P5:
 
-1. No real client has run against the code of the security fixes (#88 to #95).
-2. Nobody has unlocked a *locked* session through Guacamole itself. Its parts were seen one by one.
+1. The code of the security fixes (#88 to #95) ran on Windows Server 2025 in the security test, but the VNC client was a script. TigerVNC, noVNC and Guacamole have not connected to it.
+2. No record shows a *locked* session being unlocked through Guacamole itself. Its parts were seen one by one.
 
 ## Exit criteria
 
@@ -26,8 +26,8 @@ Output: [design.md](../design.md) Draft 0.6; [decisions.md](../decisions.md) wit
 |---|---|---|
 | Japanese text with the server's IME | Check 4 (`jis`) | Check 2 (`jis`, `us`) |
 | Ctrl+Alt+Del, then sign in at the console | Check 5a | Check 5a |
-| Unlock a locked console that asks for Ctrl+Alt+Del | Check 5b | **Not seen.** Check 1 unlocked by a script that sends keysyms, as Guacamole does, but the record names no Ctrl+Alt+Del there |
-| Unlock a locked RDP session | Check 5c | Not seen |
+| Unlock a locked console that asks for Ctrl+Alt+Del | Check 5b (`unlock` at 21:53:14) | **No record.** In check 5a the screen says "Press Ctrl+Alt+Delete to unlock", but it is the sign-in screen after a sign-out (`logon` at 21:38:13). Guacamole was disconnected at 21:38:41, before the lock at 21:46:31. Check 1 unlocked by a script that sends keysyms, as Guacamole does, but the record names no Ctrl+Alt+Del there |
+| Unlock a locked RDP session | Check 5c | No record |
 
 I count the criterion as met: for the server, Guacamole is a client that sends keysyms, and each part of the way (its Ctrl+Alt+Del, its password at the sign-in screen, keysyms at the lock screen, the process for a locked console) was seen. It takes a minute to see it as a whole, so P5 does.
 
@@ -67,10 +67,10 @@ No difference found.
 | `49c008f` | 1, 6, 7, 9, 10 |
 | `edf87fb` | 2, 3, 4, 5, and 8 with TigerVNC and noVNC |
 | `22dec59` | 8 with Guacamole, 2 MB with TigerVNC, X509Plain on Windows |
-| **`fca257c`, the final code** | **None.** CI only, on both Windows runners |
+| **`fca257c`, the final code** | None of stage 6. The repeat of the [security test](security-test.md), on Windows Server 2025 with a VNC client by script from a second machine: limits, delays, rights of the files, log, and a listener that follows a named user |
 
 - From `49c008f` to `22dec59`, input, capture, Ctrl+Alt+Del and the helper are the same. What changed is the handshake (X509Plain) and the clipboard for clients without *caps*. So nothing of stage 6 is run again.
-- After `22dec59` come about 2,900 new lines, tests included: who gets a place, the time limits, the delays, the rights of the files, the log. **These decide whether a client gets in at all.** The places and the joint delay are proved; that the server acts on them is not. The case to look at is a gateway: guacd opens all its connections from one address.
+- After `22dec59` come about 2,900 new lines, tests included: who gets a place, the time limits, the delays, the rights of the files, the log. **These decide whether a client gets in at all.** The places and the joint delay are proved, and the security test showed the server acting on them: 17 of 17 logins from another machine succeeded during the attacks. Left are the real clients, and above all a gateway: guacd opens all its connections from one address.
 
 ## What the logs of stage 6 add
 
@@ -142,6 +142,7 @@ Raw is 8.3 MB. Of a frame, 33 ms are left at 30 fps. So:
 | TLS has 30 s, and TigerVNC shows its certificate warning in that time | Stays (Owner, 2026-12-31) |
 | While many addresses fail to log in, a new address waits, perhaps too long to get in | Accepted with D-5; it is in [configuration.md](../configuration.md#connections-that-have-not-logged-in) |
 | guacd cuts a text at 262,144 bytes | Not ours; not tried |
+| In the security test, `Set-Clipboard` of PowerShell reported an error in both RDP sessions, although the text was set | Not explained. P5, stage 2, looks whether utsushi has a part in it |
 
 ## Design §17 after this review
 
@@ -173,7 +174,7 @@ Merging this pull request approves the recommended way of each.
 
 ## Not reviewed
 
-- The security tests themselves and their tools; only what the ADRs and the pull requests say of them.
+- The programs and steps of the security test, which are not in the repository; only its [record](security-test.md).
 - Whether the approved formal text says what the words say: judged in each stage, and not again here.
 - The Windows code beyond `os/launch.rs`, `os/sas.rs` and the sink; the configuration and the rights of the files.
 - The raw logs beyond the searches named above.
