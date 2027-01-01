@@ -342,6 +342,7 @@ One per session.
 - Failed authentication: per-source increasing delay, not hard lock-out (a gateway such as guacd concentrates many users behind one address). Addresses listed in `trusted_sources` are exempt.
 - No screen data, input or clipboard before authentication succeeds (proved).
 - Passwords in the configuration file are replaced on first load by a value encrypted with DPAPI **in the LocalSystem user scope** (not machine scope). The file is writable by Administrators and SYSTEM only.
+- The service checks that when it starts, and does not start otherwise: the owner and the access list of the configuration file, of each password file and private key, and of the folder of each ([configuration.md](configuration.md), ADR-022). Nobody else may read a password file or a private key.
 - No named kernel objects between service and helper. Every process the service starts gets an explicit list of the handles it inherits, or none; that includes the Ctrl+Alt+Del process of §12.3, which runs with the user's token.
 - The installer adds firewall rules for the Domain and Private profiles only.
 - Disconnecting the last client does not lock the workstation.

@@ -31,6 +31,7 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{PWSTR, w};
 
+use super::rights;
 use super::sas;
 use super::supervisor::{Notice, WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
@@ -233,6 +234,10 @@ fn serve_until_stopped(
         version = env!("CARGO_PKG_VERSION"),
         "utsushi service starting"
     );
+    // Never a reason not to start: the log is what tells of the others.
+    if let Some(warning) = rights::log_warning(&options.log) {
+        warn!("{warning}");
+    }
     let listeners = config::listeners(&options.listeners)?;
     for warning in config::warnings(&listeners) {
         warn!("{warning}");
