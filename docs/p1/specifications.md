@@ -48,6 +48,7 @@ Why the "not fixed" column cannot weaken a property:
 | `utsushi-rfb` | `src/handshake/authenticated.rs` | `Authenticated` (H-3) |
 | `utsushi-rfb` | `src/server.rs` | Server-message writers, each taking `&Authenticated` (H-3) |
 | `utsushi-rfb` | `src/failure.rs` | `FailureTracker` with D-1 to D-3 |
+| `utsushi-rfb` | `src/places.rs` | `Places` with P-1 to P-4 |
 | `utsushi-rfb` | `src/des.rs` | The trusted DES wrapper (§4.3) |
 | `utsushi-rfb` | `src/serialize.rs`, `src/parse.rs`, `src/properties.rs` | P-5: the `ensures` of `ClientMessage::serialize` and the P-5 `ensures` of `parse_client_message` (Verus); the property test |
 
@@ -229,6 +230,15 @@ With `buf = serialize(m)` and the configuration that enables type 255, the two g
 **D-2** (`FailureTracker::record_failure`, `ensures` marked D-2). For every `later >= now`, `not_before_spec(times(s), later)` after the call is at least what it was before. `not_before_spec` is the latest failure time plus `delay_ms` of the number of failures that still count at `later` (0 if none counts). *Added:* unless `s` is trusted, the new failure counts at `now`; a trusted source is not recorded. Without this, a tracker that records nothing would satisfy D-2.
 
 **D-3** (`ensures` marked D-3 on `record_failure`, `record_success`; `new` ensures 0). `source_count()`, the number of entries the tracker keeps in memory, never exceeds `MAX_SOURCES` (4096). Reading-only operations take `&self`.
+
+**P-1 to P-4** (`utsushi-rfb/src/places.rs`: `places_step`, `within_limits`, and the proofs named below; approved by the Owner, 2027-01-01, after the security review, in which 8 connections that never authenticated held every place of a listener). `Places` holds the number of clients, and the connections that have not authenticated in the order they came, each with its source; a trusted source has none. The server calls `arrive`, `authenticated`, `pending_left` and `client_left`.
+
+- **P-1** (`p1_clients_keep_their_places`): *whatever connections that have not authenticated do, the clients and their number stay the same.* Formal text: over a run of `Arrive` and `PendingLeft` calls, `clients` and `max_clients` do not change.
+- **P-2** (`p2_a_new_connection_is_let_in`): *while a place for a client is free, a new connection is let in*, never refused.
+- **P-3** (`p3_limits`): *after every call at most `PENDING` (64) connections are pending, and at most `PENDING_PER_SOURCE` (8) of one source that is not trusted*; and the clients are at most `max_clients`.
+- **P-4** (`p4_closed_only_to_make_room`): *a pending connection is closed for a new one only if it is the oldest of the new one's source, of which 8 are pending, or the oldest of all, with all 64 places taken.* In words, with P-3 and the order of the list: only after 8 newer connections of its own source (the new one among them), or after 64 newer ones, of which no source that is not trusted has more than 8. The count of different sources in that last sentence is arithmetic in words, not a proof.
+
+What they do not say: that the server closes the connection that `arrive` names, tells every end, and gives each connection the right source (`net/server.rs` and `net/pending.rs`, not verified); how long a handshake may take; and nothing of a trusted source, which can take all 64 places.
 
 **§4.3** (`des.rs`). `des_encrypt_spec` is an uninterpreted `spec fn`: the proofs know only that it is a function of key and block. The wrapper `des_encrypt` has `#[verifier::external_body]` and ensures that its result equals `des_encrypt_spec(key, block)`. `des.rs` is the only file in `verification-allowlist.txt`.
 
