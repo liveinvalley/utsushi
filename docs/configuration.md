@@ -126,6 +126,7 @@ Somebody who can reach a listener can open connections without the password. So 
 - Such connections never take one of the `max_clients` places. Each listener has 64 places for them.
 - One address has 8 of these at most; one more closes its oldest. All of `127.0.0.0/8` counts as one address, and so does an IPv6 `/64`. Addresses in `trusted_sources` have no such limit.
 - If all 64 are taken, a new connection closes the oldest one that has not logged in.
+- After a failed login, the next one from the same address waits: 1 s, 2 s, 4 s and so on, up to 30 s. Here too `127.0.0.0/8` and an IPv6 `/64` count as one address, and those in `trusted_sources` never wait. Many different addresses can still try one password each without waiting: use a password of 8 random bytes or more with `"vnc"`, and a longer one with `"x509plain"`.
 - A client has 30 s in all to send its protocol version (with `x509plain`: to choose the security type, and 30 s more for TLS), and then 2 minutes in all to log in. The delay after failed logins is not counted.
 - With `x509plain`, one address starts 30 connections in 10 s at most; further ones are closed at once.
 

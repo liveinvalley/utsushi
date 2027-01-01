@@ -81,8 +81,9 @@ impl ServerConfig {
     }
 }
 
-/// The failure-tracker key of an address. IPv4 is mapped into IPv6, so a
-/// client counts as one source whichever way it connects.
+/// An address as the key of a source. IPv4 is mapped into IPv6, so a client
+/// counts as one source whichever way it connects. [`Shared::source`] gives the
+/// source that a connection counts for.
 pub(crate) fn source_of(ip: IpAddr) -> Source {
     let v6 = match ip {
         IpAddr::V4(v4) => v4.to_ipv6_mapped(),
@@ -157,6 +158,28 @@ impl Shared {
 
     fn gates(&self) -> MutexGuard<'_, HashMap<u128, Arc<tokio::sync::Mutex<()>>>> {
         self.gates.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whose guesses a connection from `ip` counts as (D-4). A trusted address
+    /// is a source by itself. Every other one stands for the addresses that
+    /// one machine has without asking anybody (`pending::group_of`): in the
+    /// security review of 2027-01-01, 200 addresses of `127.0.0.0/8` made 200
+    /// guesses without a delay.
+    pub(crate) fn source(&self, ip: IpAddr) -> Source {
+        let exact = source_of(ip);
+        if self.trusted.contains(&exact) {
+            return exact;
+        }
+        // The key of a group is an address of it. If that one is trusted, the
+        // others must not be: they take another, and the address itself only
+        // if that is trusted too.
+        [
+            Source(pending::group_of(ip)),
+            Source(pending::last_of_group(ip)),
+        ]
+        .into_iter()
+        .find(|key| !self.trusted.contains(key))
+        .unwrap_or(exact)
     }
 
     fn seats(&self) -> MutexGuard<'_, Seats> {
