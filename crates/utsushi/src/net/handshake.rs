@@ -18,12 +18,7 @@ use utsushi_rfb::handshake::x509plain::{
 use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Status};
 
 use super::security::X509Plain;
-use super::server::{HANDSHAKE_READ_TIMEOUT, Shared, source_of};
-
-/// How long a client may take inside TLS until the handshake ends. The viewer
-/// may show the certificate first, and then ask for the user name and the
-/// password.
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
+use super::server::{LOGIN_TIMEOUT, OPENING_TIMEOUT, Shared, source_of};
 
 /// How long the end of a TLS connection may take.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -70,8 +65,17 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     // result of one guess is recorded before the next connection of the same
     // source gets its turn.
     let mut guess = None;
+    // For all the reads of a part, not for each: a client that sends a byte now
+    // and then gets no more time.
+    let mut end = Instant::now() + OPENING_TIMEOUT;
     loop {
-        if !read_more(stream, &mut input, HANDSHAKE_READ_TIMEOUT).await? {
+        if !read_more(
+            stream,
+            &mut input,
+            end.saturating_duration_since(Instant::now()),
+        )
+        .await?
+        {
             return Ok(None);
         }
         if !version_logged && input.len() >= 12 {
@@ -93,6 +97,9 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         // delay comes before the first of it.
         if guess.is_none() && !step.output.is_empty() {
             guess = Some(shared.guess(source).await);
+            // The delay is not counted, and the viewer asks for the password
+            // only when it has the challenge.
+            end = Instant::now() + LOGIN_TIMEOUT;
         }
         if failed {
             if let Some(guess) = &mut guess {
@@ -135,7 +142,7 @@ pub(crate) async fn run_x509plain<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(None);
     };
     let acceptor = TlsAcceptor::from(Arc::clone(&security.tls));
-    let mut stream = match timeout(HANDSHAKE_READ_TIMEOUT, acceptor.accept(stream)).await {
+    let mut stream = match timeout(OPENING_TIMEOUT, acceptor.accept(stream)).await {
         Ok(Ok(stream)) => stream,
         // For example a client that does not trust the certificate.
         Ok(Err(e)) => {
@@ -232,8 +239,15 @@ async fn open<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<O
     stream.write_all(&version).await?;
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_OPENING_INPUT);
     let mut version_logged = false;
+    let end = Instant::now() + OPENING_TIMEOUT;
     loop {
-        if !read_more(stream, &mut input, HANDSHAKE_READ_TIMEOUT).await? {
+        if !read_more(
+            stream,
+            &mut input,
+            end.saturating_duration_since(Instant::now()),
+        )
+        .await?
+        {
             return Ok(None);
         }
         if !version_logged && input.len() >= 12 {
@@ -320,6 +334,64 @@ mod tests {
         assert!(result.is_err(), "the answer was not sent");
         let (entered, _) = shared.enter(source_of(ip));
         assert!(matches!(entered, Entered::NotBefore(_)), "{entered:?}");
+    }
+
+    /// The security test A3: one byte every 25 s kept a place for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_sends_a_byte_now_and_then_gets_no_more_time() {
+        let config = ServerConfig::new(vnc());
+        let shared = Arc::new(Shared::new(config, Arc::new(Nowhere)));
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let (mut server, mut client) = tokio::io::duplex(64);
+        let slow = async {
+            for byte in b"RFB 003.008\n" {
+                tokio::time::sleep(Duration::from_secs(25)).await;
+                if client.write_all(&[*byte]).await.is_err() {
+                    break;
+                }
+            }
+            client
+        };
+        let start = Instant::now();
+        let ended = async {
+            let result = run(&shared, b"secret12", &mut server, ip).await;
+            (result, start.elapsed())
+        };
+        let ((result, after), _client) = tokio::join!(ended, slow);
+        assert!(matches!(result, Ok(None)), "timed out");
+        assert_eq!(after, OPENING_TIMEOUT);
+    }
+
+    /// A viewer asks for the password when it has the challenge: the time for
+    /// the answer starts then, and is longer.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_to_log_in_starts_with_the_challenge() {
+        let config = ServerConfig::new(vnc());
+        let shared = Arc::new(Shared::new(config, Arc::new(Nowhere)));
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let (mut server, mut client) = tokio::io::duplex(64);
+        let start = Instant::now();
+        let thinks = async {
+            let mut version = [0u8; 12];
+            client.read_exact(&mut version).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            client.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut types = [0u8; 2];
+            client.read_exact(&mut types).await.unwrap();
+            client.write_all(&[2]).await.unwrap();
+            let mut challenge = [0u8; 16];
+            client.read_exact(&mut challenge).await.unwrap();
+            // Longer than the time for the opening, and then never.
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            client
+        };
+        let ended = async {
+            let result = run(&shared, b"secret12", &mut server, ip).await;
+            (result, start.elapsed())
+        };
+        let ((result, after), _client) = tokio::join!(ended, thinks);
+        assert!(matches!(result, Ok(None)), "timed out");
+        assert_eq!(after, Duration::from_secs(20) + LOGIN_TIMEOUT);
     }
 
     /// While one connection may guess, no other of its source gets a turn. One

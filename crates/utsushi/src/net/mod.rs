@@ -10,6 +10,7 @@ mod connection;
 mod handshake;
 mod hub;
 mod input;
+mod pending;
 mod seat;
 mod security;
 mod server;
@@ -17,7 +18,8 @@ mod source;
 
 pub use hub::FrameHub;
 pub use input::{ConnectionId, ConnectionIds, InputSink};
+pub use pending::{PENDING, PENDING_PER_SOURCE};
 pub use seat::{Bound, INITIAL_SIZE, Screen};
 pub use security::{Security, X509Plain};
-pub use server::{DEFAULT_MAX_CLIENTS, HANDSHAKE_READ_TIMEOUT, ServerConfig, serve};
+pub use server::{DEFAULT_MAX_CLIENTS, LOGIN_TIMEOUT, OPENING_TIMEOUT, ServerConfig, serve};
 pub use source::{CursorShape, FrameSource, MAX_FRAME_DIMENSION, SourceEvent};

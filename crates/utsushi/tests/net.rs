@@ -453,6 +453,69 @@ async fn clients_beyond_the_limit_are_refused() {
     assert!(ok, "the freed place is usable");
 }
 
+/// A connection that has read the server's version and sends nothing.
+async fn idle(addr: std::net::SocketAddr) -> TcpStream {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut version = [0u8; 12];
+    s.read_exact(&mut version).await.unwrap();
+    s
+}
+
+/// True if the server has closed the connection.
+async fn is_closed(s: &mut TcpStream) -> bool {
+    let mut b = [0u8; 1];
+    matches!(
+        tokio::time::timeout(Duration::from_millis(300), s.read(&mut b)).await,
+        Ok(Ok(0)) | Ok(Err(_))
+    )
+}
+
+/// The security test A3: connections that never authenticate held every place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_that_do_not_authenticate_take_no_place_of_a_client() {
+    let (ctl, source) = Controller::new(8, 8, 31);
+    let mut cfg = config();
+    cfg.max_clients = 2;
+    let (addr, _) = start(cfg, FrameHub::spawn(source).unwrap()).await;
+    let per_source = utsushi::net::PENDING_PER_SOURCE;
+    let mut idle_ones = Vec::new();
+    for _ in 0..per_source {
+        idle_ones.push(idle(addr).await);
+    }
+    // Both places for clients are free all the same.
+    let _a = ready_client(addr, &ctl, FORMATS[0], &[RAW]).await;
+    let _b = ready_client(addr, &ctl, FORMATS[1], &[RAW]).await;
+
+    // The source was at its limit, so the first handshake above closed its
+    // oldest, and only that one: the client then left the ones that wait.
+    assert!(
+        is_closed(&mut idle_ones[0]).await,
+        "the oldest of the source"
+    );
+    for open in idle_ones.iter_mut().skip(1) {
+        assert!(!is_closed(open).await, "still in its handshake");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trusted_source_keeps_its_unauthenticated_connections() {
+    let (_ctl, source) = Controller::new(8, 8, 32);
+    let mut cfg = config();
+    cfg.trusted_sources = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    let (addr, _) = start(cfg, FrameHub::spawn(source).unwrap()).await;
+    let mut idle_ones = Vec::new();
+    for _ in 0..utsushi::net::PENDING_PER_SOURCE + 4 {
+        idle_ones.push(idle(addr).await);
+    }
+    assert!(!is_closed(&mut idle_ones[0]).await);
+    // Beyond the places of the listener, the oldest goes.
+    for _ in idle_ones.len()..utsushi::net::PENDING + 1 {
+        idle_ones.push(idle(addr).await);
+    }
+    assert!(is_closed(&mut idle_ones[0]).await);
+    assert!(!is_closed(&mut idle_ones[1]).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invalid_messages_close_the_connection() {
     let (ctl, source) = Controller::new(8, 8, 15);
