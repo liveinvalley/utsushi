@@ -338,7 +338,7 @@ Reason: in P1 stage 2 the approved Kani harness for F-3 did not fit in 10 GB of 
 
 ## ADR-016: Ctrl+Alt+Del through a short-lived process in the target session
 
-Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the process gets four protections. Amended 2026-12-30 after a test: a fifth one.
+Status: Accepted (2026-12-10). Amended 2026-12-29 after the security review: the process gets four protections. Amended 2026-12-30 after a test: a fifth one. Amended 2027-01-01: the tests in RDP sessions, and the risk that remains.
 
 **Context.** The design assumed that `SendSAS` called by the service while impersonating a token of the target session reaches that session. P0 tested eleven ways to call it on the console (CI, A, B, C) and three in RDP sessions (B, C):
 
@@ -390,6 +390,10 @@ The resident helper now gets the descriptor of protection 1 as well. Before, it 
 - **Lint** (`clippy.toml`): the calls that start a process, resume a thread or close the clipboard are refused elsewhere, unless the place gives a reason.
 
 The helper is checked in the same way, but for the default list and the policies, which it does not have; for it the types enforce the order, not the proof. Not read back: the start without a console and the error mode. **None of this finds an attack that nobody has thought of.** The tests by attacks are repeated by hand when the way of starting changes, or after a large update of Windows.
+
+**Amendment (2027-01-01), after the same tests in RDP sessions.** On Windows Server 2025, with an RDP session of a standard user and one of an administrator before elevation, and from the console user against the RDP session and back: opens with each of 14 rights, threads, injection, tokens, hooks, messages, the take-over of a thread from a program with the level and the flag of the process, and the redirection of `C:` were tried against the process of decision 1 and the resident helper. All were refused or had no effect, 3 of 3 times where it depends on timing, while each control (an unprotected program, or a build from before the protection) was taken. Ctrl+Alt+Del in the unlocked RDP session worked 3 of 3 times. Not measured: a locked RDP session, Windows 11, the Microsoft RDP client.
+
+**The risk that remains**, confirmed by the test: a DLL signed by Microsoft that the user puts in the place of the expected one is loaded (done with a genuine `sas.dll` in a folder of the user; Ctrl+Alt+Del then still worked). So the process is as safe as every DLL that Microsoft has ever signed: one with a flaw that can be reached while it is loaded would run with the UIAccess flag and the raised level, for the short life of the process. Nothing is changed for it: the only stricter policy that Windows offers here would have to be given by a signature that utsushi does not have, and the process takes no input that such a DLL could be fed with. To be looked at again if the helper is ever signed (P6).
 
 **Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
 
