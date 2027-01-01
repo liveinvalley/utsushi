@@ -740,7 +740,19 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
 1. A connection may have **two** encodings at once, the second only if a processor is free.
 2. **ZRLE: C.** It is the only way to have more than one at once. Small updates grow by up to 36%, which is 0.2 KB for 100×20 pixels.
 3. **Tight: A for now**, with JPEG beside it. The formal text, the encoder and the `Outbox` take the stream and the reset for each rectangle, and all of A to E are proved and tested there. Which one is used is decided in one function, `need` in `sending.rs`.
-4. **Which of B and E Tight gets is open.** Both halve the time here. It is to be measured on C under load. E has no order to keep between threads, and nothing that limits it to four; B needs no threshold between small and large.
+4. **Which of B and E Tight gets is open.** Both halve the time here. E has no order to keep between threads, and nothing that limits it to four; B needs no threshold between small and large.
+
+   **Measured on C** (2027-01-01, [all output](p5/results/C/tight.md)): updates a second for one client, every pixel, `g4dn.xlarge` with 4 processors, the mean of two runs:
+
+   | | At once | `text` | `desktop` | `full` | `video` |
+   |---|---|---|---|---|---|
+   | A | 1 | 31.3 | 33.6 | 17.3 | 10.6 |
+   | B | 2 | 43.1 | 47.7 | 25.8 | 16.4 |
+   | | 3 | 52.6 | 55.6 | 31.6 | 18.6 |
+   | E | 2 | 44.0 | 47.9 | 26.4 | 16.1 |
+   | | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
+
+   B and E are equally fast. With three clients at once all ways give the same. **Recommended: E, with three at once.** It is as fast as B, a thread needs no state for large updates, and small ones stay as small as with A. "Large" can simply mean an update of more than one piece, as in the measurement. The Owner has not decided yet.
 
 **Consequences.** Until point 4 is decided, a client that lists Tight first gets large changes more slowly than one with ZRLE. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
 
@@ -749,5 +761,5 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
 | Alternative | Why not |
 |---|---|
 | The tiles on one thread, zlib on another | At most 14% less time on C, where two threads that each do both take about 40% less ([measured](p5/specifications.md#45-sending-while-encoding-and-more-threads)) |
-| Three encodings at once | Faster still, but C has four processors, and the capture and other connections need them. To be measured with point 4 |
+| Three encodings at once | Not chosen for lack of a measurement on C. There it gives 13 to 22% more updates than two, and costs other connections nothing in all; their slowest updates take longer. Recommended with point 4 |
 | ZRLE with history for small updates, and alone for large ones | A packer cannot go on after data that it has not seen: the client's history is then another one |

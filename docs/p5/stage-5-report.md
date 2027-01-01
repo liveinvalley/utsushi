@@ -4,7 +4,7 @@ Date: 2027-01-01. Branch: `p5/stage-5-tight`. Role: Implementer.
 
 ## Status
 
-All checks pass in the container ([below](#checks)); CI runs on the pull request. **Nothing of this stage has been measured on Windows or on C.**
+All checks pass in the container ([below](#checks)); CI runs on the pull request. Measured on C after the merge ([below](#measured-on-platform-c)).
 
 ## Done
 
@@ -28,6 +28,33 @@ Asked for by the Owner on 2027-01-01; the merge accepts the wording. [Specificat
 | `Stream`, `Streams` | Hold the packers | Replaced by `pack`, `Ticket` and `Done` |
 
 Raw gains by it too: two strips may be converted at once.
+
+## Measured on platform C
+
+After the merge of pull request 103, with the Owner's approval. `g4dn.xlarge`, 4 processors, console 1920×1080, every pixel changes 60 times a second, the client on a second machine; it reads everything and draws nothing. Updates a second, the mean of two runs of 5 s. All output and how it was measured: [results/C/tight.md](results/C/tight.md).
+
+| | At once | `text` | `desktop` | `full` | `video` |
+|---|---|---|---|---|---|
+| ZRLE | 1 | 30.2 | 35.3 | 16.0 | 9.8 |
+| **ZRLE, the product** | 2 | 42.7 | 47.1 | 24.9 | 15.0 |
+| ZRLE | 3 | 48.7 | 54.1 | 29.4 | 16.9 |
+| **Tight A, the product** | 1 | 31.3 | 33.6 | 17.3 | 10.6 |
+| Tight B | 2 | 43.1 | 47.7 | 25.8 | 16.4 |
+| | 3 | 52.6 | 55.6 | 31.6 | 18.6 |
+| Tight E | 2 | 44.0 | 47.9 | 26.4 | 16.1 |
+| | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
+| **Tight A with JPEG, the product** | 2 | 23.3 | 24.6 | 12.7 | 16.8 |
+| Tight E with JPEG | 2 | 29.1 | 29.6 | 15.6 | 16.3 |
+| | 3 | 31.9 | 30.9 | 15.8 | 17.5 |
+
+- **Two encodings at once give ZRLE 33 to 56% more updates.** With a client that also draws, as in stage 3, `text` has 39.0 instead of 28.4 to 28.7, and `full` 20.7 instead of 15.3. So `full` with ZRLE still misses the 25 of the instruction, §0, when the client draws one rectangle after the other.
+- **B and E are equally fast**; the two runs of one way differ as much. Both have 38 to 55% more updates than A with two at once, and 61 to 83% more with three.
+- **Three at once bring another 13 to 22%** over two for ZRLE, Tight B and Tight E.
+- **With three clients it makes no difference**, neither better nor worse: the updates of all clients together differ by at most 6% between one, two and three at once, for ZRLE as for Tight. The processors are probably all busy then; that was not measured. The slowest updates of a client take longer, though: in `full` 95% arrive within 93 to 118 ms instead of 82 to 95.
+- **JPEG slows everything down but `video`.** The server looks for pictures in the whole frame before it sends anything: 13 ms for `text`, 20 ms for `full` and `video`. In `text` there is no picture at all, and a client that allows JPEG gets 29 updates instead of 44 (E, two at once). For `video` the rate is that of E without JPEG, and above that of A, with a twentieth of the bytes.
+- No picture of ZRLE or Tight without JPEG differed from its reference (`text` and `full`, with the ways A, B and E).
+
+Costs: the stack ran for about 33 minutes, about 8 of them lost to a failed sign-in; below 1 USD. Afterwards: programs, configuration, display adapter and log level as before, `t3.medium`, both instances stopped.
 
 ## Measured in the devcontainer
 
@@ -87,6 +114,6 @@ JPEG is unpacked by `zune-jpeg`, and zlib by `zlib-rs` or the other half of `min
 
 ## Next
 
-1. **Recommended: measure on C** with ZRLE, Tight and JPEG, and with B and E for Tight, before one of them is chosen (ADR-025, point 4). That starts the EC2 stack, which costs money.
-2. **For a later decision: JPEG on fast lines.** The search for pictures can be spread over threads as the encoding is.
+1. **For the Owner: way E for Tight, and three encodings at once** ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams), point 4). Recommended by the measurements on C. Three at once change approved text.
+2. **For the Owner: look for pictures piece by piece**, on the threads that encode, instead of in the whole frame first. That would take the 13 to 20 ms away from the beginning of every large update. How much it gains is not measured.
 3. Stage 6, the test procedure.
