@@ -159,7 +159,7 @@ pub struct Rates(HashMap<u128, (u64, u32)>);
 impl Rates {
     /// Counts one arrival of `group` at `now_ms`, a time that never goes back.
     /// `false`: it is over [`RATE`] for its window.
-    pub fn admit(&mut self, group: u128, now_ms: u64) -> bool {
+    pub fn counted(&mut self, group: u128, now_ms: u64) -> bool {
         let fresh = |start: u64| now_ms.saturating_sub(start) < RATE_WINDOW_MS;
         if let Some((start, count)) = self.0.get_mut(&group)
             && fresh(*start)
@@ -294,22 +294,22 @@ mod tests {
     fn the_rate_counts_each_source_in_its_window() {
         let mut rates = Rates::default();
         for _ in 0..RATE {
-            assert!(rates.admit(1, 0));
+            assert!(rates.counted(1, 0));
         }
-        assert!(!rates.admit(1, RATE_WINDOW_MS - 1));
-        assert!(rates.admit(2, RATE_WINDOW_MS - 1));
-        assert!(rates.admit(1, RATE_WINDOW_MS));
+        assert!(!rates.counted(1, RATE_WINDOW_MS - 1));
+        assert!(rates.counted(2, RATE_WINDOW_MS - 1));
+        assert!(rates.counted(1, RATE_WINDOW_MS));
     }
 
     #[test]
     fn the_rate_remembers_a_bounded_number_of_sources() {
         let mut rates = Rates::default();
         for group in 0..2 * RATE_SOURCES as u128 {
-            assert!(rates.admit(group, 0));
+            assert!(rates.counted(group, 0));
         }
         assert_eq!(rates.0.len(), RATE_SOURCES);
         // The old ones are forgotten when the room is needed.
-        assert!(rates.admit(u128::MAX, RATE_WINDOW_MS));
+        assert!(rates.counted(u128::MAX, RATE_WINDOW_MS));
         assert_eq!(rates.0.len(), 1);
     }
 

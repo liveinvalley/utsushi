@@ -174,7 +174,7 @@ impl Shared {
         let group = pending::limited(ip, &self.config.trusted_sources);
         let mut seats = self.seats();
         if let (Some(group), Security::X509Plain(_)) = (group, &self.config.security)
-            && !seats.rates.admit(group, self.now_ms())
+            && !seats.rates.counted(group, self.now_ms())
         {
             return Err("too many connections from its source");
         }
