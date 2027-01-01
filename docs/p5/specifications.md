@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.3 (2027-01-01). Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.4 (2027-01-01). Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -137,7 +137,7 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
        │
        ├─▶ next_header ─▶ Outbox::lend ─▶ thread that encodes ─▶ Outbox::take_back ─┐
        │                                                                           │
-       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 3 held ◀──────────┘
+       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 6 held ◀──────────┘
                     reads the client's messages all the time
 ```
 
@@ -175,7 +175,7 @@ That the bytes are valid zlib is not in it; tests unpack them. Every limit is ou
 
 What was written are the first items of the log, and the slots have the rest. It holds after every operation, also while several rectangles are in work (`lemma_answered`: what comes for one changes nothing about those after it). There is no operation that drops a rectangle: one that was encoded is written, or the connection ends. If a packer fails, no rectangle comes back, and the connection ends.
 
-**U-3** is `Outbox::bounded`: three rectangles (two before version 1.2) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
+**U-3** is `Outbox::bounded`: six rectangles (two before version 1.2, three before version 1.4) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
 
 **A finding for stage 3:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
 
@@ -209,9 +209,10 @@ Asked by the Owner on 2027-01-01. Measured on C: the time until a reader has the
 - It takes changes to text that is approved here: the promise of `Pack` about one stream, `Outbox::lend`, which gives the streams to one thread, and "one encoding at a time for each connection" in the instruction §3.4.
 - C has 4 processors, and the capture and the other connections need them too. In these measurements they were idle.
 
-**Versions 1.2 and 1.3, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
+**Versions 1.2 to 1.4, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
 
 - **A connection may have three encodings at once** (`AT_ONCE` in `sending.rs`; two in version 1.2). The second and the third begin only if a processor is free at that moment, under the limit of §8 for all connections together. So it never makes another connection wait for its turn longer than one piece.
+- **It may hold six encoded rectangles** (`MAX_HELD`; version 1.4), twice as many as are in work. With JPEG the pieces differ much in size, and small ones that are done wait for a large one before them. With room for three only, the threads waited too ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)).
 - **ZRLE:** the first piece of a connection begins the stream, and every other one is packed apart. None of them can use history, also in small updates: one that did would point into what its packer has not seen.
 - **Tight, way E:** in a large update each piece without JPEG begins stream 1 anew, so they are in work at once. In a small one they go on with stream 0, one at a time, and use its history. An update is large if its pieces without JPEG have more than 2048×64 pixels together, the most of one piece. JPEG needs no stream. If the encoder refuses a picture, the piece begins stream 3 anew. In version 1.2 all went through stream 0.
 - **`need` in `sending.rs` is the one place that decides this.** `Outbox::lend` takes any of the ways of ADR-025, in any order, and resets a stream where that is needed. So another way is a change of `need` alone.

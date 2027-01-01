@@ -696,7 +696,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 
 ## ADR-025: Several encodings at once, and the zlib streams
 
-Status: Accepted (Owner, 2027-01-01). First with two encodings at once and way A for Tight (pull request 103); after the measurement on C, three at once and way E.
+Status: Accepted (Owner, 2027-01-01). First with two encodings at once and way A for Tight (pull request 103); after the measurement on C, three at once and way E; then room for six encoded rectangles.
 
 **Context.** Until P5 stage 4 a connection had one encoding at a time, and that was what limited the picture rate on C ([P5 stage 3 report](p5/stage-3-report.md#measured-on-platform-c)). zlib stands in the way of more: what it packs refers to up to 32 KB of what went through the same stream before, so the next piece has to wait for the last one.
 
@@ -753,8 +753,9 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
    | | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
 
    B and E are equally fast. With three clients at once all ways give the same. So E costs no speed, a thread needs no state for large updates, and small ones stay as small as with A. In this measurement "large" was an update of more than one piece.
+5. **A connection may hold six encoded rectangles**, twice as many as are in work (first three). Rectangles are written in their order. With JPEG `full` has about 90 of them instead of 17, and of very different sizes: small ones that were done filled the three places behind a large one, and the threads had nothing to do. On C six places give 27% more updates of `full` with JPEG. Sixteen gain hardly more in the devcontainer ([measured](p5/results/C/held.md)).
 
-**Consequences.** One connection may keep all encoding threads busy on a machine with four processors, if nobody else wants them. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
+**Consequences.** One connection may keep all encoding threads busy on a machine with four processors, if nobody else wants them. A connection holds up to six encoded rectangles instead of two, 12 MiB at most instead of 4 (point 5). The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
 
 **Alternatives.**
 

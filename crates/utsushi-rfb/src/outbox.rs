@@ -26,9 +26,11 @@ use utsushi_fb::rect::*;
 use utsushi_fb::tight::{MIN_PACKED, Parts};
 use vstd::prelude::*;
 
-/// The most rectangles that are encoded and not written, those in work included.
+/// The most rectangles that are encoded and not written, those in work included. More
+/// than are encoded at once: pieces differ in size, and the small ones that are done wait
+/// for a large one before them. Without room for more the threads would wait too.
 #[verus_verify]
-pub const MAX_HELD: usize = 3;
+pub const MAX_HELD: usize = 6;
 
 /// The most bytes of a rectangle with its header: the pixels of Raw (F-9), or the
 /// shape of a pointer, which is not sent if it is longer.
@@ -986,20 +988,22 @@ mod tests {
         let same = noise(&mut seed, 30_000);
         let mut data = vec![same.clone(), same.clone(), vec![7; MAX_ZRLE], same, vec![1]];
         data.extend([12, 1000, MAX_ZRLE, 70_000, 16 * 1024, 1, 0].map(|n| noise(&mut seed, n)));
-        for (round, three) in data.chunks(3).enumerate() {
-            let mut done: Vec<_> = three
+        // Some at a time, then as many as there is room for.
+        let rounds = data.chunks(3).chain(data.chunks(MAX_HELD));
+        for (round, some) in rounds.enumerate() {
+            let mut done: Vec<_> = some
                 .iter()
                 .map(|plain| {
                     let ticket = outbox.lend(Need::Zrle, 1).unwrap();
                     ticket.zrle(header(ENCODING_ZRLE, 2048, 64), plain).unwrap()
                 })
                 .collect();
-            assert!(three.len() < MAX_HELD || outbox.lend(Need::Nothing, 1).is_none());
-            done.rotate_left(round % three.len());
+            assert!(some.len() < MAX_HELD || outbox.lend(Need::Nothing, 1).is_none());
+            done.rotate_left(round % some.len());
             for d in done {
                 outbox.take_back(d);
             }
-            for plain in three {
+            for plain in some {
                 let bytes = outbox.first().unwrap();
                 assert!(bytes.len() <= MAX_RECTANGLE);
                 let n = u32::from_be_bytes(bytes[12..16].try_into().unwrap());

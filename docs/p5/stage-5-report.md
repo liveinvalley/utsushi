@@ -43,7 +43,7 @@ Asked for by the Owner on 2027-01-01; the merge accepts the wording. [Specificat
 | What | Before | Now |
 |---|---|---|
 | Encodings at once for a connection | 1 | 3 (2 in pull request 103), all but the first only if a processor is free |
-| Encoded rectangles held (U-3) | 2 | 3 |
+| Encoded rectangles held (U-3) | 2 | 3; since version 1.4 [6](results/C/held.md) |
 | `Pack` | One kind of packer | Also one that begins apart |
 | U-4 | What a packer has given, in order | The same, and parts that stand alone, and resets |
 | `tight::reads`, `tight_ok` | Stream 0, no reset | All four streams, any reset |
