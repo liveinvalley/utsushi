@@ -1,0 +1,147 @@
+//! Measures utsushi as a VNC client, and records what other clients do (P5
+//! instruction, stage 1). README.md has the commands. Never shipped.
+
+mod bench;
+mod client;
+mod content;
+mod decode;
+mod record;
+mod serve;
+#[cfg(windows)]
+mod show;
+mod wire;
+
+use std::collections::HashMap;
+use std::process::ExitCode;
+use std::time::Duration;
+
+const USAGE: &str = "usage:
+  rfb-measure client --address <host:port> --password-file <file> --encoding raw|zrle|tight|jpeg
+              [--seconds 10] [--ahead] [--rtt-ms 0] [--content <kind>] [--save <png>]
+  rfb-measure record --listen <ip:port> --to <host:port> [--mbit <rate>]
+  rfb-measure serve --listen <ip:port> --password-file <file> --content <kind>
+              [--size 1920x1080] [--rate 60] [--debug]
+  rfb-measure show --content <kind> [--size 1920x1080] [--rate 60] [--seconds 60]   (Windows)
+  rfb-measure bench
+kinds of content: text, desktop, full, video, still";
+
+type Given = HashMap<String, String>;
+
+fn options(args: impl Iterator<Item = String>) -> Result<Given, String> {
+    let mut given = Given::new();
+    let mut args = args;
+    while let Some(a) = args.next() {
+        let key = a.strip_prefix("--").ok_or(format!("unexpected: {a}"))?;
+        let value = if ["ahead", "debug"].contains(&key) {
+            String::new()
+        } else {
+            args.next().ok_or(format!("--{key} needs a value"))?
+        };
+        given.insert(key.into(), value);
+    }
+    Ok(given)
+}
+
+fn number(given: &Given, key: &str, default: f64) -> Result<f64, String> {
+    given.get(key).map_or(Ok(default), |v| {
+        v.parse().map_err(|_| format!("--{key}: not a number"))
+    })
+}
+
+fn size(given: &Given) -> Result<(u32, u32), String> {
+    let size = given.get("size").map_or("1920x1080", String::as_str);
+    let parts = size.split_once('x');
+    parts
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .ok_or("--size: like 1920x1080".into())
+}
+
+fn needed(given: &Given, key: &str) -> Result<String, String> {
+    given.get(key).cloned().ok_or(format!("--{key} is missing"))
+}
+
+fn password(given: &Given) -> Result<Vec<u8>, String> {
+    let text = std::fs::read_to_string(needed(given, "password-file")?)
+        .map_err(|e| format!("--password-file: {e}"))?;
+    Ok(text.trim_end().as_bytes().to_vec())
+}
+
+/// The encoding asked for, and what goes with it in every case.
+fn encodings(name: &str) -> Result<Vec<i32>, String> {
+    let mut list = match name {
+        "raw" => vec![],
+        "zrle" => vec![wire::ZRLE],
+        "tight" => vec![wire::TIGHT],
+        // JPEG quality 8 of 9, as TigerVNC asks for.
+        "jpeg" => vec![wire::TIGHT, -24],
+        _ => return Err(format!("--encoding: {name}")),
+    };
+    list.extend([wire::COPY_RECT, wire::RAW, wire::DESKTOP_SIZE, wire::CURSOR]);
+    Ok(list)
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let command = args.next().ok_or(USAGE)?;
+    let given = options(args)?;
+    let result = match command.as_str() {
+        "client" => client::run(&client::Options {
+            address: needed(&given, "address")?,
+            password: password(&given)?,
+            encodings: encodings(&needed(&given, "encoding")?)?,
+            seconds: number(&given, "seconds", 10.0)?,
+            ahead: given.contains_key("ahead"),
+            rtt: Duration::from_secs_f64(number(&given, "rtt-ms", 0.0)? / 1e3),
+            content: given.get("content").cloned(),
+            save: given.get("save").cloned(),
+        }),
+        "record" => record::run(&record::Options {
+            listen: needed(&given, "listen")?,
+            to: needed(&given, "to")?,
+            bits_per_second: match number(&given, "mbit", 0.0)? {
+                0.0 => None,
+                n => Some(n * 1e6),
+            },
+        }),
+        "serve" => {
+            let (width, height) = size(&given)?;
+            let kind = needed(&given, "content")?;
+            let content = content::Content::new(&kind, width as usize, height as usize);
+            let level = if given.contains_key("debug") {
+                tracing_subscriber::filter::LevelFilter::DEBUG
+            } else {
+                tracing_subscriber::filter::LevelFilter::INFO
+            };
+            tracing_subscriber::fmt().with_max_level(level).init();
+            serve::run(
+                &needed(&given, "listen")?,
+                password(&given)?,
+                content.ok_or(USAGE)?,
+                number(&given, "rate", 60.0)?,
+            )
+        }
+        #[cfg(windows)]
+        "show" => show::run(
+            &needed(&given, "content")?,
+            size(&given)?,
+            number(&given, "rate", 60.0)?,
+            number(&given, "seconds", 60.0)?,
+        ),
+        "bench" => {
+            bench::run();
+            Ok(())
+        }
+        _ => return Err(USAGE.into()),
+    };
+    result.map_err(|e| e.to_string())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

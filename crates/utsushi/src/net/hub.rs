@@ -13,6 +13,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Instant;
 
 use tokio::sync::Notify;
 use tracing::{Span, debug, info, warn};
@@ -146,11 +147,13 @@ impl FrameHub {
     /// the places in it, and `picture` says whether it is a picture.
     fn apply(&self, frame: &FrameRef<'_>, outputs: Vec<Rect>, event: SourceEvent, picture: bool) {
         let mut state = self.lock();
+        let start = Instant::now();
         state.picture = picture;
         match event {
             SourceEvent::Frame { moves, dirty } => {
                 // A copy of another size than the source's would mean that
                 // the source changed its size without saying so.
+                let held = Arc::strong_count(&state.frame) > 1;
                 if cropped(frame.size()) != state.frame.size()
                     || !Arc::make_mut(&mut state.frame).apply(frame, &moves, &dirty)
                 {
@@ -162,7 +165,13 @@ impl FrameHub {
                     Self::resize(&mut state, frame, outputs);
                     return;
                 }
-                debug!(moves = moves.len(), dirty = dirty.len(), "frame");
+                debug!(
+                    moves = moves.len(),
+                    dirty = dirty.len(),
+                    held,
+                    us = start.elapsed().as_micros(),
+                    "frame"
+                );
                 self.stats.frames.fetch_add(1, Ordering::Relaxed);
                 self.stats
                     .dirty_rects

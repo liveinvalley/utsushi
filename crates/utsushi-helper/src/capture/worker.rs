@@ -222,6 +222,7 @@ impl<O: Sink> Worker<'_, O> {
                     rotation: duplication.rotation,
                     picture,
                 };
+                self.out.took(captured.waiting, captured.reading);
                 let black = self.out.draw(shot, first)?;
                 if first {
                     // Design §17 item 8. If it is black, it is held back, and

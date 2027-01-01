@@ -23,7 +23,7 @@ npm ci
 ./run.sh debug on           # the log at the level debug; "debug off": as before. Both restart utsushi
 ./run.sh second-client button|cut   # the second client of check 6 of docs/p4/input-test-procedure.md
 ./run.sh probe <utsushi-probe.exe>   # installs the probe and its service (CI artefact utsushi-probe-x64)
-./run.sh rdp                # an RDP session of the user "rdptester", by FreeRDP on the Linux instance
+./run.sh rdp [1920x1080]    # an RDP session of the user "rdptester", by FreeRDP on the Linux instance
 ./run.sh rdp-end
 ./run.sh log
 ./run.sh save-log <file>    # the whole log
@@ -52,3 +52,19 @@ npx cdk diff -c windowsType=g4dn.xlarge   # only InstanceType may change
 - **Installing the driver accepts the [NVIDIA GRID Cloud EULA](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nvidia-GRID-driver.html).**
 - **The disk of 30 GB is too small for the driver.** `gpu-driver` wants about 7 GB free. Enlarge the volume first, with `aws ec2 modify-volume --size 50` and `Resize-Partition` on Windows; not in the CDK app, where another size could replace the instance. A volume cannot be made smaller again.
 - Windows shows the sign-in screen and the prompts on the first screen, that of the Microsoft Basic Display Adapter. To have them on the card, disable that adapter (`Disable-PnpDevice`). **Enable it again before `./run.sh deploy`**: `t3.medium` has no other.
+
+## Measuring the speed (P5)
+
+With [rfb-measure](../rfb-measure/README.md), cross-built by `scripts/xbuild.sh`:
+
+```
+./run.sh measure-install <folder>   # utsushi.exe, utsushi-helper.exe and rfb-measure.exe; sets the log to debug
+./run.sh measure text raw           # tester has to be signed in at the console
+./run.sh measure text raw 1920x1080 rdptester   # after "./run.sh rdp 1920x1080"
+./run.sh measure-remote raw [5901]  # at once afterwards: the same content, from the Linux instance
+```
+
+- The console of `t3.medium` has no size but 800×600: give `800x600`, or use the RDP session.
+- With a graphics card, disable the Basic Display Adapter and give the listener `plain` the line `monitor = "primary"`. Otherwise it shows a second, empty screen too.
+- `measure-remote` needs `/root/rfb-measure`, built for `x86_64-unknown-linux-gnu`, and the VNC password in `/root/vncpw`. Delete the password afterwards.
+- `./run.sh debug off` sets the log back.

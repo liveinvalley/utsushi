@@ -7,7 +7,7 @@
 //! section has its first publish, the last picture stays.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, error, info, trace, warn};
 use utsushi_fb::frame::FrameRef;
@@ -306,7 +306,12 @@ impl<H: Helpers> FrameSource for SectionSource<H> {
                 continue;
             };
             let event = match link.wait(WAIT) {
-                Wake::Frame => self.on_frame(),
+                Wake::Frame => {
+                    let start = Instant::now();
+                    let event = self.on_frame();
+                    debug!(us = start.elapsed().as_micros(), "section read");
+                    event
+                }
                 Wake::Message(m) => self.on_message(m),
                 Wake::Text(Ok(text)) => {
                     self.sink.copied(text);

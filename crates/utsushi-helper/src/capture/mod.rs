@@ -82,6 +82,10 @@ pub trait Sink {
     /// back for a while (P3 instruction §3.6).
     fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt>;
 
+    /// How long it took to read the picture that [`Self::draw`] gets next, and how
+    /// much of it was the wait until its pixels were in memory.
+    fn took(&mut self, waiting: Duration, reading: Duration);
+
     fn cursor(&mut self, shape: CursorShape);
 
     /// The pointer's place on the output, and whether it is seen there.

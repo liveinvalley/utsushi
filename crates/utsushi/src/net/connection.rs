@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
@@ -508,6 +509,7 @@ impl Connection<'_> {
 
     /// The FramebufferUpdate to send now, or `None` if nothing is pending.
     fn update(&mut self) -> Result<Option<Vec<u8>>, Close> {
+        let start = Instant::now();
         let (shared, cursor) = (self.shared, self.encodings.cursor);
         let (frame, part, cursor, mut update) = loop {
             self.refresh();
@@ -617,6 +619,7 @@ impl Connection<'_> {
             moves = update.moves.len(),
             rects = update.damage.len(),
             bytes = out.len(),
+            us = start.elapsed().as_micros(),
             "update"
         );
         Ok(Some(out))

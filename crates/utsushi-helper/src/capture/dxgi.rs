@@ -1,6 +1,7 @@
 //! Desktop duplication of one output (design §7.1).
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 use utsushi::net::CursorShape;
@@ -118,6 +119,10 @@ pub struct Captured {
     /// Pointer position on the output and visibility, if it changed.
     pub position: Option<(i32, i32, bool)>,
     pub shape: Option<CursorShape>,
+    /// From the arrival of the frame until its pixels could be read.
+    pub waiting: Duration,
+    /// From the arrival of the frame until its pixels had been read.
+    pub reading: Duration,
 }
 
 /// One duplication of one output. The order of the calls, and what is copied
@@ -202,6 +207,8 @@ impl Duplication {
                 mapped: None,
                 position: Cell::new(None),
                 shape: RefCell::new(None),
+                arrived: Cell::new(None),
+                waited: Cell::new(Duration::ZERO),
                 error: Cell::new(None),
             }),
         })
@@ -217,6 +224,8 @@ impl Duplication {
                 picture,
                 position: os.position.take(),
                 shape: os.shape.take(),
+                waiting: os.waited.take(),
+                reading: os.arrived.get().map_or(Duration::ZERO, |t| t.elapsed()),
             }),
             // Without a failed call: the check of the pitch (finding F25).
             Err(e) => Err(os.error.take().unwrap_or(ApiError {
@@ -249,6 +258,10 @@ struct WinDuplication {
     /// What the last frame said about the pointer.
     position: Cell<Option<(i32, i32, bool)>>,
     shape: RefCell<Option<CursorShape>>,
+    /// When the last frame came.
+    arrived: Cell<Option<Instant>>,
+    /// How long it then took until `map` had returned.
+    waited: Cell<Duration>,
     /// The error of the call that failed last, for the log.
     error: Cell<Option<ApiError>>,
 }
@@ -438,6 +451,7 @@ impl DuplicationOs for WinDuplication {
         self.error.set(None);
         self.position.set(None);
         self.shape.replace(None);
+        self.arrived.set(None);
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         // SAFETY: the out pointers are valid for the call.
@@ -449,6 +463,7 @@ impl DuplicationOs for WinDuplication {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             r => self.noted(r.api("IDXGIOutputDuplication::AcquireNextFrame"))?,
         }
+        self.arrived.set(Some(Instant::now()));
         // The pointer fields are valid only if this time is set.
         if info.LastMouseUpdateTime != 0 {
             let p = &info.PointerPosition;
@@ -551,6 +566,9 @@ impl DuplicationOs for WinDuplication {
     fn map(&mut self) -> Result<u32, CaptureError> {
         let mapped = self.noted(self.map_staging())?;
         self.mapped = Some(mapped);
+        let arrived = self.arrived.get();
+        self.waited
+            .set(arrived.map_or(Duration::ZERO, |t| t.elapsed()));
         Ok(mapped.1)
     }
 

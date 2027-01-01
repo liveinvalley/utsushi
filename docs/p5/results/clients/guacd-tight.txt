@@ -1,0 +1,39 @@
+       0.0 - connected
+       0.2 C version RFB 003.008
+       9.7 C ClientInit shared=1
+      10.0 C SetPixelFormat bits=32 depth=24 big_endian=0 true_colour=1 max=255,255,255 shift=16,8,0
+      10.1 C SetEncodings Tight, ZRLE, CopyRect, Raw, compression 3, JPEG quality 5, XCursor, Cursor, PointerPos, -131072, DesktopSize, ExtendedDesktopSize, LastRect, -131071, -131070, -131069, xvp, QEMU Extended Key Event, Extended Clipboard
+      10.1 C request incremental=0 1920x1080+0+0 unanswered=0 update_arriving=false
+      30.5 S update bytes=8294464 ms=7.8: QEMU Extended Key Event x1, Raw x4
+      31.9 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+      72.5 S update bytes=8294452 ms=21.1: Raw x4
+      72.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+      93.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+      93.0 S update bytes=8294452 ms=5.7: Raw x4
+     108.7 S update bytes=8294452 ms=3.3: Raw x4
+     108.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     135.1 S update bytes=8294452 ms=12.6: Raw x4
+     135.3 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     160.6 S update bytes=8294452 ms=9.2: Raw x4
+     162.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     192.1 S update bytes=8294452 ms=19.4: Raw x4
+     192.6 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     203.5 S update bytes=8294452 ms=2.9: Raw x4
+     203.9 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     227.4 S update bytes=8294452 ms=16.2: Raw x4
+     227.9 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     238.4 S update bytes=8294452 ms=2.7: Raw x4
+     238.5 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     255.1 S update bytes=8294452 ms=9.3: Raw x4
+     255.2 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     281.4 S update bytes=8294452 ms=15.4: Raw x4
+     281.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     293.4 S update bytes=8294452 ms=4.5: Raw x4
+     294.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     312.2 S update bytes=8294452 ms=10.0: Raw x4
+     315.6 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     336.9 S update bytes=8294452 ms=13.5: Raw x4
+     337.3 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+           ... 325 lines left out
+    4013.5 - client side ended: Connection reset by peer (os error 104)
+    4013.5 - closed: requests=178 not_incremental=1 before_the_last_had_arrived=1 updates=177

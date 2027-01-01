@@ -1,0 +1,318 @@
+//! The measuring client.
+
+use std::fs;
+use std::io::{self, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use utsushi_rfb::des::des_encrypt;
+
+use crate::content::{Content, Stamp, now_ms, stamp};
+use crate::decode::Canvas;
+use crate::wire::{self, PixelSize, invalid, read, u16_at, u32_at};
+
+pub struct Options {
+    pub address: String,
+    pub password: Vec<u8>,
+    /// What SetEncodings lists.
+    pub encodings: Vec<i32>,
+    pub seconds: f64,
+    /// Asks for the next update as soon as the last one begins to arrive, and
+    /// not only once it is there.
+    pub ahead: bool,
+    /// Waits so long before each request, as a longer way to the server would.
+    pub rtt: Duration,
+    /// Compares each picture with this content.
+    pub content: Option<String>,
+    /// Writes the last picture there, as a PNG.
+    pub save: Option<String>,
+}
+
+/// Counts the bytes that arrive.
+struct Counted<R>(R, u64);
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(b)?;
+        self.1 += n as u64;
+        Ok(n)
+    }
+}
+
+fn login(r: &mut impl Read, w: &mut impl Write, password: &[u8]) -> io::Result<(usize, usize)> {
+    read(r, 12)?;
+    w.write_all(b"RFB 003.008\n")?;
+    let n = read(r, 1)?[0];
+    let types = read(r, n.into())?;
+    if types.contains(&2) {
+        w.write_all(&[2])?;
+        let mut key = [0; 8];
+        for (k, p) in key.iter_mut().zip(password) {
+            *k = p.reverse_bits();
+        }
+        let challenge = read(r, 16)?;
+        let blocks = challenge.as_chunks::<8>().0;
+        let answer: Vec<u8> = blocks.iter().flat_map(|b| des_encrypt(&key, b)).collect();
+        w.write_all(&answer)?;
+    } else if types.contains(&1) {
+        w.write_all(&[1])?;
+    } else {
+        return Err(invalid(format!("security types {types:?}")));
+    }
+    if u32_at(&read(r, 4)?, 0) != 0 {
+        return Err(invalid("the login failed"));
+    }
+    w.write_all(&[1])?;
+    let init = read(r, 24)?;
+    read(r, u32_at(&init, 20) as usize)?;
+    Ok((u16_at(&init, 0), u16_at(&init, 2)))
+}
+
+fn request(incremental: bool, canvas: &Canvas) -> Vec<u8> {
+    let mut m = vec![3, u8::from(incremental), 0, 0, 0, 0];
+    m.extend((canvas.width as u16).to_be_bytes());
+    m.extend((canvas.height as u16).to_be_bytes());
+    m
+}
+
+/// Sends each message `delay` after the time it is given with, while the client
+/// reads on.
+fn sender(mut w: TcpStream, delay: Duration) -> Sender<(Instant, Vec<u8>)> {
+    let (give, take) = channel::<(Instant, Vec<u8>)>();
+    thread::spawn(move || {
+        for (given, m) in take {
+            thread::sleep((given + delay).saturating_duration_since(Instant::now()));
+            if w.write_all(&m).is_err() {
+                return;
+            }
+        }
+    });
+    give
+}
+
+/// Milliseconds: the median, the 95th percentile and the largest.
+fn spread(values: &mut [f64]) -> String {
+    if values.is_empty() {
+        return "-".into();
+    }
+    values.sort_by(f64::total_cmp);
+    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
+    format!("{:.1}/{:.1}/{:.1}", at(0.5), at(0.95), at(1.0))
+}
+
+/// Which rows of `got` are not those of the frame, and whether they are those of a
+/// frame shortly before or after it: then the screen was seen half drawn.
+fn differing(c: &Content, s: Stamp, want: &[u8], got: &[u8]) -> String {
+    let row = c.width * 4;
+    let same = |a: &[u8], b: &[u8]| {
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        a.iter().zip(b).all(|(a, b)| a[..3] == b[..3])
+    };
+    let rows = |want: &[u8]| -> Vec<usize> {
+        let pairs = want.chunks_exact(row).zip(got.chunks_exact(row));
+        let pairs = pairs.enumerate();
+        pairs
+            .filter(|(_, (a, b))| !same(a, b))
+            .map(|(y, _)| y)
+            .collect()
+    };
+    let off = rows(want);
+    let mut text = format!(
+        "frame {}: {} rows differ, {:?} to {:?}",
+        s.number,
+        off.len(),
+        off.first(),
+        off.last()
+    );
+    let mut other = vec![0; want.len()];
+    for d in [-2i32, -1, 1, 2] {
+        let number = s.number.wrapping_add_signed(d);
+        c.draw(Stamp { number, ..s }, &mut other);
+        let still = rows(&other);
+        let found = off.iter().filter(|y| still.binary_search(y).is_err());
+        text += &format!("; {} as in {d:+}", found.count());
+    }
+    text
+}
+
+pub fn run(o: &Options) -> io::Result<()> {
+    let stream = TcpStream::connect(&o.address)?;
+    stream.set_nodelay(true)?;
+    let mut w = stream.try_clone()?;
+    let mut r = Counted(BufReader::with_capacity(1 << 18, stream), 0);
+    let (width, height) = login(&mut r, &mut w, &o.password)?;
+    let mut canvas = Canvas::new(width, height);
+
+    // BGRA in memory.
+    let format = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0];
+    w.write_all(&[&[0; 4][..], &format].concat())?;
+    let mut m = vec![2, 0];
+    m.extend((o.encodings.len() as u16).to_be_bytes());
+    m.extend(o.encodings.iter().flat_map(|e| e.to_be_bytes()));
+    w.write_all(&m)?;
+    let pixel = PixelSize::of(&format);
+
+    let mut reference: Option<(Content, Vec<u8>)> = None;
+    let (mut waits, mut arrivals, mut draws, mut ages) = (vec![], vec![], vec![], vec![]);
+    let (mut updates, mut pictures, mut last) = (0u32, 0u32, None);
+    let mut first = None;
+    let (mut rects, mut wrong, mut worst, mut off, mut compared) = (0usize, 0u32, 0u8, 0u64, 0u64);
+    // The first update, which is a whole frame, is not counted.
+    let mut from = None;
+    let send = sender(w, o.rtt);
+    let ask = |incremental, canvas: &Canvas| {
+        // If the connection has ended, the next read says so.
+        let _ = send.send((Instant::now(), request(incremental, canvas)));
+    };
+    ask(false, &canvas);
+    let mut asked = Instant::now();
+    loop {
+        let kind = read(&mut r, 1)?[0];
+        match kind {
+            0 => {}
+            2 => continue,
+            3 => {
+                let n = u32_at(&read(&mut r, 7)?, 3) as i32;
+                read(&mut r, n.unsigned_abs() as usize)?;
+                continue;
+            }
+            n => return Err(invalid(format!("server message {n}"))),
+        }
+        let count = u16_at(&read(&mut r, 3)?, 1);
+        let begun = Instant::now();
+        waits.push((begun - asked).as_secs_f64() * 1e3);
+        if o.ahead {
+            ask(true, &canvas);
+            asked = Instant::now();
+        }
+        let mut drawing = Duration::ZERO;
+        for _ in 0..count {
+            let Some((header, body)) = wire::read_rectangle(&mut r, pixel)? else {
+                break;
+            };
+            let start = Instant::now();
+            canvas.draw(header, &body)?;
+            drawing += start.elapsed();
+            rects += 1;
+        }
+        arrivals.push(begun.elapsed().as_secs_f64() * 1e3);
+        draws.push(drawing.as_secs_f64() * 1e3);
+        updates += 1;
+        if let Some(s) = stamp(&canvas.pixels, canvas.width) {
+            if last != Some(s.number) {
+                pictures += 1;
+                ages.push(f64::from(now_ms().wrapping_sub(s.ms) as i32));
+            }
+            last = Some(s.number);
+            if from.is_some() {
+                first.get_or_insert(s.number);
+            }
+            if let Some(kind) = &o.content {
+                let (c, want) = match &mut reference {
+                    Some(r) if (r.0.width, r.0.height) == (canvas.width, canvas.height) => r,
+                    r => {
+                        let c = Content::new(kind, canvas.width, canvas.height)
+                            .ok_or_else(|| invalid("no such content"))?;
+                        let bytes = c.bytes();
+                        r.insert((c, vec![0; bytes]))
+                    }
+                };
+                c.draw(s, want);
+                // The fourth byte of a pixel means nothing.
+                let differs = |a: &[u8], b: &[u8]| a[..3] != b[..3];
+                if *want != canvas.pixels
+                    && want
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(canvas.pixels.as_chunks::<4>().0)
+                        .any(|(a, b)| differs(a, b))
+                {
+                    wrong += 1;
+                    if from.is_some() && wrong <= 8 {
+                        println!("{}", differing(c, s, want, &canvas.pixels));
+                    }
+                    for (a, b) in want
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(canvas.pixels.as_chunks::<4>().0)
+                    {
+                        for i in 0..3 {
+                            let d = a[i].abs_diff(b[i]);
+                            worst = worst.max(d);
+                            off += u64::from(d);
+                        }
+                    }
+                    compared += (want.len() / 4 * 3) as u64;
+                }
+            }
+        } else if o.content.is_some() {
+            wrong += 1;
+        }
+        let start = *from.get_or_insert_with(|| {
+            (updates, pictures, rects) = (0, 0, 0);
+            // The first picture may be from before the content was there: without a
+            // client, nothing is captured.
+            (wrong, worst, off, compared) = (0, 0, 0, 0);
+            for v in [&mut waits, &mut arrivals, &mut draws, &mut ages] {
+                v.clear();
+            }
+            r.1 = 0;
+            Instant::now()
+        });
+        let passed = start.elapsed().as_secs_f64();
+        if passed >= o.seconds {
+            let (n, mb) = (f64::from(updates.max(1)), r.1 as f64 / 1e6);
+            println!(
+                "{}x{} seconds={passed:.1} updates/s={:.1} pictures/s={:.1} of {} rects/update={:.1} \
+                 KB/update={:.0} Mbit/s={:.0}",
+                canvas.width,
+                canvas.height,
+                f64::from(updates) / passed,
+                f64::from(pictures) / passed,
+                // What the content has drawn.
+                match (first, last) {
+                    (Some(a), Some(b)) => format!("{:.1}", f64::from(b.wrapping_sub(a)) / passed),
+                    _ => "?".into(),
+                },
+                rects as f64 / n,
+                mb * 1e3 / n,
+                mb * 8.0 / passed
+            );
+            println!(
+                "ms, median/95 %/most: request to answer {}, arrival {}, of it drawing {}, age of \
+                 the picture {}",
+                spread(&mut waits),
+                spread(&mut arrivals),
+                spread(&mut draws),
+                spread(&mut ages)
+            );
+            if o.content.is_some() {
+                let mean = off as f64 / compared.max(1) as f64;
+                println!("pictures that differ={wrong} most={worst} mean of those={mean:.2}");
+            }
+            break;
+        }
+        if !o.ahead {
+            ask(true, &canvas);
+            asked = Instant::now();
+        }
+    }
+    if let Some(path) = &o.save {
+        let file = fs::File::create(path)?;
+        let mut png = png::Encoder::new(file, canvas.width as u32, canvas.height as u32);
+        png.set_color(png::ColorType::Rgb);
+        let rgb: Vec<u8> = canvas
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[2], p[1], p[0]])
+            .collect();
+        png.write_header()?.write_image_data(&rgb)?;
+    }
+    Ok(())
+}
