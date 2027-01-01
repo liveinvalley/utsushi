@@ -404,10 +404,10 @@ pub fn jpeg_rectangle<J: Jpeg>(
             &&& forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@)
         },
 {
-    let rgb = tight::rgb(frame, r);
+    let pixels = tight::frame_pixels(frame, r);
     let mut picture: Vec<u8> = Vec::new();
     // The header, the control byte and the length take at most 16 bytes.
-    if !jpeg.encode(&rgb, h.width, h.height, quality, MAX_RECTANGLE - 16, &mut picture) {
+    if !jpeg.encode(&pixels, h.width, h.height, quality, MAX_RECTANGLE - 16, &mut picture) {
         return None;
     }
     let mut out: Vec<u8> = Vec::with_capacity(16 + picture.len());

@@ -59,7 +59,7 @@ Later, without a change of approved text:
 
 And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib-rs` packs the encodings](results/zlib-rs.md), and what does not shrink is stored ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings), specifications version 1.5). `miniz_oxide` still unpacks what clients send.
 
-Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), the first of two steps. It has `unsafe` code, which `jpeg-encoder` as built before had not.
+Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), in two steps: first the library, then the pixels go to it as they are in the frame (specifications version 1.6). It has `unsafe` code, which `jpeg-encoder` as built before had not.
 
 ## Measured on platform C
 

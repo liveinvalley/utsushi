@@ -709,12 +709,12 @@ proptest! {
         let frame = FrameRef::new(&pixels, size, stride).expect("complete");
         let r = Rect::new(x, y, w, h);
         let parts = tight::encode(&frame, r, &valid, stream, reset);
-        let (mut expected, mut red_green_blue) = (Vec::new(), Vec::new());
+        let (mut expected, mut as_in_the_frame) = (Vec::new(), Vec::new());
         for py in y..y + h {
             for px in x..x + w {
                 let i = py as usize * stride + 4 * px as usize;
                 expected.push(reference_tpixel(&pixels[i..i + 4], &format));
-                red_green_blue.extend([pixels[i + 2], pixels[i + 1], pixels[i]]);
+                as_in_the_frame.extend_from_slice(&pixels[i..i + 4]);
             }
         }
         let (control, got) = decode_tight(&parts, w as usize, h as usize, expected[0].len());
@@ -726,6 +726,6 @@ proptest! {
         } else {
             prop_assert_eq!(control, 0x80);
         }
-        prop_assert!(tight::rgb(&frame, r) == red_green_blue);
+        prop_assert!(tight::frame_pixels(&frame, r) == as_in_the_frame);
     }
 }
