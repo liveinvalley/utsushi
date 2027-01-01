@@ -415,6 +415,54 @@ mod tests {
         assert!(same("192.0.2.7", "::ffff:192.0.2.7"));
     }
 
+    /// A client that gives a wrong password, and how long the handshake took.
+    async fn wrong_guess(shared: &Arc<Shared>, ip: IpAddr) -> Duration {
+        let (mut server, mut client) = tokio::io::duplex(64);
+        let guess = async move {
+            let mut version = [0u8; 12];
+            client.read_exact(&mut version).await.unwrap();
+            client.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut types = [0u8; 2];
+            client.read_exact(&mut types).await.unwrap();
+            client.write_all(&[2]).await.unwrap();
+            let mut challenge = [0u8; 16];
+            client.read_exact(&mut challenge).await.unwrap();
+            client.write_all(&[0; 16]).await.unwrap();
+            // SecurityResult: failed. The reason is not waited for.
+            let mut result = [0u8; 4];
+            client.read_exact(&mut result).await.unwrap();
+            assert_eq!(result, [0, 0, 0, 1]);
+        };
+        let start = Instant::now();
+        let (result, ()) = tokio::join!(run(shared, b"secret12", &mut server, ip), guess);
+        assert!(matches!(result, Ok(None)));
+        start.elapsed()
+    }
+
+    /// The security test A2, D-5: many sources made one guess each, none delayed.
+    /// In real time, since the server's clock is not that of the tests: so only
+    /// that the wait begins, and not how long it is (the module's tests say).
+    #[tokio::test]
+    async fn many_sources_that_never_logged_in_wait_for_each_other() {
+        use utsushi_rfb::crowd::CROWD_THRESHOLD;
+        let soon = Duration::from_millis(500);
+        let mut config = ServerConfig::new(vnc());
+        config.trusted_sources = vec![IpAddr::from([198, 51, 100, 1])];
+        let shared = Arc::new(Shared::new(config, Arc::new(Nowhere)));
+        let source = |n: u8| IpAddr::from([192, 0, 2, n]);
+        // Up to the threshold, and the one that passes it, nobody waits.
+        for n in 0..=CROWD_THRESHOLD as u8 {
+            assert!(wrong_guess(&shared, source(n)).await < soon, "{n}");
+        }
+        // From then on a new source waits for the one before it, although it
+        // has no failure of its own.
+        let waits = timeout(soon, wrong_guess(&shared, source(100))).await;
+        assert!(waits.is_err(), "answered after {waits:?}");
+        // A trusted source does not.
+        let trusted = IpAddr::from([198, 51, 100, 1]);
+        assert!(wrong_guess(&shared, trusted).await < soon);
+    }
+
     /// While one connection may guess, no other of its source gets a turn. One
     /// that leaves without a guess gives its turn back and costs no delay.
     #[tokio::test]
