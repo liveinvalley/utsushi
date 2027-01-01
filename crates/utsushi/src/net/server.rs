@@ -16,10 +16,11 @@ use utsushi_rfb::failure::Source;
 use utsushi_rfb::guess::{Entered, Guesses, Turn};
 use utsushi_rfb::handshake::x509plain::{Answer, Verdict};
 use utsushi_rfb::keys::{Millis, Override};
+use utsushi_rfb::places::{Arrival, Places};
 
 use super::handshake::Passed;
 use super::input::{ConnectionId, ConnectionIds};
-use super::pending::{self, Arrival, Places, Rates};
+use super::pending::{self, Rates};
 use super::seat::{Bound, Stills};
 use super::security::Security;
 use super::{connection, handshake};
