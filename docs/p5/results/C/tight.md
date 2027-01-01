@@ -8,11 +8,11 @@ Date: 2027-01-01. Windows Server 2025 on EC2, Tokyo, `g4dn.xlarge`: Xeon Platinu
 
 | Name | Way ([ADR-025](../../../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)) |
 |---|---|
-| Z1, Z2, Z3 | ZRLE, each piece apart, with 1, 2, 3 encodings at once. Z2 is the product |
-| A | Tight, one stream with history. The product |
+| Z1, Z2, Z3 | ZRLE, each piece apart, with 1, 2, 3 encodings at once. Z2 is what pull request 103 does |
+| A | Tight, one stream with history, as in pull request 103 |
 | B2, B3 | Tight, 2 or 3 streams with history, the pieces of an update in turns |
 | E2, E3 | Tight, the pieces of an update alone if it has more than one, otherwise stream 0 with history |
-| J-... | The same with JPEG, quality 8. J-A1 has one encoding at once, J-A2 is the product |
+| J-... | The same with JPEG, quality 8. J-A1 has one encoding at once, J-A2 is what pull request 103 does |
 
 One run of 5 s for each, then all again in the opposite order. Then three clients at the same time, 4 s, one line for each client.
 

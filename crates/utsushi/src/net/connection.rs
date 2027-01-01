@@ -611,8 +611,8 @@ impl Connection<'_> {
                 jpeg: Some(quality),
             } => {
                 let damage = update.damage;
-                uncut = damage.iter().any(|r| !r.is_empty()).then_some(Uncut {
-                    damage,
+                uncut = damage.iter().any(|r| !r.is_empty()).then(|| Uncut {
+                    damage: damage.into(),
                     corner: (part.x, part.y),
                     level,
                     quality,

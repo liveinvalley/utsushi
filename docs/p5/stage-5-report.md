@@ -1,18 +1,40 @@
 # P5 stage 5 report: Tight and JPEG, and several encodings at once
 
-Date: 2027-01-01. Branch: `p5/stage-5-tight`. Role: Implementer.
+Date: 2027-01-01. Branches: `p5/stage-5-tight` (pull request 103), `p5/stage-5-measured-on-c` (104), `p5/stage-5-way-e`. Role: Implementer.
 
 ## Status
 
-All checks pass in the container ([below](#checks)); CI runs on the pull request. Measured on C after the merge ([below](#measured-on-platform-c)).
+All checks pass in the container ([below](#checks)); CI runs on the pull request. Pull request 103 is measured on C ([below](#measured-on-platform-c)). **[What followed from that](#after-the-measurement-on-c) is measured in the container only.**
 
 ## Done
 
 - **Clients that list Tight first get it**, and with a quality level what looks like a photo goes as JPEG.
 - **E-2 proved** (`utsushi-fb/src/tight.rs`): what is written, read as the specification says, gives exactly the pixels of the frame. **No module has pending proofs any more.**
-- **Two rectangles of a connection are encoded at once.** ZRLE is packed apart for it. U-3 and U-4 are proved anew for that (`outbox.rs`, `order.rs`).
-- **The text of Tight covers all four streams and their resets**, as the Owner decided. The server uses stream 0 with history, as before. The five ways A to E are recorded with measurements in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams); all of them are possible by a change of one function.
+- **Several rectangles of a connection are encoded at once.** ZRLE is packed apart for it. U-3 and U-4 are proved anew for that (`outbox.rs`, `order.rs`).
+- **The text of Tight covers all four streams and their resets**, as the Owner decided. The five ways A to E are recorded with measurements in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams); all of them are possible by a change of one function.
 - `deny.toml` allows the licence IJG for `jpeg-encoder` alone, and README.md has the sentence that it asks for. The crate is built without its feature `simd`, and then forbids `unsafe`.
+
+## After the measurement on C
+
+Approved by the Owner on 2027-01-01, and in this report's last pull request:
+
+1. **Way E for Tight.** The pieces of a large update stand alone; a small one, up to 2048×64 pixels together, goes on with stream 0.
+2. **Three encodings at once** for a connection instead of two. Still three rectangles are held.
+3. **The search for pictures is shared among the threads**, and leaves a cell as soon as it is clear that it is text (`pieces::pictures`, `pieces_with`; proved).
+
+In the container, as [below](#measured-in-the-devcontainer): updates a second, one run of 4 s each.
+
+| | `text` | `full` | `video` |
+|---|---|---|---|
+| Tight, pull request 103 | 58.5 | 35.8 | 27.5 |
+| **Tight, now** | **60.3** | **59.4** | **46.7** |
+| Tight with JPEG, pull request 103 | 45.1 | 21.4 | 38.8 |
+| **Tight with JPEG, now** | **60.2** | **36.5** | **55.8** |
+
+- The source gives 60, so `text` and `full` may have room left.
+- **The search for pictures in a whole frame** takes 2.6 to 6.3 ms on one thread and 1.1 to 2.4 on three, instead of 4.4 to 7.7.
+- **JPEG still makes `full` slower on a fast line**, 36.5 against 59.4, for 18% fewer bytes. What is left is the JPEG encoder itself.
+- No picture of Tight without JPEG differed from its reference. With JPEG the differences are as before.
 
 ## Changed approved text
 
@@ -20,14 +42,15 @@ Asked for by the Owner on 2027-01-01; the merge accepts the wording. [Specificat
 
 | What | Before | Now |
 |---|---|---|
-| Encodings at once for a connection | 1 | 2, the second only if a processor is free |
+| Encodings at once for a connection | 1 | 3 (2 in pull request 103), all but the first only if a processor is free |
 | Encoded rectangles held (U-3) | 2 | 3 |
 | `Pack` | One kind of packer | Also one that begins apart |
 | U-4 | What a packer has given, in order | The same, and parts that stand alone, and resets |
 | `tight::reads`, `tight_ok` | Stream 0, no reset | All four streams, any reset |
 | `Stream`, `Streams` | Hold the packers | Replaced by `pack`, `Ticket` and `Done` |
+| `pieces` | Looks at the frame itself | The same, made of `pictures` for some rows of cells and `pieces_with` |
 
-Raw gains by it too: two strips may be converted at once.
+Raw gains by it too: several strips may be converted at once.
 
 ## Measured on platform C
 
@@ -36,14 +59,14 @@ After the merge of pull request 103, with the Owner's approval. `g4dn.xlarge`, 4
 | | At once | `text` | `desktop` | `full` | `video` |
 |---|---|---|---|---|---|
 | ZRLE | 1 | 30.2 | 35.3 | 16.0 | 9.8 |
-| **ZRLE, the product** | 2 | 42.7 | 47.1 | 24.9 | 15.0 |
+| **ZRLE, pull request 103** | 2 | 42.7 | 47.1 | 24.9 | 15.0 |
 | ZRLE | 3 | 48.7 | 54.1 | 29.4 | 16.9 |
-| **Tight A, the product** | 1 | 31.3 | 33.6 | 17.3 | 10.6 |
+| **Tight A, pull request 103** | 1 | 31.3 | 33.6 | 17.3 | 10.6 |
 | Tight B | 2 | 43.1 | 47.7 | 25.8 | 16.4 |
 | | 3 | 52.6 | 55.6 | 31.6 | 18.6 |
 | Tight E | 2 | 44.0 | 47.9 | 26.4 | 16.1 |
 | | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
-| **Tight A with JPEG, the product** | 2 | 23.3 | 24.6 | 12.7 | 16.8 |
+| **Tight A with JPEG, pull request 103** | 2 | 23.3 | 24.6 | 12.7 | 16.8 |
 | Tight E with JPEG | 2 | 29.1 | 29.6 | 15.6 | 16.3 |
 | | 3 | 31.9 | 30.9 | 15.8 | 17.5 |
 
@@ -58,7 +81,7 @@ Costs: the stack ran for about 33 minutes, about 8 of them lost to a failed sign
 
 ## Measured in the devcontainer
 
-arm64, 8 cores, release build, 1920×1080, every pixel changes 60 times a second, one client over the loopback, 4 s, one run each (`video` ran twice: the updates a second were within 5%) (`rfb-measure serve` and `client`). "One" is the same code with `AT_ONCE` set to 1. Updates a second, and the median age of a picture when it is drawn:
+Pull request 103. arm64, 8 cores, release build, 1920×1080, every pixel changes 60 times a second, one client over the loopback, 4 s, one run each (`video` ran twice: the updates a second were within 5%) (`rfb-measure serve` and `client`). "One" is the same code with `AT_ONCE` set to 1. Updates a second, and the median age of a picture when it is drawn:
 
 | | At once | `text` | `full` | `video` |
 |---|---|---|---|---|
@@ -94,26 +117,27 @@ The encoding alone, in all its ways: [results/stage-5-bench.txt](results/stage-5
 | Over TCP: four clients compete for the processors with many pieces | `many_pieces_at_once_stay_in_order` (`net.rs`) |
 | Over TCP: only the photo goes as JPEG; its size, and the mean difference at three qualities; the rest has no loss | `a_photo_goes_as_jpeg` (`net.rs`) |
 | The limit of a JPEG picture | `jpeg.rs` |
+| Which updates use the history | `only_large_updates_leave_the_history` (`sending.rs`) |
+| Looked at in parts, the frame is cut as at once; answers of a wrong length count as none | `pictures_are_told_from_text` (`pieces.rs`) |
 
 JPEG is unpacked by `zune-jpeg`, and zlib by `zlib-rs` or the other half of `miniz_oxide`.
 
 - Two failures on the way were mistakes of the tests: one compared the unused fourth byte of a pixel, and the fuzz target took colours from a format whose channels lie on each other.
-- `assert(false)` at the beginning of 23 functions was refused each time, so their assumptions do not contradict each other.
+- `assert(false)` at the beginning of 26 functions was refused each time, so their assumptions do not contradict each other.
 
 ## Checks
 
 | What | Result |
 |---|---|
-| `scripts/verify.sh` | Passes: 596 items in `utsushi-os`, 372 in `utsushi-rfb`, 256 in `utsushi-ipc`, 438 in `utsushi-fb`, 0 errors. Kani: 5 harnesses, 0 failures |
-| The proofs of the changed modules with four other seeds of the solver | Pass |
+| `scripts/verify.sh` | Passes: 596 items in `utsushi-os`, 372 in `utsushi-rfb`, 256 in `utsushi-ipc`, 440 in `utsushi-fb`, 0 errors. Kani: 5 harnesses, 0 failures |
+| The proofs of the changed modules with other seeds of the solver (four; three for `pieces.rs`) | Pass |
 | `scripts/check-proof-escapes.sh`, `scripts/check-verus-coverage.sh` | Pass |
-| `cargo test --workspace` | 380 passed, 0 failed |
+| `cargo test --workspace` | 381 passed, 0 failed |
 | The fuzz targets `tight` for 45 s and `zrle` for 40 s | No failure after the correction above |
 | The TCP tests of the encodings, 5 times beside the fuzzer | Pass |
 | `cargo fmt`, `clippy` for Linux and Windows x64, `cargo deny check` | Pass |
 
 ## Next
 
-1. **For the Owner: way E for Tight, and three encodings at once** ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams), point 4). Recommended by the measurements on C. Three at once change approved text.
-2. **For the Owner: look for pictures piece by piece**, on the threads that encode, instead of in the whole frame first. That would take the 13 to 20 ms away from the beginning of every large update. How much it gains is not measured.
-3. Stage 6, the test procedure.
+1. **Measure the last changes on C**, together with the test procedure of stage 6, so that the stack starts only once more. Expected there: the gain of way E with three at once as measured, and with JPEG more than that.
+2. Stage 6, the test procedure.
