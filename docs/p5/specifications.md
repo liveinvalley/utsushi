@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.2 (2027-01-01). Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.3 (2027-01-01). Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -42,7 +42,7 @@ The formal text needed answers that the instruction does not give. **These were 
 | 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays | §3.1 |
 | 3 | The run-length kinds of ZRLE: **left out at first**, but the formal decoder reads them. If stage 3 needs the gain, they can be added without a new approval | §3.2 |
 | 4 | A piece of ZRLE or Tight is at most 2048×64, cut on a grid of the frame. Raw keeps its strips of 2 MiB | §3.4 |
-| 5 | Tight uses one of its four streams. *Version 1.2:* the text covers all four and their resets; the server still uses one for pieces without JPEG | §3.2, §4.5 |
+| 5 | Tight uses one of its four streams. *Version 1.2:* the text covers all four and their resets; the server uses two for pieces without JPEG (version 1.3) | §3.2, §4.5 |
 | 6 | A rectangle with more than 1 MiB after zlib closes the connection. That cannot happen with a zlib that works; the limit is there so that nothing rests on it | §4.3 |
 | 7 | The pointer is drawn at full size and scaled with the picture. A colour pointer is mixed by its alpha | §6 |
 | 8 | `utsushi-rfb` depends on `utsushi-fb`, for the constants and the lengths of Tight | – |
@@ -92,7 +92,7 @@ Level 1, without and with the two run-length kinds:
 
 **They save bytes, but hardly any time**: 4 to 14% of the bytes for screen content, nothing for video. On C they are 9% faster for `desktop`, 7% slower for `full`, and the same for `text`. Against it stand two more kinds to prove. **Recommended:** stage 3 begins without them. `zrle::reads` reads them already, so adding them changes a body and a proof, and no approved text.
 
-For Tight one palette for each piece is as good as one for each cell of 64×64 (556 against 557 KB, 427 against 383, 1,630 against 1,620), and 17 to 25% faster. All zlib data of Tight goes through stream 0, but for a picture that the JPEG encoder refuses (§4.5).
+For Tight one palette for each piece is as good as one for each cell of 64×64 (556 against 557 KB, 427 against 383, 1,630 against 1,620), and 17 to 25% faster. Which stream the zlib data of Tight goes through: §4.5.
 
 ### 3.3 What goes as JPEG
 
@@ -102,7 +102,7 @@ For Tight one palette for each piece is as good as one for each cell of 64×64 (
 - What tells them apart is that text has a background: neighbours are alike. In ordinary text that held for 70% of the pixels or more. Japanese text at 11 pixels without any gap, and text with another colour for each word, came down to 29%; there the number of colours decides.
 - **Result:** no cell of text was taken, in Windows pictures, in `text`, or in that hard case. Of something like a compressed and enlarged video 72% was, of the made-up photo all. In pictures of a desktop only the wallpaper.
 - **What is lost:** a label that lies directly on a wallpaper can go as JPEG with it. Dark or blurred video can stay without loss, and is then larger.
-- It costs 1.3 to 4 ms for a whole frame (2.6 to 8.7 on C), and only for clients that get JPEG.
+- It costs 1.3 to 4 ms for a whole frame (2.6 to 8.7 on C), and only for clients that get JPEG. *Stage 5:* the proved code took longer, 13 to 20 ms on C until the first byte was sent. Since version 1.3 it stops at the row where half of the cell's pixels are like a neighbour, and the rows of cells are shared among threads (`pieces::pictures`). `pieces_with` takes what they found.
 - The cells lie on a grid of the frame. So it does not depend on the damage whether a part of the screen looks sharp.
 
 Neighbours in a row that go as JPEG become one rectangle of up to 2048×64: in parts of 64×64 a picture took 458 KB, in rows 148 KB, and as a whole 138 KB.
@@ -143,8 +143,8 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
 
 - The list has the acknowledgement of the scan codes, the size, the pointer, the moves and the pieces, in that order, as today.
 - **A new pixel format, a new list of encodings and a new request count from the next update on.** The running one keeps what it began with. TigerVNC asks again while an update arrives, so a request that comes in the meantime is kept.
-- **Each rectangle has a slot** in the `Outbox`, opened by `lend` in the order of the list. Two may be with threads at once, and come back in any order; they are written in the order of the slots.
-- **For a client that takes JPEG the damage is cut on a thread first**, since that looks at every pixel (2.6 to 8.7 ms on C for a whole frame). The list is fixed after it.
+- **Each rectangle has a slot** in the `Outbox`, opened by `lend` in the order of the list. Three may be with threads at once, and come back in any order; they are written in the order of the slots.
+- **For a client that takes JPEG, threads look at every pixel of the damage first** (§3.3), about 64 cells at a time and as many at once as encodings, each in its turn (§8). Then the damage is cut and the list is fixed.
 - The update keeps its frame (`Arc`) until its last piece is encoded, and no other.
 - In stage 2 the rows of Raw are copied as they are if the client's format is the server's. That is a matter of the body; F-5 stays.
 
@@ -209,11 +209,11 @@ Asked by the Owner on 2027-01-01. Measured on C: the time until a reader has the
 - It takes changes to text that is approved here: the promise of `Pack` about one stream, `Outbox::lend`, which gives the streams to one thread, and "one encoding at a time for each connection" in the instruction §3.4.
 - C has 4 processors, and the capture and the other connections need them too. In these measurements they were idle.
 
-**Version 1.2, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
+**Versions 1.2 and 1.3, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
 
-- **A connection may have two encodings at once** (`AT_ONCE` in `sending.rs`). The second one begins only if a processor is free at that moment, under the limit of §8 for all connections together. So it never makes another connection wait for its turn longer than one piece.
+- **A connection may have three encodings at once** (`AT_ONCE` in `sending.rs`; two in version 1.2). The second and the third begin only if a processor is free at that moment, under the limit of §8 for all connections together. So it never makes another connection wait for its turn longer than one piece.
 - **ZRLE:** the first piece of a connection begins the stream, and every other one is packed apart. None of them can use history, also in small updates: one that did would point into what its packer has not seen.
-- **Tight:** pieces without JPEG go through stream 0 with history, one at a time. JPEG needs no stream, so it can be in work beside them. If the encoder refuses a picture, the piece goes through stream 3, which it begins anew.
+- **Tight, way E:** in a large update each piece without JPEG begins stream 1 anew, so they are in work at once. In a small one they go on with stream 0, one at a time, and use its history. An update is large if its pieces without JPEG have more than 2048×64 pixels together, the most of one piece. JPEG needs no stream. If the encoder refuses a picture, the piece begins stream 3 anew. In version 1.2 all went through stream 0.
 - **`need` in `sending.rs` is the one place that decides this.** `Outbox::lend` takes any of the ways of ADR-025, in any order, and resets a stream where that is needed. So another way is a change of `need` alone.
 
 ## 5. Views
@@ -317,7 +317,7 @@ S and V are the locks of the two hubs.
 
 **No edge closes a cycle.** A thread that encodes waits for nobody, so it always ends. The waits for locks go in one direction: list of Views, then S, or V alone. No thread that has S or V asks for another lock. A View waits for the session's hub and never the other way round: the pump wakes a View and goes on. And a client that does not read holds up only its own connection, which holds three rectangles and one frame.
 
-- **At most as many encodings at once as there are processors, less one**, and at least one. The others wait in the order in which they came. A connection has at most two at a time, the second only if a processor is free, and gives up its turn after each piece. So a large update does not keep the others waiting, and one processor is left for the capture.
+- **At most as many encodings at once as there are processors, less one**, and at least one. The others wait in the order in which they came. A connection has at most three at a time, all but the first only if a processor is free, and gives up its turn after each piece. The search for pictures counts as encoding. So a large update does not keep the others waiting, and one processor is left for the capture.
 - If a connection ends while its piece is being encoded, the result is thrown away together with the ticket.
 - On a move, what the client holds is released at once, as today, whatever is being sent.
 
@@ -331,8 +331,8 @@ S and V are the locks of the two hubs.
 | U-4 | `Pack`; `packing::pack`; `order::valid`; `Done::is_for`; `Outbox::in_order`, `awaits` |
 | E-1 | `zrle::encode`, `zrle::reads`, `cpixel_wire` |
 | E-2 | `tight::encode`, `tight::reads`, `through`, `tpixel_wire`; `write_length`, `length_read`; `tight::rgb` for JPEG |
-| E-3 | `encoding::choose`; the last `ensures` of `pieces` |
-| E-4 | `pieces`, `cut`, `partition`, `pieces_partition` |
+| E-3 | `encoding::choose`; the last `ensures` of `pieces` and of `pieces_with` |
+| E-4 | `pieces`, `pieces_with`, `cut`, `partition`, `pieces_partition` |
 | W-1 | `scaled`, `scale::draw`, `blocks_inside` |
 | W-2 | `scale_damage` |
 | W-3 | `Shared::shows`, `new`, `refresh`; `lemma_events` |

@@ -727,13 +727,8 @@ fn cut_list(rects: &[Rect], size: FrameSize, picture: &[bool], columns: usize) -
 }
 
 /// Cuts the damage of an update. `frame` is given if JPEG is allowed: then each
-/// cell that the damage touches is looked at ([`is_picture`]). If that makes more
-/// than [`crate::strips::MAX_STRIPS`] pieces, none goes as JPEG; if there are
-/// still too many, the pieces of one rectangle around all of them are sent.
-///
-/// E-4: every pixel of `rects` is covered, every piece is within the limits, and
-/// if the pieces are not too many, no other pixel is covered.
-// `vstd` does not specify `div_ceil`.
+/// cell that the damage touches is looked at ([`pictures`]). For the rest see
+/// [`pieces_with`].
 #[allow(clippy::manual_div_ceil)]
 pub fn pieces(rects: &[Rect], size: FrameSize, frame: Option<&FrameRef<'_>>) -> (r: Vec<Piece>)
     requires
@@ -751,10 +746,51 @@ pub fn pieces(rects: &[Rect], size: FrameSize, frame: Option<&FrameRef<'_>>) -> 
         // E-3: without leave, no JPEG.
         frame is None ==> forall|k: int| 0 <= k < r@.len() ==> !(#[trigger] r@[k]).jpeg,
 {
-    if let Some(frame) = frame {
-        let columns = ((size.width + CELL - 1) / CELL) as usize;
-        let picture = pictures(rects, size, frame);
-        if let Some(out) = cut_list(rects, size, picture.as_slice(), columns) {
+    match frame {
+        Some(frame) => {
+            let rows = (size.height + CELL - 1) / CELL;
+            pieces_with(rects, size, pictures(rects, size, frame, 0, rows).as_slice())
+        },
+        None => pieces_with(rects, size, &[]),
+    }
+}
+
+/// Cuts the damage of an update. `picture` says of each cell of the frame, row by
+/// row, whether it goes as JPEG; it is empty if none may (and is taken as empty if it
+/// is not of that length). If that makes more than [`crate::strips::MAX_STRIPS`]
+/// pieces, none goes as JPEG; if there are still too many, the pieces of one rectangle
+/// around all of them are sent.
+///
+/// E-4: every pixel of `rects` is covered, every piece is within the limits, and
+/// if the pieces are not too many, no other pixel is covered.
+// `vstd` does not specify `div_ceil`, and Verus takes no `let` after `&&`.
+#[allow(clippy::manual_div_ceil, clippy::collapsible_if)]
+pub fn pieces_with(rects: &[Rect], size: FrameSize, picture: &[bool]) -> (r: Vec<Piece>)
+    requires
+        size.width <= 65_535,
+        size.height <= 65_535,
+        forall|i: int| 0 <= i < rects@.len() ==> inside_frame(#[trigger] rects@[i], size),
+    ensures
+        r@.len() <= crate::strips::MAX_STRIPS,
+        forall|k: int| 0 <= k < r@.len() ==> piece_ok((#[trigger] r@[k]).rect, size),
+        forall|x: int, y: int|
+            covered(rects@, x, y) ==> #[trigger] covered(rects_of(r@), x, y),
+        blocks_needed(rects@) <= crate::strips::MAX_STRIPS ==> forall|x: int, y: int| #[trigger]
+            covered(rects_of(r@), x, y) ==> covered(rects@, x, y),
+        // E-3: without leave, no JPEG.
+        picture@.len() == 0 ==> forall|k: int| 0 <= k < r@.len() ==> !(#[trigger] r@[k]).jpeg,
+{
+    let (columns, rows) = ((size.width + CELL - 1) / CELL, (size.height + CELL - 1) / CELL);
+    proof {
+        assert(0 <= columns * rows <= 1024 * 1024) by (nonlinear_arith)
+            requires
+                0 <= columns <= 1024,
+                0 <= rows <= 1024,
+        ;
+    }
+    let fits = !picture.is_empty() && picture.len() == columns as usize * rows as usize;
+    if fits {
+        if let Some(out) = cut_list(rects, size, picture, columns as usize) {
             return out;
         }
     }
@@ -827,6 +863,12 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
     let mut colours: Vec<u32> = Vec::with_capacity(64 * 64);
     let mut same: u32 = 0;
     let ghost w = cell.w as int;
+    assert(cell.w * cell.h <= 64 * 64) by (nonlinear_arith)
+        requires
+            cell.w <= 64,
+            cell.h <= 64,
+    ;
+    let all = cell.w * cell.h;
     let mut y: u32 = 0;
     assert(0 * w == 0);
     while y < cell.h
@@ -841,6 +883,10 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
             same <= y * 64,
         decreases cell.h - y,
     {
+        // Text has neighbours enough long before its last row.
+        if same * 2 >= all {
+            return false;
+        }
         let mut x: u32 = 0;
         proof {
             assert(0 <= y * w <= 64 * 64 && (y + 1) * w == y * w + w) by (nonlinear_arith)
@@ -877,12 +923,7 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
                 w > 0,
         ;
     }
-    assert(cell.w * cell.h <= 64 * 64) by (nonlinear_arith)
-        requires
-            cell.w <= 64,
-            cell.h <= 64,
-    ;
-    same * 2 < cell.w * cell.h && more_colours_than(colours.as_slice(), PICTURE_COLOURS)
+    same * 2 < all && more_colours_than(colours.as_slice(), PICTURE_COLOURS)
 }
 
 /// The colour of a pixel. The byte that no channel uses is set, so none is 0.
@@ -946,18 +987,28 @@ fn more_colours_than(colours: &[u32], most: usize) -> bool
     false
 }
 
-/// For each cell of the frame that the damage touches, whether it is a picture.
+/// For each cell of these rows of cells, from `first` and before `end`, whether the
+/// damage touches it and it is a picture ([`is_picture`]). The answers for all rows, one
+/// part after the other, are what [`pieces_with`] takes; so several threads can look at
+/// a frame.
 #[allow(clippy::manual_div_ceil)]
-fn pictures(rects: &[Rect], size: FrameSize, frame: &FrameRef<'_>) -> (r: Vec<bool>)
+pub fn pictures(
+    rects: &[Rect],
+    size: FrameSize,
+    frame: &FrameRef<'_>,
+    first: u32,
+    end: u32,
+) -> (r: Vec<bool>)
     requires
         size.width <= 65_535,
         size.height <= 65_535,
         frame.size_spec() == size,
+        first <= end <= (size.height + CELL - 1) / CELL as int,
         forall|i: int| 0 <= i < rects@.len() ==> inside_frame(#[trigger] rects@[i], size),
     ensures
-        map_fits(r@, (size.width + CELL - 1) / CELL as int, size),
+        r@.len() == (size.width + CELL - 1) / CELL as int * (end - first),
 {
-    let (columns, rows) = ((size.width + CELL - 1) / CELL, (size.height + CELL - 1) / CELL);
+    let (columns, rows) = ((size.width + CELL - 1) / CELL, end - first);
     proof {
         assert(0 <= columns * rows <= 1024 * 1024) by (nonlinear_arith)
             requires
@@ -978,7 +1029,8 @@ fn pictures(rects: &[Rect], size: FrameSize, frame: &FrameRef<'_>) -> (r: Vec<bo
             frame.size_spec() == size,
             forall|i: int| 0 <= i < rects@.len() ==> inside_frame(#[trigger] rects@[i], size),
             columns == (size.width + CELL - 1) / CELL as int,
-            rows == (size.height + CELL - 1) / CELL as int,
+            rows == end - first,
+            first <= end <= (size.height + CELL - 1) / CELL as int,
             count == columns * rows,
             count <= 1024 * 1024,
             picture@.len() == count,
@@ -991,24 +1043,26 @@ fn pictures(rects: &[Rect], size: FrameSize, frame: &FrameRef<'_>) -> (r: Vec<bo
             continue;
         }
         assert(inside_frame(r, size));
-        let (far, low) = ((r.x + r.w - 1) / CELL, (r.y + r.h - 1) / CELL);
-        let mut row = r.y / CELL;
-        while row <= low
+        let (far, last) = ((r.x + r.w - 1) / CELL, (r.y + r.h - 1) / CELL);
+        let low = if last < end { last + 1 } else { end };
+        let mut row = if r.y / CELL > first { r.y / CELL } else { first };
+        while row < low
             invariant
                 size.width <= 65_535,
                 size.height <= 65_535,
                 frame.size_spec() == size,
                 columns == (size.width + CELL - 1) / CELL as int,
-                rows == (size.height + CELL - 1) / CELL as int,
+                rows == end - first,
+            first <= end <= (size.height + CELL - 1) / CELL as int,
                 count == columns * rows,
                 count <= 1024 * 1024,
                 picture@.len() == count,
                 seen@.len() == count,
                 far < columns,
                 far * CELL < size.width,
-                low < rows,
-                low * CELL < size.height,
-            decreases low + 1 - row,
+                first <= row,
+                low <= end,
+            decreases low - row,
         {
             let mut column = r.x / CELL;
             while column <= far
@@ -1017,21 +1071,21 @@ fn pictures(rects: &[Rect], size: FrameSize, frame: &FrameRef<'_>) -> (r: Vec<bo
                     size.height <= 65_535,
                     frame.size_spec() == size,
                     columns == (size.width + CELL - 1) / CELL as int,
-                    rows == (size.height + CELL - 1) / CELL as int,
+                    rows == end - first,
+            first <= end <= (size.height + CELL - 1) / CELL as int,
                     count == columns * rows,
                     count <= 1024 * 1024,
                     picture@.len() == count,
                     seen@.len() == count,
                     far < columns,
                     far * CELL < size.width,
-                    row <= low < rows,
-                    low * CELL < size.height,
+                    first <= row < low <= end,
                 decreases far + 1 - column,
             {
                 proof {
-                    lemma_cell_index(columns as int, rows as int, column as int, row as int);
+                    lemma_cell_index(columns as int, rows as int, column as int, row - first);
                 }
-                let at = row as usize * columns as usize + column as usize;
+                let at = (row - first) as usize * columns as usize + column as usize;
                 if !seen[at] {
                     let (x, y) = (column * CELL, row * CELL);
                     let w = if size.width - x < CELL { size.width - x } else { CELL };
@@ -1111,6 +1165,20 @@ mod tests {
         let size = FrameSize::new(w, h);
         let frame = FrameRef::new(&pixels, size, 4 * w as usize).unwrap();
         let ps = pieces(&[size.full()], size, Some(&frame));
+        // Row by row, as threads look at it.
+        let mut map = pictures(&[size.full()], size, &frame, 0, 1);
+        map.extend(pictures(&[size.full()], size, &frame, 1, 2));
+        assert_eq!(map, [true, true, false, false].repeat(2));
+        assert_eq!(pieces_with(&[size.full()], size, &map), ps);
+        // Only what the damage touches, and no answers of a wrong length.
+        let corner = Rect::new(70, 70, 5, 5);
+        assert_eq!(pictures(&[corner], size, &frame, 0, 1), [false; 4]);
+        assert_eq!(
+            pictures(&[corner], size, &frame, 1, 2),
+            [false, true, false, false]
+        );
+        let wrong = pieces_with(&[size.full()], size, &map[1..]);
+        assert!(wrong.iter().all(|p| !p.jpeg));
         let all: Vec<_> = ps.iter().map(|p| (p.rect, p.jpeg)).collect();
         assert_eq!(
             all,

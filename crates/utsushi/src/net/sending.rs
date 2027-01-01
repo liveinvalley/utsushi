@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info};
 use utsushi_fb::cursor::CursorImage;
 use utsushi_fb::encoding::ENCODING_TIGHT;
-use utsushi_fb::pieces::{Piece, pieces};
+use utsushi_fb::pieces::{CELL, MAX_PIECE_WIDTH, pictures, pieces_with};
 use utsushi_fb::pixel::ValidPixelFormat;
 use utsushi_fb::rect::Rect;
 use utsushi_fb::zrle;
@@ -45,9 +45,23 @@ static TURNS: LazyLock<Semaphore> = LazyLock::new(|| {
 });
 
 /// So many rectangles of one connection are encoded at once. Each but the first needs
-/// a processor that is free at that moment: a connection may take two, but it never
-/// keeps another one waiting for its second.
-const AT_ONCE: usize = 2;
+/// a processor that is free at that moment: a connection may take three, but it never
+/// keeps another one waiting for more than its first.
+const AT_ONCE: usize = 3;
+
+/// So many cells are looked at in one turn, or one row of them if that is more.
+const LOOK_AT: u32 = 64;
+
+/// Whether one more of `jobs` may start: `Some(None)` if it waits for its turn.
+fn another(jobs: &JoinSet<Job>) -> Option<Option<SemaphorePermit<'static>>> {
+    if jobs.is_empty() {
+        return Some(None);
+    }
+    if jobs.len() >= AT_ONCE {
+        return None;
+    }
+    TURNS.try_acquire().ok().map(Some)
+}
 
 /// What goes into one rectangle.
 #[derive(Debug)]
@@ -68,16 +82,17 @@ pub(crate) enum Body {
     Jpeg(Rect, u8, u8),
 }
 
-/// How a rectangle uses the zlib streams. One stream of Tight is in use, and goes on
-/// over all pieces; JPEG needs none, so it can be in work beside it. Only a picture
-/// that the encoder refuses takes stream 3, which it begins anew.
-fn need(body: &Body) -> Need {
+/// How a rectangle uses the zlib streams: way E of ADR-025. The pieces of a `large`
+/// update ([`is_large`]) each begin stream 1 anew, so any number can be in work. Those of
+/// a small one, as from typing, go on with stream 0, which makes them smaller.
+/// JPEG needs no stream; only a picture that the encoder refuses begins stream 3 anew.
+fn need(body: &Body, large: bool) -> Need {
     match body {
         Body::Bare | Body::Cursor(_) | Body::Copy(..) | Body::Raw(_) => Need::Nothing,
         Body::Zrle(..) => Need::Zrle,
         Body::Tight(..) => Need::Tight {
-            stream: 0,
-            alone: false,
+            stream: u8::from(large),
+            alone: large,
         },
         Body::Jpeg(..) => Need::Tight {
             stream: 3,
@@ -86,10 +101,20 @@ fn need(body: &Body) -> Need {
     }
 }
 
-/// The damage of an update for a client that takes JPEG. It is cut on a thread, as
-/// that looks at every pixel.
+/// Whether an update has more pixels for Tight than one piece may have. Below that
+/// threads would gain little.
+fn is_large(bodies: &[Body]) -> bool {
+    let pixels = bodies.iter().map(|b| match b {
+        Body::Tight(r, _) => u64::from(r.w) * u64::from(r.h),
+        _ => 0,
+    });
+    pixels.sum::<u64>() > u64::from(MAX_PIECE_WIDTH * CELL)
+}
+
+/// The damage of an update for a client that takes JPEG. Threads look at every pixel of
+/// it before it is cut.
 pub(crate) struct Uncut {
-    pub(crate) damage: Vec<Rect>,
+    pub(crate) damage: Arc<[Rect]>,
     /// The corner of the frame that the client sees at 0, 0.
     pub(crate) corner: (u32, u32),
     pub(crate) level: u8,
@@ -107,10 +132,21 @@ pub(crate) struct Update {
     pub(crate) format: ValidPixelFormat,
 }
 
+/// An update whose damage is being looked at, some rows of cells at a time.
+struct Looking {
+    update: Update,
+    /// For each cell of the frame, as far as it is known.
+    pictures: Vec<bool>,
+    /// The rows that no thread has yet.
+    rows: std::ops::Range<u32>,
+}
+
 /// An update whose rectangles are fixed.
 struct Fixed {
     running: Running,
     bodies: std::iter::Peekable<std::vec::IntoIter<Body>>,
+    /// See [`need`].
+    large: bool,
     frame: Arc<Frame>,
     format: ValidPixelFormat,
 }
@@ -164,8 +200,8 @@ struct Progress {
 
 /// What a thread gives back, and how long it took.
 enum Job {
-    /// The pieces of an [`Uncut`].
-    Cut(Vec<Piece>),
+    /// What the cells are from this one on.
+    Looked(usize, Vec<bool>),
     /// `None`: the rectangle cannot be written, so the connection has to end.
     Encoded(Option<Done<Deflate>>, Duration),
 }
@@ -177,8 +213,8 @@ pub(crate) struct Sending {
     outbox: Outbox<Deflate>,
     /// How much is written of the first of these two that has something.
     at: usize,
-    /// While its damage is being cut.
-    uncut: Option<Update>,
+    /// Until its damage is cut.
+    looking: Option<Looking>,
     /// Until the last rectangle is given out; so the frame is kept no longer.
     update: Option<Fixed>,
     jobs: JoinSet<Job>,
@@ -196,7 +232,7 @@ impl Sending {
             message: Vec::new(),
             outbox: Outbox::new(),
             at: 0,
-            uncut: None,
+            looking: None,
             update: None,
             jobs: JoinSet::new(),
             progress: None,
@@ -226,29 +262,65 @@ impl Sending {
         let Some(uncut) = &update.uncut else {
             return self.fix(update, auth);
         };
-        let (frame, damage) = (Arc::clone(&update.frame), uncut.damage.clone());
-        self.uncut = Some(update);
-        self.start(None, move || {
-            Job::Cut(pieces(&damage, frame.size(), Some(&frame.as_frame_ref())))
+        let size = update.frame.size();
+        let touched = || uncut.damage.iter().filter(|r| !r.is_empty());
+        let first = touched().map(|r| r.y / CELL).min();
+        let end = touched().map(|r| (r.y + r.h).div_ceil(CELL)).max();
+        let cells = size.width.div_ceil(CELL) as usize * size.height.div_ceil(CELL) as usize;
+        self.looking = Some(Looking {
+            pictures: vec![false; cells],
+            rows: first.unwrap_or(0)..end.unwrap_or(0),
+            update,
         });
+        self.look(auth)
+    }
+
+    /// Gives out rows of cells to be looked at. Cuts the damage when all are known.
+    fn look(&mut self, auth: &Authenticated) -> io::Result<()> {
+        while let Some(looking) = &mut self.looking {
+            if looking.rows.is_empty() {
+                break;
+            }
+            let Some(turn) = another(&self.jobs) else {
+                return Ok(());
+            };
+            let size = looking.update.frame.size();
+            let columns = size.width.div_ceil(CELL);
+            // As much as about one piece, so that others get their turn.
+            let first = looking.rows.start;
+            let end = (first + (LOOK_AT / columns).max(1)).min(looking.rows.end);
+            looking.rows.start = end;
+            let at = first as usize * columns as usize;
+            let frame = Arc::clone(&looking.update.frame);
+            let uncut = looking.update.uncut.as_ref();
+            let damage = Arc::clone(&uncut.ok_or_else(|| broken("no damage"))?.damage);
+            self.start(turn, move || {
+                let seen = pictures(&damage, size, &frame.as_frame_ref(), first, end);
+                Job::Looked(at, seen)
+            });
+        }
+        if self.jobs.is_empty() {
+            self.cut(auth)?;
+        }
         Ok(())
     }
 
-    /// The pieces of the damage are known.
-    fn cut(&mut self, pieces: &[Piece], auth: &Authenticated) -> io::Result<()> {
-        let mut update = self.uncut.take().ok_or_else(|| broken("nothing to cut"))?;
-        let Uncut {
-            corner: (x, y),
-            level,
-            quality,
+    /// It is known which cells are pictures.
+    fn cut(&mut self, auth: &Authenticated) -> io::Result<()> {
+        let looking = self.looking.take();
+        let Looking {
+            mut update,
+            pictures,
             ..
-        } = *update.uncut.as_ref().ok_or_else(|| broken("no damage"))?;
-        for p in pieces {
+        } = looking.ok_or_else(|| broken("nothing to cut"))?;
+        let uncut = update.uncut.take().ok_or_else(|| broken("no damage"))?;
+        let ((x, y), level) = (uncut.corner, uncut.level);
+        for p in pieces_with(&uncut.damage, update.frame.size(), &pictures) {
             let r = p.rect;
             let shown = Rect::new(r.x - x, r.y - y, r.w, r.h);
             update.headers.push(header(shown, ENCODING_TIGHT));
             update.bodies.push(if p.jpeg {
-                Body::Jpeg(r, level, quality)
+                Body::Jpeg(r, level, uncut.quality)
             } else {
                 Body::Tight(r, level)
             });
@@ -269,6 +341,7 @@ impl Sending {
         self.hold(ticket.ok_or_else(|| broken("no room"))?, head)?;
         self.update = Some(Fixed {
             running,
+            large: is_large(&update.bodies),
             bodies: update.bodies.into_iter().peekable(),
             frame: update.frame,
             format: update.format,
@@ -297,17 +370,14 @@ impl Sending {
             };
             let short = matches!(body, Body::Bare | Body::Copy(..) | Body::Cursor(_));
             let mut turn = None;
-            if !short && !self.jobs.is_empty() {
-                if self.jobs.len() >= AT_ONCE {
-                    return Ok(());
+            if !short {
+                match another(&self.jobs) {
+                    Some(free) => turn = free,
+                    None => return Ok(()),
                 }
-                let Ok(free) = TURNS.try_acquire() else {
-                    return Ok(());
-                };
-                turn = Some(free);
             }
             // None: there is no room, or the stream is with a thread.
-            let Some(ticket) = self.outbox.lend(need(body), level) else {
+            let Some(ticket) = self.outbox.lend(need(body, update.large), level) else {
                 return Ok(());
             };
             let (Some(body), Some(header)) = (update.bodies.next(), update.running.next_header())
@@ -389,7 +459,12 @@ impl Sending {
                     Err(_) => Err(broken("the runtime ends")),
                 })?;
                 return match job {
-                    Job::Cut(pieces) => self.cut(&pieces, auth),
+                    Job::Looked(at, seen) => {
+                        let looking = self.looking.as_mut();
+                        let all = &mut looking.ok_or_else(|| broken("nothing to cut"))?.pictures;
+                        all[at..at + seen.len()].copy_from_slice(&seen);
+                        self.look(auth)
+                    }
                     Job::Encoded(done, took) => {
                         let done = done
                             .ok_or_else(|| broken("a rectangle could not be encoded"))?;
@@ -482,5 +557,29 @@ pub(crate) fn header(r: Rect, encoding: i32) -> Header {
         width: part(r.w),
         height: part(r.h),
         encoding,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line of text goes on with the stream, also where it crosses the grid. A screen
+    /// does not, and photos do not count.
+    #[test]
+    fn only_large_updates_leave_the_history() {
+        let of = |rects: &[Rect]| {
+            let tight = rects.iter().map(|&r| Body::Tight(r, 1));
+            let photo = Body::Jpeg(Rect::new(0, 0, 2048, 64), 1, 8);
+            let bodies: Vec<_> = tight.chain([photo]).collect();
+            need(&bodies[0], is_large(&bodies))
+        };
+        let (history, alone) = ((0, false), (1, true));
+        let is = |(stream, alone)| Need::Tight { stream, alone };
+        let line = [Rect::new(0, 50, 1920, 14), Rect::new(0, 64, 1920, 10)];
+        assert_eq!(of(&line), is(history));
+        assert_eq!(of(&[Rect::new(0, 0, 2048, 64)]), is(history));
+        let screen: Vec<_> = (0..16).map(|i| Rect::new(0, i * 64, 1920, 64)).collect();
+        assert_eq!(of(&screen), is(alone));
     }
 }

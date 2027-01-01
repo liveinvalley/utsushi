@@ -1,6 +1,7 @@
 //! Times of the single steps, without a network.
 
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Instant;
@@ -9,7 +10,7 @@ use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::encoding::{ENCODING_TIGHT, ENCODING_ZRLE};
 use utsushi_fb::frame::FrameRef;
-use utsushi_fb::pieces::{Piece, pieces};
+use utsushi_fb::pieces::{CELL, Piece, pictures, pieces, pieces_with};
 use utsushi_fb::pixel::{PixelFormat, ValidPixelFormat, convert};
 use utsushi_fb::pointer::Pointer;
 use utsushi_fb::rect::{FrameSize, Rect};
@@ -173,9 +174,9 @@ fn encodings() {
         content.draw(Stamp { number: 1, ms: 0 }, &mut pixels);
         let source = FrameRef::new(&pixels, size, width * 4).expect("a frame");
         for way in Way::ALL {
-            let cut = || pieces(&[size.full()], size, way.jpeg().then_some(&source));
-            let (cutting, _) = time(|| drop(black_box(cut())));
             for threads in 1..=3 {
+                let cut = || cut(&source, way.jpeg(), threads as u32);
+                let (cutting, _) = time(|| drop(black_box(cut())));
                 if threads > 1 && matches!(way, Way::One) {
                     continue;
                 }
@@ -192,18 +193,47 @@ fn encodings() {
     small();
 }
 
+/// The pieces of a whole frame, which each thread looks at for pictures in its turn.
+fn cut(source: &FrameRef<'_>, jpeg: bool, threads: u32) -> Vec<Piece> {
+    let size = source.size();
+    let damage = [size.full()];
+    if !jpeg {
+        return pieces(&damage, size, None);
+    }
+    let rows = size.height.div_ceil(CELL);
+    let next = AtomicU32::new(0);
+    let mut seen: Vec<(u32, Vec<bool>)> = thread::scope(|s| {
+        let look = || {
+            let rows = std::iter::from_fn(|| {
+                let first = next.fetch_add(2, Ordering::Relaxed);
+                (first < rows).then(|| {
+                    let end = (first + 2).min(rows);
+                    (first, pictures(&damage, size, source, first, end))
+                })
+            });
+            rows.collect::<Vec<_>>()
+        };
+        let all: Vec<_> = (0..threads).map(|_| s.spawn(look)).collect();
+        let all = all.into_iter().flat_map(|t| t.join().expect("no panic"));
+        all.collect()
+    });
+    seen.sort_by_key(|(first, _)| *first);
+    let map: Vec<bool> = seen.into_iter().flat_map(|(_, part)| part).collect();
+    pieces_with(&damage, size, &map)
+}
+
 /// How the pieces use the zlib streams (P5 specifications §4.5).
 #[derive(Clone, Copy)]
 enum Way {
     Zrle,
-    /// A: one stream of Tight, which goes on. What the product does.
+    /// A: one stream of Tight, which goes on.
     One,
     /// B: as many as threads, in turn; each goes on.
     Several,
     /// C, D and E: every piece begins its stream anew. For whole frames the three are
-    /// the same.
+    /// the same. The product has E.
     Alone,
-    /// A, with JPEG beside it. What the product does.
+    /// E, with JPEG beside it. What the product does.
     Jpeg,
 }
 
@@ -216,7 +246,7 @@ impl Way {
             Way::One => "Tight, one stream (A)",
             Way::Several => "Tight, several streams (B)",
             Way::Alone => "Tight, each piece alone (C, D, E)",
-            Way::Jpeg => "Tight, one stream, and JPEG",
+            Way::Jpeg => "Tight, each piece alone, and JPEG",
         }
     }
 
@@ -230,8 +260,9 @@ impl Way {
             Way::Zrle => return Need::Zrle,
             Way::Several => ((i % threads) as u8, false),
             Way::Alone => (1, true),
-            Way::One | Way::Jpeg if p.jpeg => (3, true),
-            Way::One | Way::Jpeg => (0, false),
+            Way::Jpeg if p.jpeg => (3, true),
+            Way::Jpeg => (1, true),
+            Way::One => (0, false),
         };
         Need::Tight { stream, alone }
     }

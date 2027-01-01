@@ -696,7 +696,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 
 ## ADR-025: Several encodings at once, and the zlib streams
 
-Status: Proposed (2027-01-01) with P5 stage 5; the Owner asked for it and accepts it by merging that pull request.
+Status: Accepted (Owner, 2027-01-01). First with two encodings at once and way A for Tight (pull request 103); after the measurement on C, three at once and way E.
 
 **Context.** Until P5 stage 4 a connection had one encoding at a time, and that was what limited the picture rate on C ([P5 stage 3 report](p5/stage-3-report.md#measured-on-platform-c)). zlib stands in the way of more: what it packs refers to up to 32 KB of what went through the same stream before, so the next piece has to wait for the last one.
 
@@ -737,10 +737,10 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
 
 **Decision.**
 
-1. A connection may have **two** encodings at once, the second only if a processor is free.
+1. A connection may have **three** encodings at once, all but the first only if a processor is free.
 2. **ZRLE: C.** It is the only way to have more than one at once. Small updates grow by up to 36%, which is 0.2 KB for 100×20 pixels.
-3. **Tight: A for now**, with JPEG beside it. The formal text, the encoder and the `Outbox` take the stream and the reset for each rectangle, and all of A to E are proved and tested there. Which one is used is decided in one function, `need` in `sending.rs`.
-4. **Which of B and E Tight gets is open.** Both halve the time here. E has no order to keep between threads, and nothing that limits it to four; B needs no threshold between small and large.
+3. **Tight: E**, with JPEG beside it. An update is large if its pieces without JPEG have more than 2048×64 pixels together, the most of one piece. So a line of text uses the history also where it crosses the grid of 64 rows. The formal text, the encoder and the `Outbox` take the stream and the reset for each rectangle, and all of A to E are proved and tested there. Which one is used is decided in one function, `need` in `sending.rs`.
+4. **Why E and not B.** E has no order to keep between threads, and nothing that limits it to four; B needs no threshold between small and large.
 
    **Measured on C** (2027-01-01, [all output](p5/results/C/tight.md)): updates a second for one client, every pixel, `g4dn.xlarge` with 4 processors, the mean of two runs:
 
@@ -752,14 +752,14 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
    | E | 2 | 44.0 | 47.9 | 26.4 | 16.1 |
    | | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
 
-   B and E are equally fast. With three clients at once all ways give the same. **Recommended: E, with three at once.** It is as fast as B, a thread needs no state for large updates, and small ones stay as small as with A. "Large" can simply mean an update of more than one piece, as in the measurement. The Owner has not decided yet.
+   B and E are equally fast. With three clients at once all ways give the same. So E costs no speed, a thread needs no state for large updates, and small ones stay as small as with A. In this measurement "large" was an update of more than one piece.
 
-**Consequences.** Until point 4 is decided, a client that lists Tight first gets large changes more slowly than one with ZRLE. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
+**Consequences.** One connection may keep all encoding threads busy on a machine with four processors, if nobody else wants them. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
 
 **Alternatives.**
 
 | Alternative | Why not |
 |---|---|
 | The tiles on one thread, zlib on another | At most 14% less time on C, where two threads that each do both take about 40% less ([measured](p5/specifications.md#45-sending-while-encoding-and-more-threads)) |
-| Three encodings at once | Not chosen for lack of a measurement on C. There it gives 13 to 22% more updates than two, and costs other connections nothing in all; their slowest updates take longer. Recommended with point 4 |
+| Two encodings at once | Three give 13 to 22% more updates on C and cost other connections nothing in all; their slowest updates take longer |
 | ZRLE with history for small updates, and alone for large ones | A packer cannot go on after data that it has not seen: the client's history is then another one |
