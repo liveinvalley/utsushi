@@ -7,6 +7,10 @@
 # `Pack` of `packing.rs`. The limits are proved there (P4 instruction §2 rule 8).
 crates/utsushi-rfb/src/zlib.rs
 
+# JPEG by a third-party crate, behind the trait `Jpeg` of `utsushi-fb/src/tight.rs`.
+# The length is limited here and stated there (P5 instruction §2 rule 4).
+crates/utsushi-rfb/src/jpeg.rs
+
 # P0 probe: the plain-Rust copy that the Kani harness compares with.
 tools/verif-probe/src/plain.rs
 

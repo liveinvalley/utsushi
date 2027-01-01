@@ -92,16 +92,16 @@ async fn changing_the_pixel_format_resends_the_frame() {
     }
 }
 
-/// One zlib stream for the whole life of the connection: over many updates, and over
-/// changes of the pixel format, with Raw between them.
+/// The zlib streams of a connection for its whole life: over many updates, and over
+/// changes of the pixel format, with Raw between them, and with the other encoding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn zrle_reconstructs_the_frame_in_every_pixel_format() {
+async fn zrle_and_tight_reconstruct_the_frame_in_every_pixel_format() {
     // Cells of 64×64 with parts of cells at the right and the lower edge.
     let (mut ctl, source) = Controller::new(200, 150, 0x21e);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
-    let list = [COPY_RECT, CURSOR, ZRLE, RAW];
+    let mut list = [COPY_RECT, CURSOR, ZRLE, TIGHT, RAW];
     let mut c = ready_client(addr, &ctl, FORMATS[0], &list).await;
-    for format in FORMATS {
+    for format in FORMATS.into_iter().chain(FORMATS) {
         c.set_pixel_format(format).await;
         for _ in 0..10 {
             ctl.random_step();
@@ -112,27 +112,142 @@ async fn zrle_reconstructs_the_frame_in_every_pixel_format() {
         ctl.random_step();
         c.update_and_check(&ctl.model).await;
         c.raw_rects = 0;
+        list.swap(2, 3);
         c.set_encodings(&list).await;
     }
-    assert!(c.copy_rects > 0 && c.zrle_rects > 0);
+    assert!(c.copy_rects > 0 && c.zrle_rects > 50 && c.tight_rects > 50);
 }
 
-/// E-3: the client's list decides. Tight is not written yet, so a client that has it
-/// first gets ZRLE if it has that too.
+/// A frame of many pieces, several of them in work at once: they arrive in the order of
+/// their headers, with the data of each where it belongs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_pieces_at_once_stay_in_order() {
+    let (mut ctl, source) = Controller::new(2100, 200, 0xbad);
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    let mut clients = Vec::new();
+    for list in [
+        &[ZRLE, CURSOR][..],
+        &[TIGHT, CURSOR],
+        &[TIGHT, -24, CURSOR],
+        &[CURSOR],
+    ] {
+        // The first frame is compared as it is, so JPEG comes after it.
+        let mut c = ready_client(addr, &ctl, FORMATS[0], &[CURSOR]).await;
+        c.set_encodings(list).await;
+        clients.push(c);
+    }
+    for t in 1..8 {
+        let full = Rect::new(0, 0, 2100, 200);
+        ctl.model.paint(full, t);
+        ctl.send(SourceEvent::Frame {
+            moves: Vec::new(),
+            dirty: vec![full],
+        });
+        // At the same time, so that they compete for the processors.
+        for c in &mut clients {
+            c.request(true).await;
+        }
+        for (i, c) in clients.iter_mut().enumerate() {
+            c.read_update().await.expect("update");
+            // JPEG has a loss, so there what it has drawn is compared elsewhere.
+            assert_eq!(c.jpegs.is_empty(), i != 2, "client {i}");
+            let mut expected = ctl.model.clone();
+            for &[x, y, w, h] in &c.jpegs {
+                let mut sum = 0;
+                for row in y..y + h {
+                    let at = (row * 2100 + x) * 4..(row * 2100 + x + w) * 4;
+                    let (got, real) = (&c.frame[at.clone()], &mut expected.pixels[at]);
+                    // The fourth byte has no meaning.
+                    for (i, (a, b)) in got.iter().zip(&*real).enumerate() {
+                        sum += usize::from(a.abs_diff(*b)) * usize::from(i % 4 != 3);
+                    }
+                    real.copy_from_slice(got);
+                }
+                // A piece at a wrong place would be far off.
+                let mean = sum / (w * h * 3);
+                assert!(mean < 10, "{x} {y}: {mean}");
+            }
+            c.check(&expected);
+        }
+    }
+}
+
+/// Only what looks like a photo goes as JPEG, and only if the client takes it. The rest
+/// of the frame has no loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_photo_goes_as_jpeg() {
+    let (mut ctl, source) = Controller::new(300, 200, 9);
+    let photo = Rect::new(64, 64, 128, 64);
+    let paint = |model: &mut support::source::Model| {
+        for (i, p) in model.pixels.chunks_mut(4).enumerate() {
+            let (x, y) = (i as u32 % 300, i as u32 / 300);
+            let inside = (64..192).contains(&x) && (64..128).contains(&y);
+            // Soft, with a little noise; the rest is a few flat fields.
+            let noise = (x * 7919 + y * 104_729) % 5;
+            let colour = if inside {
+                [x + noise, 2 * (y - 50) + noise, (x + y) / 2 + noise]
+            } else {
+                [x / 40 * 30, y / 40 * 50, 200]
+            };
+            p[..3].copy_from_slice(&colour.map(|v| v as u8));
+        }
+    };
+    paint(&mut ctl.model);
+    let start_model = ctl.model.clone();
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    ctl.send(SourceEvent::Frame {
+        moves: Vec::new(),
+        dirty: vec![Rect::new(0, 0, 300, 200)],
+    });
+    for (quality, format, most) in [
+        (Some(0), FORMATS[0], Some(40)),
+        (Some(6), FORMATS[0], Some(12)),
+        (Some(9), FORMATS[0], Some(5)),
+        (None, FORMATS[0], None),
+    ] {
+        let mut c = Client::connect(addr, PASSWORD).await.unwrap();
+        c.set_pixel_format(format).await;
+        let mut list = vec![TIGHT, CURSOR, RAW];
+        list.extend(quality.map(|q| -32 + q));
+        c.set_encodings(&list).await;
+        c.request(false).await;
+        c.read_update().await.unwrap();
+        let Some(most) = most else {
+            assert!(c.jpegs.is_empty());
+            c.check(&start_model);
+            continue;
+        };
+        assert_eq!(c.jpegs, [[64, 64, 128, 64]], "quality {quality:?}");
+        let (mut sum, mut lossless) = (0, start_model.clone());
+        for y in photo.y..photo.y + photo.h {
+            for x in photo.x..photo.x + photo.w {
+                let at = ((y * 300 + x) * 4) as usize;
+                for i in at..at + 3 {
+                    sum += u32::from(c.frame[i].abs_diff(start_model.pixels[i]));
+                }
+                lossless.pixels[at..at + 4].copy_from_slice(&c.frame[at..at + 4]);
+            }
+        }
+        let mean = sum / (photo.w * photo.h * 3);
+        assert!(mean <= most, "quality {quality:?}: mean difference {mean}");
+        c.check(&lossless);
+    }
+}
+
+/// E-3: the client's list decides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_list_decides_on_the_encoding() {
     let (ctl, source) = Controller::new(300, 100, 4);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
-    for (list, zrle) in [
-        (&[TIGHT, ZRLE, RAW][..], true),
-        (&[RAW, ZRLE], true),
-        (&[TIGHT, RAW], false),
-        (&[], false),
+    for (list, tight, zrle, raw) in [
+        (&[TIGHT, ZRLE, RAW][..], 2, 0, 0),
+        (&[RAW, ZRLE, TIGHT], 0, 2, 0),
+        (&[], 0, 0, 1),
     ] {
         let c = ready_client(addr, &ctl, FORMATS[0], list).await;
         assert_eq!(
-            (c.zrle_rects, c.raw_rects),
-            if zrle { (2, 0) } else { (0, 1) }
+            (c.tight_rects, c.zrle_rects, c.raw_rects),
+            (tight, zrle, raw)
         );
     }
 }

@@ -28,7 +28,13 @@ allow = [
 unused-allowed-license = "allow"
 # libFuzzer (part of LLVM) is under NCSA, a permissive licence. It is used only
 # by the fuzz targets in fuzz/, which are never shipped (P1 instruction 3.5).
-exceptions = [{ name = "libfuzzer-sys", allow = ["NCSA"] }]
+# jpeg-encoder goes back to code of the Independent JPEG Group, whose licence is
+# permissive; it asks for a sentence in the documentation, which README.md has
+# (ADR-024, P5 instruction stage 5).
+exceptions = [
+    { name = "libfuzzer-sys", allow = ["NCSA"] },
+    { name = "jpeg-encoder", allow = ["IJG"] },
+]
 
 [sources]
 unknown-registry = "deny"

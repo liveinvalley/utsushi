@@ -5,23 +5,32 @@
 //! something else: [`Sending::progress`] can be dropped at any time, and goes on
 //! from there. So the client's messages are read, and a move is followed, while an
 //! update is on its way.
+//!
+//! Up to [`AT_ONCE`] rectangles of a connection are encoded at once. The [`Outbox`]
+//! keeps them in order, and [`need`] is the one place that says which zlib stream a
+//! rectangle uses (P5 specifications §4.5).
 
-use std::future::Future;
 use std::io;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::task::JoinSet;
 use tracing::{debug, info};
 use utsushi_fb::cursor::CursorImage;
+use utsushi_fb::encoding::ENCODING_TIGHT;
+use utsushi_fb::pieces::{Piece, pieces};
 use utsushi_fb::pixel::ValidPixelFormat;
 use utsushi_fb::rect::Rect;
 use utsushi_fb::zrle;
-use utsushi_rfb::outbox::{Encoded, Outbox, Streams};
-use utsushi_rfb::server::{bare_rectangle, copy_rectangle, cursor_rectangle, raw_rectangle};
+use utsushi_rfb::handshake::Authenticated;
+use utsushi_rfb::jpeg::Pictures;
+use utsushi_rfb::outbox::{Done, Need, Outbox, Ticket};
+use utsushi_rfb::server::{
+    bare_rectangle, copy_rectangle, cursor_rectangle, jpeg_rectangle, raw_rectangle,
+};
 use utsushi_rfb::update::{Header, Running};
 use utsushi_rfb::zlib::Deflate;
 
@@ -35,6 +44,11 @@ static TURNS: LazyLock<Semaphore> = LazyLock::new(|| {
     Semaphore::new((processors - 1).max(1))
 });
 
+/// So many rectangles of one connection are encoded at once. Each but the first needs
+/// a processor that is free at that moment: a connection may take two, but it never
+/// keeps another one waiting for its second.
+const AT_ONCE: usize = 2;
+
 /// What goes into one rectangle.
 #[derive(Debug)]
 pub(crate) enum Body {
@@ -47,17 +61,58 @@ pub(crate) enum Body {
     Raw(Rect),
     /// This piece of the frame, and the level of zlib.
     Zrle(Rect, u8),
+    /// The same, without JPEG.
+    Tight(Rect, u8),
+    /// The same as JPEG, with the client's quality level. The level of zlib counts if
+    /// the piece cannot go as JPEG.
+    Jpeg(Rect, u8, u8),
 }
 
-/// An update whose rectangles are fixed. The pixel format is that of its beginning.
+/// How a rectangle uses the zlib streams. One stream of Tight is in use, and goes on
+/// over all pieces; JPEG needs none, so it can be in work beside it. Only a picture
+/// that the encoder refuses takes stream 3, which it begins anew.
+fn need(body: &Body) -> Need {
+    match body {
+        Body::Bare | Body::Cursor(_) | Body::Copy(..) | Body::Raw(_) => Need::Nothing,
+        Body::Zrle(..) => Need::Zrle,
+        Body::Tight(..) => Need::Tight {
+            stream: 0,
+            alone: false,
+        },
+        Body::Jpeg(..) => Need::Tight {
+            stream: 3,
+            alone: true,
+        },
+    }
+}
+
+/// The damage of an update for a client that takes JPEG. It is cut on a thread, as
+/// that looks at every pixel.
+pub(crate) struct Uncut {
+    pub(crate) damage: Vec<Rect>,
+    /// The corner of the frame that the client sees at 0, 0.
+    pub(crate) corner: (u32, u32),
+    pub(crate) level: u8,
+    pub(crate) quality: u8,
+}
+
+/// The pixel format is that of the beginning of the update.
 pub(crate) struct Update {
-    /// The header of the message.
-    pub(crate) head: Vec<u8>,
-    pub(crate) running: Running,
-    /// One for each header of `running`, in the same order.
-    pub(crate) bodies: std::vec::IntoIter<Body>,
+    pub(crate) headers: Vec<Header>,
+    /// One for each header, in the same order.
+    pub(crate) bodies: Vec<Body>,
+    /// More rectangles to come after them.
+    pub(crate) uncut: Option<Uncut>,
     pub(crate) frame: Arc<Frame>,
     pub(crate) format: ValidPixelFormat,
+}
+
+/// An update whose rectangles are fixed.
+struct Fixed {
+    running: Running,
+    bodies: std::iter::Peekable<std::vec::IntoIter<Body>>,
+    frame: Arc<Frame>,
+    format: ValidPixelFormat,
 }
 
 /// What the connections of a listener have sent, since the last report.
@@ -107,9 +162,13 @@ struct Progress {
     encoding: Duration,
 }
 
-/// What a thread that encodes gives back. `None`: the rectangle cannot be written,
-/// so the connection has to end.
-type Job = Pin<Box<dyn Future<Output = Option<(Streams<Deflate>, Encoded, Duration)>> + Send>>;
+/// What a thread gives back, and how long it took.
+enum Job {
+    /// The pieces of an [`Uncut`].
+    Cut(Vec<Piece>),
+    /// `None`: the rectangle cannot be written, so the connection has to end.
+    Encoded(Option<Done<Deflate>>, Duration),
+}
 
 /// See the module.
 pub(crate) struct Sending {
@@ -118,9 +177,11 @@ pub(crate) struct Sending {
     outbox: Outbox<Deflate>,
     /// How much is written of the first of these two that has something.
     at: usize,
+    /// While its damage is being cut.
+    uncut: Option<Update>,
     /// Until the last rectangle is given out; so the frame is kept no longer.
-    update: Option<Update>,
-    job: Option<Job>,
+    update: Option<Fixed>,
+    jobs: JoinSet<Job>,
     progress: Option<Progress>,
 }
 
@@ -135,8 +196,9 @@ impl Sending {
             message: Vec::new(),
             outbox: Outbox::new(),
             at: 0,
+            uncut: None,
             update: None,
-            job: None,
+            jobs: JoinSet::new(),
             progress: None,
         }
     }
@@ -152,79 +214,155 @@ impl Sending {
         self.message = message;
     }
 
-    /// Sends this update next.
-    pub(crate) fn begin(&mut self, mut update: Update) -> io::Result<()> {
+    /// Sends this update next. It has a rectangle, or damage to be cut.
+    pub(crate) fn begin(&mut self, update: Update, auth: &Authenticated) -> io::Result<()> {
         debug_assert!(self.idle());
         self.progress = Some(Progress {
             start: Instant::now(),
-            rects: update.bodies.len(),
+            rects: 0,
             bytes: 0,
             encoding: Duration::ZERO,
         });
-        let head = std::mem::take(&mut update.head);
-        let streams = self.outbox.lend().ok_or_else(|| broken("no room"))?;
-        self.hold(streams, Encoded::plain(head))?;
-        self.update = Some(update);
+        let Some(uncut) = &update.uncut else {
+            return self.fix(update, auth);
+        };
+        let (frame, damage) = (Arc::clone(&update.frame), uncut.damage.clone());
+        self.uncut = Some(update);
+        self.start(None, move || {
+            Job::Cut(pieces(&damage, frame.size(), Some(&frame.as_frame_ref())))
+        });
+        Ok(())
+    }
+
+    /// The pieces of the damage are known.
+    fn cut(&mut self, pieces: &[Piece], auth: &Authenticated) -> io::Result<()> {
+        let mut update = self.uncut.take().ok_or_else(|| broken("nothing to cut"))?;
+        let Uncut {
+            corner: (x, y),
+            level,
+            quality,
+            ..
+        } = *update.uncut.as_ref().ok_or_else(|| broken("no damage"))?;
+        for p in pieces {
+            let r = p.rect;
+            let shown = Rect::new(r.x - x, r.y - y, r.w, r.h);
+            update.headers.push(header(shown, ENCODING_TIGHT));
+            update.bodies.push(if p.jpeg {
+                Body::Jpeg(r, level, quality)
+            } else {
+                Body::Tight(r, level)
+            });
+        }
+        self.fix(update, auth)
+    }
+
+    /// The list of the rectangles is complete.
+    fn fix(&mut self, update: Update, auth: &Authenticated) -> io::Result<()> {
+        if let Some(progress) = &mut self.progress {
+            progress.rects = update.bodies.len();
+        }
+        let mut head = Vec::new();
+        // At most 3 + 16 moves + `MAX_STRIPS`, which a `u16` counts.
+        let running = Running::begin(auth, update.headers, &mut head)
+            .ok_or_else(|| broken("too many rectangles, or none"))?;
+        let ticket = self.outbox.lend(Need::Nothing, 0);
+        self.hold(ticket.ok_or_else(|| broken("no room"))?, head)?;
+        self.update = Some(Fixed {
+            running,
+            bodies: update.bodies.into_iter().peekable(),
+            frame: update.frame,
+            format: update.format,
+        });
         self.go_on()
     }
 
-    fn hold(&mut self, streams: Streams<Deflate>, e: Option<Encoded>) -> io::Result<()> {
-        let e = e.ok_or_else(|| broken("a rectangle is too long"))?;
-        self.outbox.take_back(streams, e);
+    fn hold(&mut self, ticket: Ticket<Deflate>, bytes: Vec<u8>) -> io::Result<()> {
+        let done = ticket
+            .plain(bytes)
+            .ok_or_else(|| broken("a rectangle is too long"))?;
+        self.outbox.take_back(done);
         Ok(())
     }
 
     /// Gives out rectangles to be encoded, as long as there is room for them.
     fn go_on(&mut self) -> io::Result<()> {
         while let Some(update) = &mut self.update {
-            let Some(body) = update.bodies.as_slice().first() else {
+            let Some(body) = update.bodies.peek() else {
                 self.update = None;
                 return Ok(());
             };
-            // None while the streams are lent, which is while there is a job.
-            let Some(streams) = self.outbox.lend() else {
+            let level = match body {
+                Body::Zrle(_, level) | Body::Tight(_, level) | Body::Jpeg(_, level, _) => *level,
+                _ => 0,
+            };
+            let short = matches!(body, Body::Bare | Body::Copy(..) | Body::Cursor(_));
+            let mut turn = None;
+            if !short && !self.jobs.is_empty() {
+                if self.jobs.len() >= AT_ONCE {
+                    return Ok(());
+                }
+                let Ok(free) = TURNS.try_acquire() else {
+                    return Ok(());
+                };
+                turn = Some(free);
+            }
+            // None: there is no room, or the stream is with a thread.
+            let Some(ticket) = self.outbox.lend(need(body), level) else {
                 return Ok(());
             };
-            let header = update
-                .running
-                .next_header()
-                .ok_or_else(|| broken("more bodies than headers"))?;
+            let (Some(body), Some(header)) = (update.bodies.next(), update.running.next_header())
+            else {
+                return Err(broken("more bodies than headers"));
+            };
             let bytes = match body {
-                Body::Raw(r) => {
-                    let (frame, format, r) = (Arc::clone(&update.frame), update.format, *r);
-                    self.job = Some(Box::pin(in_turn(move || {
-                        let bytes = raw_rectangle(header, &frame.as_frame_ref(), r, &format)?;
-                        Some((streams, Encoded::plain(bytes)?))
-                    })));
-                    update.bodies.next();
-                    continue;
-                }
-                Body::Zrle(r, level) => {
-                    let (frame, format) = (Arc::clone(&update.frame), update.format);
-                    let (r, level) = (*r, *level);
-                    self.job = Some(Box::pin(in_turn(move || {
-                        let mut streams = streams;
-                        let mut plain = Vec::new();
-                        zrle::encode(&frame.as_frame_ref(), r, &format, &mut plain);
-                        let e = streams.zrle(header, &plain, level)?;
-                        Some((streams, e))
-                    })));
-                    update.bodies.next();
-                    continue;
-                }
                 // These are short.
                 Body::Bare => bare_rectangle(header),
-                Body::Copy(x, y) => copy_rectangle(header, *x, *y),
+                Body::Copy(x, y) => copy_rectangle(header, x, y),
                 Body::Cursor(image) => {
                     let pixel = update.format.bytes_per_pixel() as u8;
-                    cursor_rectangle(header, image, pixel)
+                    cursor_rectangle(header, &image, pixel)
+                }
+                _ => {
+                    let (frame, format) = (Arc::clone(&update.frame), update.format);
+                    self.start(turn, move || {
+                        let start = Instant::now();
+                        let done = encode(ticket, header, &body, &frame, &format);
+                        Job::Encoded(done, start.elapsed())
+                    });
+                    continue;
                 }
             };
-            update.bodies.next();
             let bytes = bytes.ok_or_else(|| broken("a header that does not fit its body"))?;
-            self.hold(streams, Encoded::plain(bytes))?;
+            self.hold(ticket, bytes)?;
         }
         Ok(())
+    }
+
+    /// Runs `work` on a thread for it, once it is its turn.
+    fn start(
+        &mut self,
+        turn: Option<SemaphorePermit<'static>>,
+        work: impl FnOnce() -> Job + Send + 'static,
+    ) {
+        self.jobs.spawn(async move {
+            let turn = match turn {
+                Some(turn) => turn,
+                None => TURNS.acquire().await.expect("never closed"),
+            };
+            let done = tokio::task::spawn_blocking(move || {
+                // Until the work is done, also if the connection ends meanwhile.
+                let _turn = turn;
+                work()
+            });
+            match done.await {
+                Ok(job) => job,
+                Err(e) => match e.try_into_panic() {
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    // The runtime ends.
+                    Err(_) => Job::Encoded(None, Duration::ZERO),
+                },
+            }
+        });
     }
 
     /// Waits for the next step, and takes it. To be called while not
@@ -233,6 +371,7 @@ impl Sending {
         &mut self,
         writer: &mut (impl AsyncWrite + Unpin),
         sent: &Sent,
+        auth: &Authenticated,
     ) -> io::Result<()> {
         let bytes = if self.message.is_empty() {
             self.outbox.first()
@@ -244,17 +383,23 @@ impl Sending {
         tokio::select! {
             written = async { write(writer, bytes.unwrap_or_default(), at).await },
                 if bytes.is_some() => written?,
-            done = async { self.job.as_mut().expect("asked below").await },
-                if self.job.is_some() =>
-            {
-                self.job = None;
-                let (streams, e, took) =
-                    done.ok_or_else(|| broken("a rectangle could not be encoded"))?;
-                self.outbox.take_back(streams, e);
-                if let Some(progress) = &mut self.progress {
-                    progress.encoding += took;
-                }
-                return self.go_on();
+            Some(job) = self.jobs.join_next() => {
+                let job = job.or_else(|e| match e.try_into_panic() {
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Err(_) => Err(broken("the runtime ends")),
+                })?;
+                return match job {
+                    Job::Cut(pieces) => self.cut(&pieces, auth),
+                    Job::Encoded(done, took) => {
+                        let done = done
+                            .ok_or_else(|| broken("a rectangle could not be encoded"))?;
+                        self.outbox.take_back(done);
+                        if let Some(progress) = &mut self.progress {
+                            progress.encoding += took;
+                        }
+                        self.go_on()
+                    }
+                };
             }
         }
         let written = std::mem::take(&mut self.at);
@@ -268,7 +413,7 @@ impl Sending {
             return Ok(());
         };
         progress.bytes += written;
-        if self.update.is_none() && self.job.is_none() && self.outbox.first().is_none() {
+        if self.update.is_none() && self.outbox.is_empty() {
             debug!(
                 rects = progress.rects,
                 bytes = progress.bytes,
@@ -283,24 +428,30 @@ impl Sending {
     }
 }
 
-/// Runs `encode` on a thread for it, once it is its turn.
-async fn in_turn(
-    encode: impl FnOnce() -> Option<(Streams<Deflate>, Encoded)> + Send + 'static,
-) -> Option<(Streams<Deflate>, Encoded, Duration)> {
-    let turn = TURNS.acquire().await.expect("never closed");
-    let done = tokio::task::spawn_blocking(move || {
-        // Until the work is done, also if the connection ends meanwhile.
-        let _turn = turn;
-        let start = Instant::now();
-        encode().map(|(streams, e)| (streams, e, start.elapsed()))
-    });
-    match done.await {
-        Ok(done) => done,
-        Err(e) => match e.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            // The runtime ends.
-            Err(_) => None,
-        },
+/// One rectangle of pixels. `None`: it cannot be written, so the connection has to end.
+fn encode(
+    ticket: Ticket<Deflate>,
+    header: Header,
+    body: &Body,
+    frame: &Frame,
+    format: &ValidPixelFormat,
+) -> Option<Done<Deflate>> {
+    let frame = frame.as_frame_ref();
+    match body {
+        Body::Raw(r) => ticket.plain(raw_rectangle(header, &frame, *r, format)?),
+        Body::Zrle(r, _) => {
+            let mut plain = Vec::new();
+            zrle::encode(&frame, *r, format, &mut plain);
+            ticket.zrle(header, &plain)
+        }
+        Body::Tight(r, _) => ticket.tight(header, &frame, *r, format),
+        Body::Jpeg(r, _, quality) => {
+            match jpeg_rectangle(header, &frame, *r, *quality, &mut Pictures) {
+                Some(bytes) => ticket.plain(bytes),
+                None => ticket.tight(header, &frame, *r, format),
+            }
+        }
+        Body::Bare | Body::Cursor(_) | Body::Copy(..) => None,
     }
 }
 

@@ -1,20 +1,26 @@
 //! Times of the single steps, without a network.
 
 use std::hint::black_box;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::Instant;
 
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
+use utsushi_fb::encoding::{ENCODING_TIGHT, ENCODING_ZRLE};
 use utsushi_fb::frame::FrameRef;
-use utsushi_fb::pieces::pieces;
-use utsushi_fb::pixel::{PixelFormat, convert};
+use utsushi_fb::pieces::{Piece, pieces};
+use utsushi_fb::pixel::{PixelFormat, ValidPixelFormat, convert};
 use utsushi_fb::pointer::Pointer;
-use utsushi_fb::rect::FrameSize;
+use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::strips::strips;
 use utsushi_fb::view::Shared;
 use utsushi_fb::zrle::encode;
-use utsushi_rfb::packing::Stream;
+use utsushi_rfb::jpeg::Pictures;
+use utsushi_rfb::outbox::{Done, Need, Outbox, Ticket};
+use utsushi_rfb::packing::{Pack, pack};
+use utsushi_rfb::server::jpeg_rectangle;
+use utsushi_rfb::update::Header;
 use utsushi_rfb::zlib::Deflate;
 
 use crate::content::{Content, Stamp};
@@ -114,7 +120,7 @@ pub fn run() {
             );
         }
     }
-    zrle();
+    encodings();
     views();
 }
 
@@ -156,8 +162,9 @@ fn views() {
     }
 }
 
-/// The product's ZRLE for a whole frame, piece by piece, on one thread.
-fn zrle() {
+/// The product's ZRLE and Tight for a whole frame, piece by piece, as a connection has
+/// them encoded: each piece on any of some threads, and in order.
+fn encodings() {
     let (width, height) = (1920, 1080);
     let size = FrameSize::new(width as u32, height as u32);
     for kind in ["text", "desktop", "full", "video"] {
@@ -165,32 +172,203 @@ fn zrle() {
         let mut pixels = vec![0; content.bytes()];
         content.draw(Stamp { number: 1, ms: 0 }, &mut pixels);
         let source = FrameRef::new(&pixels, size, width * 4).expect("a frame");
-        for bits in [32, 16] {
-            let format = format(bits).validate().expect("a valid format");
-            let (mut plain, mut packed) = (Vec::new(), Vec::new());
-            let (tiles, _) = time(|| {
-                for p in pieces(&[size.full()], size, None) {
-                    plain.clear();
-                    encode(&source, p.rect, &format, &mut plain);
-                    black_box(&plain);
+        for way in Way::ALL {
+            let cut = || pieces(&[size.full()], size, way.jpeg().then_some(&source));
+            let (cutting, _) = time(|| drop(black_box(cut())));
+            for threads in 1..=3 {
+                if threads > 1 && matches!(way, Way::One) {
+                    continue;
                 }
-            });
-            let mut bytes = 0;
-            let (all, most) = time(|| {
-                let mut stream = Stream::<Deflate>::new();
-                bytes = 0;
-                for p in pieces(&[size.full()], size, None) {
-                    plain.clear();
-                    packed.clear();
-                    encode(&source, p.rect, &format, &mut plain);
-                    assert!(stream.pack(&plain, 1, &mut packed));
-                    bytes += packed.len() + 16;
-                }
-            });
-            println!(
-                "{width}x{height} ZRLE, {kind}, {bits} bits: {all:.1} {most:.1}, of it tiles {tiles:.1}; {} KB",
-                bytes.div_ceil(1000)
-            );
+                let mut bytes = 0;
+                let (all, most) = time(|| bytes = one(&source, &cut(), way, threads));
+                println!(
+                    "{width}x{height} {kind}, {}, {threads} threads: {all:.1} {most:.1}, of it cutting {cutting:.1}; {} KB",
+                    way.name(),
+                    bytes.div_ceil(1000)
+                );
+            }
         }
+    }
+    small();
+}
+
+/// How the pieces use the zlib streams (P5 specifications §4.5).
+#[derive(Clone, Copy)]
+enum Way {
+    Zrle,
+    /// A: one stream of Tight, which goes on. What the product does.
+    One,
+    /// B: as many as threads, in turn; each goes on.
+    Several,
+    /// C, D and E: every piece begins its stream anew. For whole frames the three are
+    /// the same.
+    Alone,
+    /// A, with JPEG beside it. What the product does.
+    Jpeg,
+}
+
+impl Way {
+    const ALL: [Way; 5] = [Way::Zrle, Way::One, Way::Several, Way::Alone, Way::Jpeg];
+
+    fn name(self) -> &'static str {
+        match self {
+            Way::Zrle => "ZRLE",
+            Way::One => "Tight, one stream (A)",
+            Way::Several => "Tight, several streams (B)",
+            Way::Alone => "Tight, each piece alone (C, D, E)",
+            Way::Jpeg => "Tight, one stream, and JPEG",
+        }
+    }
+
+    fn jpeg(self) -> bool {
+        matches!(self, Way::Jpeg)
+    }
+
+    /// For piece number `i`.
+    fn need(self, p: Piece, i: usize, threads: usize) -> Need {
+        let (stream, alone) = match self {
+            Way::Zrle => return Need::Zrle,
+            Way::Several => ((i % threads) as u8, false),
+            Way::Alone => (1, true),
+            Way::One | Way::Jpeg if p.jpeg => (3, true),
+            Way::One | Way::Jpeg => (0, false),
+        };
+        Need::Tight { stream, alone }
+    }
+}
+
+/// One frame for a new connection. Gives its bytes.
+fn one(source: &FrameRef<'_>, pieces: &[Piece], way: Way, threads: usize) -> usize {
+    let zrle = matches!(way, Way::Zrle);
+    let format = format(32).validate().expect("a valid format");
+    let (to, work) = mpsc::channel::<(Ticket<Deflate>, Piece)>();
+    let work = Mutex::new(work);
+    let (give, done) = mpsc::channel();
+    thread::scope(|s| {
+        for _ in 0..threads {
+            let (work, give) = (&work, give.clone());
+            s.spawn(move || {
+                loop {
+                    let next = work.lock().expect("no panic").recv();
+                    let Ok((ticket, p)) = next else { return };
+                    give.send(encode_piece(source, ticket, p, zrle, &format))
+                        .expect("read below");
+                }
+            });
+        }
+        let mut outbox = Outbox::<Deflate>::new();
+        let (mut next, mut in_work, mut bytes) =
+            (pieces.iter().copied().enumerate().peekable(), 0, 0);
+        loop {
+            while let Some(&(i, p)) = next.peek()
+                && in_work < threads
+                && let Some(ticket) = outbox.lend(way.need(p, i, threads), 1)
+            {
+                next.next();
+                in_work += 1;
+                to.send((ticket, p)).expect("the threads wait");
+            }
+            if in_work == 0 {
+                break;
+            }
+            outbox.take_back(done.recv().expect("the threads work"));
+            in_work -= 1;
+            while let Some(b) = outbox.first() {
+                bytes += b.len();
+                outbox.written();
+            }
+        }
+        drop(to);
+        bytes
+    })
+}
+
+fn encode_piece(
+    source: &FrameRef<'_>,
+    ticket: Ticket<Deflate>,
+    p: Piece,
+    zrle: bool,
+    format: &ValidPixelFormat,
+) -> Done<Deflate> {
+    let r = p.rect;
+    let header = Header {
+        x: r.x as u16,
+        y: r.y as u16,
+        width: r.w as u16,
+        height: r.h as u16,
+        encoding: if zrle { ENCODING_ZRLE } else { ENCODING_TIGHT },
+    };
+    let done = if zrle {
+        let mut plain = Vec::new();
+        encode(source, r, format, &mut plain);
+        ticket.zrle(header, &plain)
+    } else if p.jpeg {
+        let picture = jpeg_rectangle(header, source, r, 8, &mut Pictures);
+        ticket.plain(picture.expect("a picture"))
+    } else {
+        ticket.tight(header, source, r, format)
+    };
+    done.expect("a rectangle")
+}
+
+/// What it costs that ZRLE is packed apart: small updates of a connection, each a new
+/// place of the text, with and without the history of the stream. Tight beside it.
+fn small() {
+    let (width, height) = (1920, 1080);
+    let size = FrameSize::new(width as u32, height as u32);
+    let content = Content::new("text", width, height).expect("a kind");
+    let mut pixels = vec![0; content.bytes()];
+    content.draw(Stamp { number: 1, ms: 0 }, &mut pixels);
+    let source = FrameRef::new(&pixels, size, width * 4).expect("a frame");
+    let format = format(32).validate().expect("a valid format");
+    for (w, h) in [(10, 20), (100, 20), (600, 20), (600, 200)] {
+        // 100 updates, as of typing.
+        let places: Vec<Piece> = (0..100)
+            .flat_map(|i| {
+                let (x, y) = (200 + i * 10 % 900, 100 + i * 7 % 700);
+                pieces(&[Rect::new(x, y, w, h)], size, None)
+            })
+            .collect();
+        let mut history = Deflate::begin(1);
+        let (mut apart, mut going_on, mut tight) = (0, 0, 0);
+        let (mut a, mut b) = (Outbox::<Deflate>::new(), Outbox::<Deflate>::new());
+        let start = Instant::now();
+        for p in &places {
+            let ticket = a.lend(Need::Zrle, 1).expect("room");
+            a.take_back(encode_piece(&source, ticket, *p, true, &format));
+            apart += a.first().expect("one").len();
+            a.written();
+        }
+        let us_apart = start.elapsed().as_secs_f64() * 1e4;
+        let start = Instant::now();
+        for p in &places {
+            let (mut plain, mut packed) = (Vec::new(), Vec::new());
+            encode(&source, p.rect, &format, &mut plain);
+            assert!(pack(&mut history, &plain, &mut packed));
+            going_on += packed.len() + 16;
+        }
+        let us_on = start.elapsed().as_secs_f64() * 1e4;
+        let start = Instant::now();
+        for p in &places {
+            let ticket = b.lend(Way::One.need(*p, 0, 1), 1).expect("room");
+            b.take_back(encode_piece(&source, ticket, *p, false, &format));
+            tight += b.first().expect("one").len();
+            b.written();
+        }
+        let us_tight = start.elapsed().as_secs_f64() * 1e4;
+        let mut alone = 0;
+        for p in &places {
+            let ticket = b.lend(Way::Alone.need(*p, 0, 1), 1).expect("room");
+            b.take_back(encode_piece(&source, ticket, *p, false, &format));
+            alone += b.first().expect("one").len();
+            b.written();
+        }
+        println!(
+            "text {w}x{h}, each of 100 updates: ZRLE apart {} bytes, {us_apart:.0} us; with history {} bytes, {us_on:.0} us; Tight {} bytes, {us_tight:.0} us; Tight alone {} bytes",
+            apart / 100,
+            going_on / 100,
+            tight / 100,
+            alone / 100
+        );
     }
 }

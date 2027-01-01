@@ -115,6 +115,16 @@ For Guacamole and noVNC, use another listener with `"vnc"`, on an address that o
 - The files are read when the service starts. After you renew the certificate, restart the service.
 - TLS 1.2 and 1.3 are accepted.
 
+## Pictures through Guacamole
+
+utsushi sends photos and video as JPEG inside Tight, if the client lists Tight and a JPEG quality. TigerVNC and noVNC do. Guacamole does so only if its connection has this parameter:
+
+```
+encodings = tight zrle copyrect raw
+```
+
+Without it Guacamole gets ZRLE, which has no loss and is much larger for video. Guacamole's parameters `compress-level` and `quality-level` have no effect.
+
 ## Selectors that follow whoever connects
 
 `rdp:user=<name>` shows the session of one user. Prefer it: nobody else can change what the clients of the listener see and operate.

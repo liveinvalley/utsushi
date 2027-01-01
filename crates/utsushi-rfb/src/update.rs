@@ -66,20 +66,20 @@ pub open spec fn tight_data_ok(b: Seq<u8>, n: int) -> bool {
 /// ask for. `len` is the length of a TPIXEL.
 pub open spec fn tight_ok(b: Seq<u8>, w: int, h: int, len: int) -> bool {
     &&& b.len() >= 1
-    &&& if b[0] == FILL {
+    &&& if b[0] / 16 == FILL / 16 {
         b.len() == 1 + len
-    } else if b[0] == JPEG {
+    } else if b[0] / 16 == JPEG / 16 {
         length_read(b.skip(1)) matches Some((length, bytes)) && b.len() == 1 + bytes + length
-    } else if b[0] == COPY {
+    } else if !basic(b[0]) {
+        false
+    } else if !filtered(b[0]) {
         tight_data_ok(b.skip(1), w * h * len)
-    } else if b[0] == FILTERED {
+    } else {
         let n = b[2] + 1;
-        let row = packed_row(w, if n == 2 { 1 } else { 8 });
+        let row = packed_row(w, place_bits(n));
         &&& b.len() >= 3 + n * len
         &&& b[1] == PALETTE
         &&& tight_data_ok(b.skip(3 + n * len), row * h)
-    } else {
-        false
     }
 }
 
