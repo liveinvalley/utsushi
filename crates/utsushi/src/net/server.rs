@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use super::seat::{Bound, Stills};
 use super::security::Security;
 use super::{connection, handshake};
 use crate::config::{DEFAULT_DEBOUNCE, Monitor, SharedFlag};
+use crate::log::LOGIN;
 
 /// `--max-clients` default.
 pub const DEFAULT_MAX_CLIENTS: usize = 8;
@@ -107,7 +109,50 @@ pub(crate) struct Shared {
     trusted: Vec<Source>,
     epoch: Instant,
     seats: Mutex<Seats>,
+    tally: Tally,
     clients: Clients,
+}
+
+/// How often a listener says how many connections did not log in. Each of
+/// them is logged only at the `debug` level: whoever reaches the listener can
+/// make as many as they like, and must not fill the log with them.
+const TALLY_EVERY: Duration = Duration::from_secs(10);
+
+/// The connections that did not log in, since the last report.
+#[derive(Debug, Default)]
+struct Tally {
+    /// Closed at once: no place, or too many from the source.
+    refused: AtomicU64,
+    /// Closed for a newer connection.
+    displaced: AtomicU64,
+    /// Ended in the handshake, by the client, by a mistake or by the time.
+    ended: AtomicU64,
+}
+
+impl Tally {
+    fn count(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One line, if there is something to say.
+    fn report(&self, listener: &str) {
+        let take = |counter: &AtomicU64| counter.swap(0, Ordering::Relaxed);
+        let (refused, displaced, ended) = (
+            take(&self.refused),
+            take(&self.displaced),
+            take(&self.ended),
+        );
+        if refused + displaced + ended > 0 {
+            info!(
+                listener = ?listener,
+                refused,
+                displaced,
+                ended,
+                seconds = TALLY_EVERY.as_secs(),
+                "connections that did not log in (each one: UTSUSHI_LOG=debug)"
+            );
+        }
+    }
 }
 
 /// Who has a place on the listener, and how to close those that have not
@@ -141,6 +186,7 @@ impl Shared {
                 closers: HashMap::new(),
                 rates: Rates::default(),
             }),
+            tally: Tally::default(),
             clients: Clients::default(),
         }
     }
@@ -240,7 +286,7 @@ impl Shared {
                 }
                 (Entered::NotBefore(t), now) => {
                     let delay_ms = t - now;
-                    info!(
+                    debug!(
                         delay_ms,
                         "delaying the challenge after failed authentications"
                     );
@@ -456,8 +502,17 @@ pub async fn serve(
     // Neither the address nor `max_clients`: both are values of the
     // configuration file.
     info!(listener = ?name, "listening");
+    let mut report = tokio::time::interval(TALLY_EVERY);
+    report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = report.tick() => {
+                shared.tally.report(&name);
+                continue;
+            }
+        };
+        let (stream, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(e) if is_per_connection(&e) => {
                 debug!(error = %e, "accept failed for one connection");
@@ -474,7 +529,8 @@ pub async fn serve(
         let (place, closed) = match shared.arrive(id, peer.ip()) {
             Ok(arrived) => arrived,
             Err(reason) => {
-                warn!(%peer, listener = ?name, "connection refused: {reason}");
+                Tally::count(&shared.tally.refused);
+                debug!(%peer, listener = ?name, "connection refused: {reason}");
                 drop(stream);
                 continue;
             }
@@ -509,21 +565,22 @@ async fn handle(
             tokio::select! {
                 biased;
                 _ = &mut closed => {
-                    info!("closed: it had not authenticated, and newer connections needed its place");
+                    Tally::count(&shared.tally.displaced);
+                    debug!("closed: it had not authenticated, and newer connections needed its place");
                     return;
                 }
                 result = $handshake => result,
             }
         };
     }
-    info!("connected");
+    debug!("connected");
     if let Err(e) = stream.set_nodelay(true) {
         debug!(error = %e, "set_nodelay failed");
     }
     match &shared.config.security {
         Security::Vnc { password } => {
             let result = unless_closed!(handshake::run(shared, password, &mut stream, peer.ip()));
-            if let Some(passed) = passed(result).filter(|_| admitted(&mut place)) {
+            if let Some(passed) = passed(shared, result).filter(|_| admitted(&mut place)) {
                 let (reader, writer) = stream.into_split();
                 serve_client(shared, id, reader, writer, passed).await;
             }
@@ -535,7 +592,8 @@ async fn handle(
                 stream,
                 peer.ip()
             ));
-            if let Some((stream, passed)) = passed(result).filter(|_| admitted(&mut place)) {
+            if let Some((stream, passed)) = passed(shared, result).filter(|_| admitted(&mut place))
+            {
                 let (reader, writer) = tokio::io::split(stream);
                 serve_client(shared, id, reader, writer, passed).await;
             }
@@ -548,24 +606,20 @@ async fn handle(
 fn admitted(place: &mut Place) -> bool {
     let admitted = place.authenticated();
     if !admitted {
-        warn!("refused after the handshake: too many clients");
+        warn!(target: LOGIN, "refused after the handshake: too many clients");
     }
     admitted
 }
 
 /// What a handshake gave, or `None` with a note in the log.
-fn passed<T>(result: io::Result<Option<T>>) -> Option<T> {
+fn passed<T>(shared: &Shared, result: io::Result<Option<T>>) -> Option<T> {
     match result {
-        Ok(Some(done)) => Some(done),
-        Ok(None) => {
-            info!("closed during the handshake");
-            None
-        }
-        Err(e) => {
-            info!(error = %e, "handshake ended");
-            None
-        }
+        Ok(Some(done)) => return Some(done),
+        Ok(None) => debug!("closed during the handshake"),
+        Err(e) => debug!(error = %e, "handshake ended"),
     }
+    Tally::count(&shared.tally.ended);
+    None
 }
 
 /// Serves a client that has passed the handshake.

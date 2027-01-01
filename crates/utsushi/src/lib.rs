@@ -14,6 +14,7 @@
 pub mod cli;
 pub mod config;
 pub mod helper;
+pub mod log;
 pub mod net;
 #[cfg(windows)]
 pub mod os;
