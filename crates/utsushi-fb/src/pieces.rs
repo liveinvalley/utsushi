@@ -851,6 +851,9 @@ pub proof fn pieces_partition(r: Rect, size: FrameSize)
 /// and it has more than 1,280 colours. It depends on the pixels of the cell and
 /// on nothing else, as its arguments show. No property rests on the answer, so
 /// its meaning is left to tests.
+///
+/// The pixels are compared where they are, and it stops as soon as the first half
+/// of the rule is settled either way.
 pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
     requires
         inside_frame(cell, frame.size_spec()),
@@ -860,9 +863,7 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
     if cell.is_empty() {
         return false;
     }
-    let mut colours: Vec<u32> = Vec::with_capacity(64 * 64);
     let mut same: u32 = 0;
-    let ghost w = cell.w as int;
     assert(cell.w * cell.h <= 64 * 64) by (nonlinear_arith)
         requires
             cell.w <= 64,
@@ -870,16 +871,12 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
     ;
     let all = cell.w * cell.h;
     let mut y: u32 = 0;
-    assert(0 * w == 0);
     while y < cell.h
         invariant
             y <= cell.h,
             cell.h <= 64,
             0 < cell.w <= 64,
-            w == cell.w,
             inside_frame(cell, frame.size_spec()),
-            colours@.len() == y * w,
-            y > 0 ==> y * w >= w,
             same <= y * 64,
         decreases cell.h - y,
     {
@@ -887,43 +884,90 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
         if same * 2 >= all {
             return false;
         }
-        let mut x: u32 = 0;
-        proof {
-            assert(0 <= y * w <= 64 * 64 && (y + 1) * w == y * w + w) by (nonlinear_arith)
+        same += alike(frame, cell, y);
+        y += 1;
+        // The rows that are left, which can add this much at most.
+        assert((cell.h - y) * cell.w <= 64 * 64) by (nonlinear_arith)
+            requires
+                0 <= cell.h - y <= 64,
+                cell.w <= 64,
+        ;
+        let left = (cell.h - y) * cell.w;
+        // A photo has too few, whatever they are.
+        if (same + left) * 2 < all {
+            break;
+        }
+    }
+    same * 2 < all && more_colours_than(frame, cell, PICTURE_COLOURS)
+}
+
+/// How many pixels of row `y` of the cell have the colour of the pixel to their left
+/// or above, as far as that one is in the cell.
+fn alike(frame: &FrameRef<'_>, cell: Rect, y: u32) -> (n: u32)
+    requires
+        inside_frame(cell, frame.size_spec()),
+        0 < cell.w <= CELL,
+        y < cell.h <= CELL,
+    ensures
+        n <= cell.w,
+{
+    frame.prove_valid();
+    let (pixels, stride) = (frame.pixels(), frame.stride());
+    let ghost size = frame.size_spec();
+    let _ = pixels.len();
+    proof {
+        assert(0 <= (cell.y + y) * stride <= stride * (size.height - 1)) by (nonlinear_arith)
+            requires
+                0 <= cell.y + y <= size.height - 1,
+                0 <= stride,
+        ;
+        assert(pixels@.len() >= stride * (size.height - 1) + 4 * size.width);
+        if y > 0 {
+            assert((cell.y + y) * stride == (cell.y + y - 1) * stride + stride)
+                by (nonlinear_arith);
+            assert(0 <= (cell.y + y - 1) * stride) by (nonlinear_arith)
                 requires
-                    0 <= y <= 64,
-                    0 < w <= 64,
+                    0 <= cell.y + y - 1,
+                    0 <= stride,
             ;
         }
-        while x < cell.w
-            invariant
-                x <= cell.w,
-                y < cell.h <= 64,
-                0 < cell.w <= 64,
-                w == cell.w,
-                inside_frame(cell, frame.size_spec()),
-                y * w <= 64 * 64,
-                y > 0 ==> y * w >= w,
-                colours@.len() == y * w + x,
-                same <= y * 64 + x,
-            decreases cell.w - x,
-        {
-            let c = colour_at(frame, cell.x + x, cell.y + y);
-            let n = colours.len();
-            if x > 0 && colours[n - 1] == c || y > 0 && colours[n - cell.w as usize] == c {
-                same += 1;
-            }
-            colours.push(c);
-            x += 1;
-        }
-        y += 1;
-        assert(y * w >= w) by (nonlinear_arith)
-            requires
-                y >= 1,
-                w > 0,
-        ;
     }
-    same * 2 < all && more_colours_than(colours.as_slice(), PICTURE_COLOURS)
+    // The first byte of the row, and of the row above it.
+    let row = (cell.y + y) as usize * stride + 4 * cell.x as usize;
+    let above = if y > 0 { row - stride } else { row };
+    let up = y > 0;
+    let bytes = 4 * cell.w as usize;
+    // The row and the one above it, each looked up once, so that the loop has no
+    // index to check that it cannot see through.
+    let here = vstd::slice::slice_subrange(pixels, row, row + bytes);
+    let over = vstd::slice::slice_subrange(pixels, above, above + bytes);
+    // The first pixel has nobody to its left. No `&&` below: a processor guesses
+    // badly which pixels are alike, and is faster if it need not guess.
+    let mut n: u32 = 0;
+    if up & (here[0] == over[0]) & (here[1] == over[1]) & (here[2] == over[2]) {
+        n = 1;
+    }
+    let mut i: usize = 4;
+    while i + 3 < here.len() && i + 3 < over.len()
+        invariant
+            4 <= i <= bytes,
+            i % 4 == 0,
+            4 * n <= i,
+            here@.len() == bytes,
+            over@.len() == bytes,
+            bytes == 4 * cell.w,
+        decreases bytes - i,
+    {
+        let left = (here[i] == here[i - 4]) & (here[i + 1] == here[i - 3]) & (here[i + 2] == here[i
+            - 2]);
+        let above = (here[i] == over[i]) & (here[i + 1] == over[i + 1]) & (here[i + 2] == over[i
+            + 2]);
+        if left | (up & above) {
+            n += 1;
+        }
+        i += 4;
+    }
+    n
 }
 
 /// The colour of a pixel. The byte that no channel uses is set, so none is 0.
@@ -948,41 +992,54 @@ fn colour_at(frame: &FrameRef<'_>, x: u32, y: u32) -> u32
     0xff00_0000 | (pixels[i + 2] as u32) << 16 | (pixels[i + 1] as u32) << 8 | pixels[i] as u32
 }
 
-/// Whether there are more than `most` different colours; none of them is 0.
-fn more_colours_than(colours: &[u32], most: usize) -> bool
+/// Whether the cell has more than `most` different colours.
+fn more_colours_than(frame: &FrameRef<'_>, cell: Rect, most: usize) -> bool
     requires
+        inside_frame(cell, frame.size_spec()),
         most < 4096,
 {
     let mut slots: Vec<u32> = vec![0; 4096];
     let mut found: usize = 0;
-    let mut k: usize = 0;
-    while k < colours.len()
+    let mut y: u32 = 0;
+    while y < cell.h
         invariant
+            inside_frame(cell, frame.size_spec()),
             slots@.len() == 4096,
             found <= most < 4096,
-        decreases colours@.len() - k,
+        decreases cell.h - y,
     {
-        let c = colours[k];
-        let mut at = (c.wrapping_mul(0x9e37_79b1) >> 20) as usize % 4096;
-        // Some slot is free, since there are more of them than colours.
-        let mut left: usize = 4096;
-        while left > 0 && slots[at] != c && slots[at] != 0
+        let mut x: u32 = 0;
+        while x < cell.w
             invariant
+                y < cell.h,
+                inside_frame(cell, frame.size_spec()),
                 slots@.len() == 4096,
-                at < 4096,
-            decreases left,
+                found <= most < 4096,
+            decreases cell.w - x,
         {
-            at = (at + 1) % 4096;
-            left -= 1;
-        }
-        if slots[at] != c {
-            if found == most {
-                return true;
+            let c = colour_at(frame, cell.x + x, cell.y + y);
+            let mut at = (c.wrapping_mul(0x9e37_79b1) >> 20) as usize % 4096;
+            // Some slot is free, since there are more of them than colours.
+            let mut left: usize = 4096;
+            while left > 0 && slots[at] != c && slots[at] != 0
+                invariant
+                    slots@.len() == 4096,
+                    at < 4096,
+                decreases left,
+            {
+                at = (at + 1) % 4096;
+                left -= 1;
             }
-            slots.set(at, c);
-            found += 1;
+            if slots[at] != c {
+                if found == most {
+                    return true;
+                }
+                slots.set(at, c);
+                found += 1;
+            }
+            x += 1;
         }
-        k += 1;
+        y += 1;
     }
     false
 }
@@ -1107,6 +1164,98 @@ pub fn pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rule of [`is_picture`], written down as the specifications have it.
+    fn rule(frame: &FrameRef<'_>, cell: Rect) -> bool {
+        let at = |x: u32, y: u32| {
+            let i = (cell.y + y) as usize * frame.stride() + 4 * (cell.x + x) as usize;
+            let p = frame.pixels();
+            [p[i], p[i + 1], p[i + 2]]
+        };
+        let (mut same, mut colours) = (0, std::collections::HashSet::new());
+        for y in 0..cell.h {
+            for x in 0..cell.w {
+                let c = at(x, y);
+                same += u32::from(x > 0 && at(x - 1, y) == c || y > 0 && at(x, y - 1) == c);
+                colours.insert(c);
+            }
+        }
+        same * 2 < cell.w * cell.h && colours.len() > PICTURE_COLOURS
+    }
+
+    /// Every way to be near the two limits: so many pixels like a neighbour, so many
+    /// colours, cells at the edge of a frame, and a fourth byte that must not count.
+    #[test]
+    fn is_picture_is_the_rule() {
+        let size = FrameSize::new(200, 150);
+        let stride = 200 * 4 + 8;
+        let mut seed = 7u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        let (mut yes, mut no) = (0, 0);
+        for round in 0..400 {
+            // Of 16 pixels, so many repeat the one before; and so many colours.
+            let (repeat, colours) = (next() % 12, [60, 1300, 1800, 3000, 0xff_ffff][round % 5]);
+            let mut pixels = vec![0u8; stride * 150];
+            let mut last = [0u8; 3];
+            for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if next() % 16 >= repeat {
+                    let c = next() % colours * (0xff_ffff / colours);
+                    last = [c as u8, (c >> 8) as u8, (c >> 16) as u8];
+                }
+                // A colour that differs from its neighbour in one channel only.
+                if next() % 8 == 0 {
+                    last[i % 3] ^= 1;
+                }
+                // Some rows are the row above.
+                p[..3].copy_from_slice(&last);
+                p[3] = (i * 31) as u8;
+            }
+            // Some rows are the row above, but for one channel of some pixels.
+            if round % 2 == 0 {
+                for y in (1..150).step_by(1 + round % 3) {
+                    pixels.copy_within((y - 1) * stride..y * stride, y * stride);
+                    for x in 0..200 {
+                        if next() % 4 == 0 {
+                            pixels[y * stride + 4 * x + x % 3] ^= 1;
+                        }
+                    }
+                }
+            }
+            let frame = FrameRef::new(&pixels, size, stride).unwrap();
+            for cell in [
+                Rect::new(0, 0, 64, 64),
+                Rect::new(64, 64, 64, 64),
+                Rect::new(128, 64, 64, 64),
+                Rect::new(192, 128, 8, 22),
+                Rect::new(64, 128, 64, 22),
+                Rect::new(192, 0, 8, 64),
+            ] {
+                // Row by row too: one pixel more or less seldom changes the answer.
+                for y in 0..cell.h {
+                    let at = |x: u32, y: u32| {
+                        let i = (cell.y + y) as usize * stride + 4 * (cell.x + x) as usize;
+                        [pixels[i], pixels[i + 1], pixels[i + 2]]
+                    };
+                    let like = |x: u32| {
+                        x > 0 && at(x - 1, y) == at(x, y) || y > 0 && at(x, y - 1) == at(x, y)
+                    };
+                    let n = (0..cell.w).filter(|&x| like(x)).count();
+                    assert_eq!(
+                        alike(&frame, cell, y) as usize,
+                        n,
+                        "round {round}, {cell:?}"
+                    );
+                }
+                let is = rule(&frame, cell);
+                assert_eq!(is_picture(&frame, cell), is, "round {round}, {cell:?}");
+                if is { yes += 1 } else { no += 1 }
+            }
+        }
+        assert!(yes > 100 && no > 100, "{yes} {no}");
+    }
 
     fn whole(rects: &[Rect], w: u32, h: u32) -> Vec<Rect> {
         let ps = pieces(rects, FrameSize::new(w, h), None);
