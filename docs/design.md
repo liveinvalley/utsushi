@@ -2,7 +2,7 @@
 
 A Windows VNC server in Rust. *utsushi* (映し / 写し): a reflection, a copy.
 
-Status: Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17, with §4.1, §6, §9, §12 and §17 amended on 2026-12-29 with P4 stage 1 ([docs/p4/specifications.md](p4/specifications.md)); Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
+Status: Draft 0.6 (2027-01-01), revised after the P4 review ([docs/p4/stage-7-report.md](p4/stage-7-report.md)): §7.1, §10, §11, §12.3, §14, §15, §16, §17; Draft 0.5 (2026-12-28), revised after the P3 review ([docs/p3/stage-8-report.md](p3/stage-8-report.md)): §5, §6.1, §9, §11, §12, §16, §17, with §4.1, §6, §9, §12 and §17 amended on 2026-12-29 with P4 stage 1 ([docs/p4/specifications.md](p4/specifications.md)); Draft 0.4 (2026-12-25), revised after the P2 review ([docs/p2/stage-6-report.md](p2/stage-6-report.md)): §2, §4.1, §5, §7.1, §12.2, §14, §16, §17; Draft 0.3 (2026-12-21), revised after the P1 review ([docs/p1/stage-7-report.md](p1/stage-7-report.md)), with §5, §8, §9 and §13 amended on 2026-12-24 after the IPC review in the same report; Draft 0.2 (2026-12-10) after the P0 review ([docs/p0/stage-6-report.md](p0/stage-6-report.md))
 Binaries: `utsushi` (the service) and `utsushi-helper` (the per-session helper).
 Decision records: see [decisions.md](decisions.md). Section headings below cite the relevant ADR numbers.
 
@@ -205,7 +205,7 @@ The helper implements a `Capture` trait with two back ends.
 | `DXGI_ERROR_UNSUPPORTED` | not available in this mode | use GDI; retry at a desktop switch or mode change, and every 5 s [not seen in P0] |
 | `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` | too many duplication users in the session | use GDI, retry every 5 s. [A and B: a fifth duplicating process fails while four others run; one screen-sharing application is fine.] |
 
-- Move rectangles were never reported, in P0 or P1, on any GPU tested (AMD, Intel, Adreno, Basic Display Adapter), also while windows were dragged and pages scrolled. The helper therefore reports each move's destination as a dirty rectangle and counts the moves in its log (ADR-007, amended 2026-12-21). Whether to carry moves is decided in P5, if any platform reports them.
+- Move rectangles were never reported, in P0 or P1, on any GPU tested (AMD, Intel, Adreno, Basic Display Adapter), also while windows were dragged and pages scrolled. The helper therefore reports each move's destination as a dirty rectangle and counts the moves in its log (ADR-007, amended 2026-12-21). No platform reported one in P3 or P4 either, so none is carried (P5 instruction §3); the count stays in the log.
 
 ### 7.2 GDI (fallback)
 
@@ -269,12 +269,13 @@ Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-mo
 
 ## 10. Views and scaling (ADR-008)
 
-A View is identified by (session, monitor selection, scale, update mode). Listeners with the same key share one View.
+A View is identified by (session, monitor selection, scale, update mode, pointer drawn or not). Listeners with the same key share one View.
 
 - **1/1, on_change:** uses the FrameSource directly. Move rectangles, if a later phase carries them (§7.1), become CopyRect candidates.
 - **1/N:** box filter (mean of N×N source pixels). Damage is expanded outward to multiples of N, then divided. Move rectangles are treated as plain damage.
 - **interval mode:** the View refreshes its frame at most every `ms`; damage accumulates in between.
 - Scaling happens in the service, so each session is captured once regardless of the number of Views.
+- **The pointer** is drawn into the picture for `view_only` listeners, and for clients that do not list Cursor. With Cursor, a client draws the shape where its own mouse is, which tells one that only watches nothing (ADR-008, amended 2027-01-01).
 - No cache of encoded data across connections.
 
 ## 11. RFB protocol
@@ -283,7 +284,7 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 - Protocol 3.8 (3.3/3.7 accepted for compatibility).
 - Security types: VNC Authentication, or VeNCrypt 0.2 with the one subtype X509Plain (ADR-022). A listener offers exactly one of them. X509Plain needs protocol 3.7 or 3.8.
-- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020), pointer position where the client supports it.
+- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Of ZRLE and Tight, the one that the client lists first is used (ADR-024). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020). The pseudo-encoding for the pointer position is left out: no description of it is known (P5 instruction §3).
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself.
 - **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
@@ -332,7 +333,7 @@ One per session.
   - **A user is signed in to the target session** (`WTSQueryUserToken` succeeds): the service starts a short-lived process `utsushi-helper sas` in that session with the user's token, after setting `TokenUIAccess` on it; the process calls `SendSAS(TRUE)` and exits. Works for the console (also when locked) and for RDP sessions (P0: A, B, C). The process is protected from other programs of the user by a descriptor that admits only SYSTEM, a raised integrity level, a start without a console, an error mode without error reporting, and a policy that lets only DLLs signed by Microsoft load (ADR-016, amended 2026-12-30).
   - **Nobody is signed in** (console logon screen): the service calls `SendSAS(FALSE)` itself, without impersonation. This reaches only the physical console, whatever session is meant (P0: B, C), so the service uses it only when the target is the session attached to the console.
   - An RDP session with nobody signed in (logon screen without NLA) cannot receive Ctrl+Alt+Del; the request is logged and dropped.
-  - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3, or if User Account Control is off, since the first path is not expected to work then. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
+  - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3, or if User Account Control is off, since the first path is not expected to work then. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s. At a screen that is on `Winlogon` already, such as the sign-in screen, none follows although it worked (P4 stage 6); the log is to say so (P5).
 - Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
 ## 13. Security (ADR-012, ADR-022, ADR-023)
@@ -366,7 +367,9 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
-| Input arbiter | Kani | OS key set = union of per-connection sets; empty after all connections leave; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
+| Input arbiter | Verus | OS key set = union of per-connection sets; empty after all connections leave; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
+| Places of a listener, delays after failed logins | Verus | connections that have not authenticated never take the place of a client, and their number is bounded, for each source too (P-1 to P-4 of `places.rs`); guesses are delayed for each source (D-4) and for all new ones together (D-5) |
+| Ctrl+Alt+Del process, clipboard | Verus, fuzzing | the process runs only where it may and only after its protections were read back (T-1, T-3); a text goes only to who may have it (T-2), and unpacking is bounded (X-1) |
 | Binding evaluation | Verus, property tests | one binding per listener; no binding to a dead session |
 
 Not verified (trusted): Windows and DXGI behaviour, third-party crates, the verification tools. These are covered by integration and hardware tests. A full proof that the update stream reproduces the frame is out of scope.
@@ -414,14 +417,14 @@ When Verus proves a property, a Kani harness for it may stay as a smaller cross-
 ## 15. Build, CI, distribution
 
 - Development in a Linux devcontainer (arm64 host). `cargo-xwin` cross-compiles both Windows targets for compile checks.
-- No C library dependencies; pure-Rust zlib and JPEG.
+- zlib and JPEG are pure Rust. The one exception to Rust is AWS-LC, for TLS, in C and assembler (ADR-022).
 - The C runtime is linked statically (`.cargo/config.toml`, ADR-017); no Visual C++ redistributable is installed.
 - CI (GitHub Actions, public repository):
   - Linux: Verus, Kani, unit/property tests, fuzz smoke run, `cargo-deny` (licence allow-list, no GPL).
   - `windows-latest` (x64) and `windows-11-arm`: build, integration tests, release artefacts.
 - Packaging: one MSI per architecture; the installer refuses the non-native architecture.
 - No code-signing certificate at the start. Consequences are documented for users (Smart App Control, SmartScreen on downloaded files, possible remote-access-tool detections). SignPath Foundation is the planned route once releases exist.
-- Configuration is read at service start. Logs go to a daily-rotated file and to the Windows event log.
+- Configuration is read at service start. Logs go to files that are bounded by size (§13), and from P6 on to the Windows event log.
 
 ## 16. Phases
 
@@ -432,7 +435,7 @@ When Verus proves a property, a Kani harness for it may stay as a smaller cross-
 | P2 | Service/helper split, shared memory, control pipe | Connection survives logoff/logon and UAC |
 | P3 | Session registry, listeners, binding, several sessions | Console and RDP sessions served at once; `follow` works |
 | P4 | Keyboard mapping, input arbiter, SAS, clipboard, multi-client rules | Unlock and Japanese text entry work remotely |
-| P5 | Views and scaling, ZRLE, Tight, performance | Provisional targets: 1080p at about 30 fps for operation; 1/3 scale at 1 s interval for overview |
+| P5 | Views and scaling, ZRLE, Tight, performance | Provisional targets: 1080p at about 30 fps for operation, with screen content (video is measured, without a target); 1/3 scale at 1 s interval for overview |
 | P6 | Installer, configuration handling, logs, release pipeline | Installable release for both architectures |
 
 Each phase ends with the listed verification targets passing for the crates it touches.
@@ -445,15 +448,17 @@ P2 ended on 2026-12-25 with "go" ([stage 6 report](p2/stage-6-report.md)).
 
 P3 ended on 2026-12-28 with "go" ([stage 8 report](p3/stage-8-report.md)).
 
+P4 ended on 2027-01-01 with "go" ([stage 7 report](p4/stage-7-report.md)).
+
 ## 17. Assumptions to confirm in P0
 
-Status after the P3 review (2026-12-28). Evidence: [docs/p3/results/](p3/results/) and the P3 [stage 8 report](p3/stage-8-report.md); before that, [docs/p2/results/](p2/results/), [docs/p2/os-constraints.md](p2/os-constraints.md) and the P2 [stage 6 report](p2/stage-6-report.md); before that, [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
+Status after the P4 review (2027-01-01). Evidence: [docs/p4/results/](p4/results/) and the P4 [stage 7 report](p4/stage-7-report.md); before that, [docs/p3/results/](p3/results/) and the P3 [stage 8 report](p3/stage-8-report.md); before that, [docs/p2/results/](p2/results/), [docs/p2/os-constraints.md](p2/os-constraints.md) and the P2 [stage 6 report](p2/stage-6-report.md); before that, [docs/p0/tooling.md](p0/tooling.md), [docs/p0/results/](p0/results/), the P0 [stage 6 report](p0/stage-6-report.md), [docs/p1/results/](p1/results/), [docs/p1/keysyms.md](p1/keysyms.md) and the P1 [stage 7 report](p1/stage-7-report.md). Platforms: A = Windows 11 x64: in P0's console part a Home PC with an AMD Radeon 610M, from P0's RDP part and P1 on a Pro PC with an Intel Iris Xe; B = Windows 11 Pro arm64, Adreno X1-85; C = Windows Server 2025 on EC2, no GPU.
 
 | # | Assumption | Status | Result |
 |---|---|---|---|
 | 1 | Kani and Verus install and run in the arm64 Linux devcontainer (official artefacts, else build from source, else emulated x86_64 container). | **Confirmed** | Official arm64 releases of both, after moving the devcontainer to Debian 13 (glibc 2.39 needed). Clean run: Verus 58 s (almost all of it checking `vstd`), Kani 13 s. |
 | 2 | Kani can analyse crates that contain `verus!` code, or harnesses must live in separate crates. | **Confirmed** | Works in the same crate, without a workaround. |
-| 3 | Desktop duplication works as LocalSystem on: EC2 Server 2025 console (Basic Display Adapter), RDP sessions on Server 2025 and Windows 11, x64 (Intel/AMD/NVIDIA) and arm64 (Adreno). | **Confirmed in part; rest open** | Works on the C console and C RDP, the A console (AMD; Intel in P1), A RDP (Intel, 2026-12-21), the B console and B RDP (Adreno). Always `DuplicateOutput1`. **Open:** NVIDIA GPUs; Windows 11 26H1 (no machine). |
+| 3 | Desktop duplication works as LocalSystem on: EC2 Server 2025 console (Basic Display Adapter), RDP sessions on Server 2025 and Windows 11, x64 (Intel/AMD/NVIDIA) and arm64 (Adreno). | **Confirmed in part; rest open** | Works on the C console and C RDP, the A console (AMD; Intel in P1), A RDP (Intel, 2026-12-21), the B console and B RDP (Adreno). Always `DuplicateOutput1`. Since P4 also on an NVIDIA Tesla T4 (C, console). **Open:** Windows 11 26H1 (no machine). |
 | 4 | Behaviour on lock, UAC, logon screen, RDP connect/disconnect/minimise, resolution change — recorded per platform. | **Recorded; design changed** | Recovery from lock, UAC, logon screen and resolution change within 360 ms on A, B, C. Changes: §7.1 (`NOT_FOUND` without an RDP client, `E_ACCESSDENIED` while minimised, no picture without a present, duplication limit), §7.4, §5 (sign-out, short-lived sessions, lock state). Gaps listed in each platform's `matrix.md`. |
 | 5 | `SendSAS` with an impersonated session token reaches an RDP session. | **Changed** | No impersonated token reaches an RDP session. A process in the session with the user's token and the UIAccess flag, calling `SendSAS(TRUE)`, does; a call without impersonation reaches only the console. See §12.3 and ADR-016. |
 | 6 | Keysyms actually sent by Guacamole for Japanese keys and shifted symbols (measured in P1, which has the first RFB endpoint). | **Answered; design changed** | Guacamole sends keysyms only, although guacd lists the Extended Key Event. Printable characters arrive as the character's keysym, with Shift around them as pressed, from a JIS and from a US layout. The five Japanese function keys all arrive as `Hiragana` 0xff25, repeated every 50 ms while the browser delivers no key-up; the Windows key arrives as `Meta_L`; Yen and Ro are both 0x5c. TigerVNC and noVNC send Extended Key Events with the physical scancode. See [keysyms.md](p1/keysyms.md) and ADR-009, amended 2026-12-21. |
@@ -462,7 +467,7 @@ New open items from P0:
 
 7. Move rectangles: none were reported in any P0 run. P1 measures them during window dragging and scrolling (§7.1). **Answered (P1):** none in P1 either, on A (Intel) and B (Adreno). Moves become damage in the helper (ADR-007, amended 2026-12-21).
 8. A black picture appears for a moment on secure-desktop transitions in duplication snapshots (2 of 14 on A and B, lock). Whether the "no picture without a present" rule (§7.1) removes it is checked in P2, whose exit criterion covers UAC. **Answered (P2); design changed:** the rule does not remove it. The first picture on `Winlogon` right after a lock is black with a present time: B 3 of 3, A 2 of 2, for 0.13 to 0.45 s; at a UAC prompt it is not. §7.1 now holds a black first picture back for at most 1 s. P3 measures the result on A and B.
-9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016). **Answered (P4 stage 1); design changed:** without protection a program of the same user can reach the process and its token. With four protections every open that was tried is refused, and the call still works (§12.3). A later test led to a fifth one, for DLLs (ADR-016, amended 2026-12-30). Not settled: whether it arrives in a locked RDP session; Windows Server 2025 did not ask for it there. See the [report](p4/stage-1-report.md).
+9. `SendSAS` path for signed-in sessions gives a user-owned process the UIAccess flag for a moment. Its security implications are reviewed before P4 implements it (ADR-016). **Answered (P4 stage 1); design changed:** without protection a program of the same user can reach the process and its token. With four protections every open that was tried is refused, and the call still works (§12.3). A later test led to a fifth one, for DLLs (ADR-016, amended 2026-12-30). Whether it arrives in a locked RDP session cannot be seen: Windows Server 2025 shows the password field there without asking for it, with FreeRDP and with the Microsoft client (P4 stage 6), so it is not needed. See the [report](p4/stage-1-report.md). **Closed (P4).**
 10. GDI while a Microsoft RDP client is minimised, and the Microsoft client against Server 2025: not tested. **Half answered (2026-12-21):** GDI freezes too (A). **Answered (P3):** with the Microsoft client against Server 2025, duplication gives `E_ACCESSDENIED` while the client is minimised (38 s) and then recovers, as on Windows 11. GDI was not tried there; §7.1 does not use it in this case.
 11. Handle inheritance into another session through an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with `CreateProcessAsUserW`) has not been run in this project; the P0 probe inherited nothing. First run: the CI jobs of P2 stage 4. **Confirmed (P2):** on both CI runners, and on B in sessions 1 to 5, also after sign-outs. The documentation of `CreateProcessAsUserW` says the opposite, so it stays a trusted assumption with a test (os-constraints A1).
 12. Whether cancelling releases another thread's synchronous pipe read or write (`CancelIoEx`) is documented but not measured here. The CI jobs of P2 stage 4 check it; if it does not hold, the pipe kind is reopened (ADR-007). **Confirmed (P2):** two tests in `os/link.rs` block a read and a 16 MiB write on a pipe whose other end stays open; `CancelIoEx` released both on both runners. The pipe kind stays.
@@ -471,13 +476,13 @@ New open items from P2:
 
 13. On B the service process is in a job (in CI it is not), and every new helper is in some job before the service assigns it to its own. Which job is not known. Every start and assignment worked, in five sessions, one helper at a time. P3 shows whether two helpers in two sessions can be in their jobs at once (os-constraints A2). **Confirmed (P3):** two on A and B, three on C. Which job it is stays unknown.
 14. Several monitors with different scaling: `GetSystemMetrics` in a per-monitor-aware thread is not documented to give physical pixels (os-constraints A5). Checked in P3's multi-monitor test (check 9); the helper logs a warning with both values if they are not those of DXGI. **Confirmed (P3)** for 100 % beside 150 % (A), with the second monitor on the right and on the left. Not seen: an output with a `top` other than 0.
-15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter. **Answered (P4 stage 1):** it does, both ways (C). The helper swaps them back (§12.3).
+15. Whether `SendInput` swaps the buttons when the user has swapped them in Windows (os-constraints §3.6). Checked in P4, with the input arbiter. **Answered (P4 stage 1):** it does, both ways (C). The helper swaps them back (§12.3). **Confirmed** with the product (P4 stage 6, check 7).
 16. A helper that hangs can leave a key down, or have one released that was never pressed: the service records what it sent, not what was injected (os-constraints §2.5, §2.6, way F). No helper has hung on hardware. P4 compares way F with the others when it rewrites this record for the input arbiter. **Answered (P4 stage 1); design changed:** the helper notes what it has down in memory that outlives it, and the next helper releases exactly that (§12.2, way G of the [P4 specifications](p4/specifications.md) §3).
 
 New open items from P3:
 
-17. One helper of 17 on B logged that it was not per-monitor DPI aware, although the manifest says so; `DuplicateOutput1` worked in it all the same (os-constraints A9). The cause is not known. P4 sets the awareness for each thread and logs it before and after.
-18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start.
+17. One helper of 17 on B logged that it was not per-monitor DPI aware, although the manifest says so; `DuplicateOutput1` worked in it all the same (os-constraints A9). The cause is not known. P4 sets the awareness for each thread and logs it before and after. **Closed (P4), the cause unknown:** right in all 23 helpers and 72 threads of stage 6 (C), before the call too. The call and the log lines stay.
+18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start. **Answered (P4):** the long step is `CreateProcessAsUserW`: median 9 ms, and 142 to 410 ms at 4 of 23 starts, each the first after a start of the service (C). The longest reading of the session list took 262 ms. The 3.5 s were not seen again. The structure stays.
 19. For P5, before the other encodings are added:
     - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for.
     - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160.
@@ -485,4 +490,10 @@ New open items from P3:
 
 New open items from P4:
 
-20. The helper runs at the High integrity level with the UIAccess flag (ADR-021). Not measured: the UAC prompt, the sign-in screen, RDP sessions, real graphics cards, and User Account Control turned off. P4 stage 6 checks all but the last. If one fails, the clipboard goes to a process of its own.
+20. The helper runs at the High integrity level with the UIAccess flag (ADR-021). **Confirmed on C (P4 stage 6):** the UAC prompt, the sign-in and the lock screen, without and with a graphics card, and an RDP session of the Microsoft client. **Open:** Windows 11 on a real machine (P5 stage 7), and User Account Control turned off (no check planned). If one fails, the clipboard goes to a process of its own.
+
+New open items from the P4 review:
+
+21. No real client has run against the code of pull requests #88 to #95, which decides who gets a place on a listener and how long a login waits. P5 stage 7, check 1.
+22. A locked session has not been unlocked through Guacamole itself, only its parts one by one. P5 stage 7, check 2.
+23. Guacamole listed ZRLE and not Tight in P1, before the commits of ADR-020. If that still holds, it gets no JPEG, and video stays slow through it. P5 stage 1 records the lists of all clients again.

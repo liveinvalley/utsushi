@@ -2,7 +2,7 @@
 
 utsushi (映し / 写し: a reflection, a copy) is a VNC (RFB) server for Windows, written in Rust. It is designed to run as a Windows service, to show and control both the console session and Remote Desktop sessions, and to keep client connections alive across UAC prompts, the lock screen, logoff/logon and session changes.
 
-**Status:** pre-alpha, design phase. There is nothing to install yet.
+**Status:** pre-alpha. Display, keyboard, mouse and clipboard work, with Ctrl+Alt+Del, TLS and Japanese input; pixels still go out uncompressed. There is no installer yet.
 
 ## Supported platforms
 
