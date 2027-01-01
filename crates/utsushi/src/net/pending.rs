@@ -1,6 +1,6 @@
 //! The sources of the connections of a listener, for its places (design §13):
 //! which addresses count as one source, and how often a source may come. Who
-//! gets a place is decided in `utsushi_rfb::places`, with proofs (P-1 to P-4).
+//! gets a place is decided in `utsushi_rfb::places`, with proofs (Q-1 to Q-4).
 //! Nothing here waits, reads a clock or touches a socket.
 
 #![forbid(unsafe_code)]

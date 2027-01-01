@@ -15,7 +15,7 @@ use utsushi_os::service::desk::Member;
 
 use support::client::{Client, FORMATS, Refused, TIMEOUT, Version};
 use support::source::{Controller, color_cursor};
-use support::{Input, PASSWORD, Set, config, start, start_bound, start_with};
+use support::{Input, PASSWORD, RecordingSink, Set, config, start, start_bound, start_with};
 
 const RAW: i32 = 0;
 const COPY_RECT: i32 = 1;
@@ -561,6 +561,78 @@ async fn a_client_that_never_reads_does_not_hold_up_the_others() {
     drop(stuck);
     ctl.random_step();
     good.update_and_check(&ctl.model).await;
+}
+
+/// 47 MiB: more than the buffers of the system take while the client reads
+/// nothing.
+const LARGE: (u32, u32) = (5760, 2160);
+
+/// Until the client has sent this key, it has not read anything.
+async fn arrives(c: &mut Client, sink: &RecordingSink, code: u8, seen: usize) {
+    c.key(u32::from(code), true).await;
+    let events = sink.wait_for(seen + 1).await;
+    assert!(
+        matches!(events[seen], Input::Key(_, _, true)),
+        "{:?}",
+        events[seen]
+    );
+}
+
+/// P5 instruction §3.4: between two pieces the client's messages are read. The new
+/// pixel format and the new list count from the next update on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_reads_slowly_is_heard_while_its_update_runs() {
+    let (mut ctl, source) = Controller::new(LARGE.0, LARGE.1, 3);
+    let (addr, sink) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    let mut c = Client::connect(addr, PASSWORD).await.unwrap();
+    c.set_pixel_format(FORMATS[0]).await;
+    c.set_encodings(&[RAW]).await;
+    c.request(false).await;
+    let first = ctl.model.clone();
+    arrives(&mut c, &sink, b'a', 0).await;
+
+    // The frame changes, and the client asks for another format: what is on its
+    // way stays as it began.
+    c.ask_for_format(FORMATS[4]).await;
+    c.set_encodings(&[COPY_RECT, RAW]).await;
+    c.request(true).await;
+    ctl.random_step();
+    arrives(&mut c, &sink, b'b', 1).await;
+    c.read_update().await.unwrap();
+    c.check(&first);
+
+    // The request that came meanwhile is answered without another one.
+    c.format = FORMATS[4];
+    c.frame = vec![0; (LARGE.0 * LARGE.1) as usize * FORMATS[4].bytes()];
+    c.read_update().await.unwrap();
+    c.check(&ctl.model);
+}
+
+/// The order of a move stays (P3 instruction §3.3): what the client holds is
+/// released at once, also while an update is sent that the client does not read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_does_not_wait_for_the_update_that_is_sent() {
+    let (old_ctl, source) = Controller::new(LARGE.0, LARGE.1, 3);
+    let old = std::sync::Arc::new(RecordingSink::default());
+    let bound = Set::new(FrameHub::spawn(source).unwrap(), old.clone());
+    let addr = start_bound(config(), bound.clone()).await;
+    let mut c = Client::connect(addr, PASSWORD).await.unwrap();
+    c.set_pixel_format(FORMATS[0]).await;
+    c.set_encodings(&[DESKTOP_SIZE, RAW]).await;
+    c.request(false).await;
+    arrives(&mut c, &old, b'a', 0).await;
+
+    let (new_ctl, source) = Controller::new(64, 48, 21);
+    let new = std::sync::Arc::new(RecordingSink::default());
+    bound.bind(FrameHub::spawn(source).unwrap(), new.clone());
+    let events = old.wait_for(2).await;
+    assert!(matches!(events[1], Input::Closed(_)), "{events:?}");
+    // What it does from now on goes to the new session.
+    arrives(&mut c, &new, b'b', 0).await;
+
+    c.read_update().await.unwrap();
+    c.check(&old_ctl.model);
+    c.update_and_check(&new_ctl.model).await;
 }
 
 /// Connects and sends a 3.3 ProtocolVersion; the server's next bytes are the

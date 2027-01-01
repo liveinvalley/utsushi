@@ -1,12 +1,17 @@
-//! zlib for the extended clipboard messages, by `miniz_oxide`.
+//! zlib for the extended clipboard messages and for the encodings, by
+//! `miniz_oxide`.
 //!
-//! Third-party code behind the trait [`Unpack`], which says what is taken from
-//! it: the limit on what is unpacked is [`crate::clipboard::unpack_text`], not
-//! this file. Verus does not see it (`verus-coverage-allowlist.txt`), and no
+//! Third-party code behind the traits [`Unpack`] and [`Pack`], which say what is
+//! taken from it: the limits are in [`crate::clipboard::unpack_text`] and
+//! [`crate::packing::Stream::pack`], not in this file. Verus does not see it (`verus-coverage-allowlist.txt`), and no
 //! proof relies on more than the trait says.
 
 use crate::clipboard::{Step, UNPACK_STEP, Unpack};
+use crate::packing::{PACK_STEP, Pack, Packed};
 use miniz_oxide::deflate::compress_to_vec_zlib;
+use miniz_oxide::deflate::core::{
+    CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
+};
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
 
@@ -55,6 +60,62 @@ impl Unpack for Zlib<'_> {
 /// `bytes` as one complete zlib stream.
 pub fn pack(bytes: &[u8]) -> Vec<u8> {
     compress_to_vec_zlib(bytes, 6)
+}
+
+/// `text` packed for a *provide*: its length, then CR LF for LF, and a null. The
+/// length is what [`crate::clipboard::Peer::changed`] asks for.
+pub fn pack_text(text: &str) -> Vec<u8> {
+    let mut long = vec![0; 4];
+    for b in text.bytes() {
+        if b == b'\n' {
+            long.push(b'\r');
+        }
+        long.push(b);
+    }
+    long.push(0);
+    let length = (long.len() - 4) as u32;
+    long[..4].copy_from_slice(&length.to_be_bytes());
+    pack(&long)
+}
+
+/// The zlib stream of an encoding, which goes on for the whole connection.
+///
+/// `full`: the last call filled its buffer. Then the next one may give only what
+/// was left over, without a flush, and still leave room in its own buffer. So
+/// room alone does not mean that all is flushed, as it does with zlib.
+pub struct Deflate {
+    state: Box<CompressorOxide>,
+    full: bool,
+}
+
+impl Pack for Deflate {
+    fn begin(level: u8) -> Self {
+        let flags = create_comp_flags_from_zip_params(i32::from(level), 15, 0);
+        Deflate {
+            state: Box::new(CompressorOxide::new(flags)),
+            full: false,
+        }
+    }
+
+    fn step(&mut self, data: &[u8], from: usize, out: &mut Vec<u8>) -> Packed {
+        let had = out.len();
+        out.resize(had + PACK_STEP, 0);
+        let (status, read, written) = compress(
+            &mut self.state,
+            &data[from..],
+            &mut out[had..],
+            TDEFLFlush::Sync,
+        );
+        out.truncate(had + written);
+        let after_full = std::mem::replace(&mut self.full, written == PACK_STEP);
+        match status {
+            TDEFLStatus::Okay if from + read == data.len() && !self.full && !after_full => {
+                Packed::Done
+            }
+            TDEFLStatus::Okay if read > 0 || written > 0 => Packed::More(from + read),
+            _ => Packed::Failed,
+        }
+    }
 }
 
 #[cfg(test)]

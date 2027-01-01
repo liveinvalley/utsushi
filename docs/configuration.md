@@ -139,6 +139,7 @@ The service writes to the file of `--log`, for example `utsushi.log`.
 - **Two files.** `utsushi.log` has everything. `utsushi.login.log` next to it has, once more, only who logged in and who failed to: connections that never log in cannot push these lines out.
 - **Both are bounded.** A file that has reached its limit (16 MiB; 4 MiB for the logins) becomes `utsushi.log.old`, in place of the one before, and a new one is begun. So the two take 40 MiB at most. If the file cannot be renamed, the service goes on writing to it.
 - **A connection that does not log in gets no line of its own.** Every 10 s, each listener writes one line with how many there were: refused at once, closed for a newer one, ended in the handshake. To see each of them, with its address, set the environment variable `UTSUSHI_LOG=debug` for the service.
+- **What was sent** is one line as well, every 10 s for each listener that sent something: `updates sent`, with the number of updates, the bytes, and the longest time that encoding one update took (`longest_encoding_us`, in microseconds).
 - A login has one line, `authenticated`, with the address and the protocol version of the client; a failed one has `authentication failed`.
 
 ## Clipboard

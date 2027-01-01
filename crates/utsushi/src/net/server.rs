@@ -24,6 +24,7 @@ use super::input::{ConnectionId, ConnectionIds};
 use super::pending::{self, Rates};
 use super::seat::{Bound, Stills};
 use super::security::Security;
+use super::sending::Sent;
 use super::{connection, handshake};
 use crate::config::{DEFAULT_DEBOUNCE, Monitor, SharedFlag};
 use crate::log::LOGIN;
@@ -114,11 +115,12 @@ pub(crate) struct Shared {
     epoch: Instant,
     seats: Mutex<Seats>,
     tally: Tally,
+    pub(crate) sent: Sent,
     clients: Clients,
 }
 
-/// How often a listener says how many connections did not log in. Each of
-/// them is logged only at the `debug` level: whoever reaches the listener can
+/// How often a listener says how many connections did not log in, and what it has
+/// sent. Each of those that did not log in is logged only at the `debug` level: whoever reaches the listener can
 /// make as many as they like, and must not fill the log with them.
 const TALLY_EVERY: Duration = Duration::from_secs(10);
 
@@ -192,6 +194,7 @@ impl Shared {
                 rates: Rates::default(),
             }),
             tally: Tally::default(),
+            sent: Sent::default(),
             clients: Clients::default(),
         }
     }
@@ -568,6 +571,7 @@ pub async fn serve(
             accepted = listener.accept() => accepted,
             _ = report.tick() => {
                 shared.tally.report(&name);
+                shared.sent.report(&name, TALLY_EVERY);
                 continue;
             }
         };

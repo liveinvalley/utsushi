@@ -243,7 +243,7 @@ impl<H: Helpers> SectionSource<H> {
             }
             HelperMessage::DesktopSwitched(desktop) => {
                 info!(?desktop, "helper desktop switched");
-                self.sink.desktop_changed();
+                self.sink.desktop_changed(desktop);
                 None
             }
             HelperMessage::CursorShape { info, buffer } => {

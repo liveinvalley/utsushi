@@ -5,7 +5,7 @@ Date: 2027-01-01. Stage 1 has two pull requests; each adds its part here.
 | Part | Status |
 |---|---|
 | 1. What the clients do, and where the time goes | **Done** |
-| 2. Specifications | **Done**, for the Owner's approval |
+| 2. Specifications | **Done**, approved by the Owner on 2027-01-01 |
 
 # Part 1: measurements
 

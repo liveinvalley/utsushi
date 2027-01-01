@@ -3,9 +3,8 @@
 //! New memory for each picture costs about 11 of the 17 ms that reading a frame of
 //! 1920×1080 takes on platform C; the same copy into memory that is there takes
 //! 0.7 ms (P5 stage 1 report). So the capture thread keeps **one** buffer: the
-//! longest of the last picture. In stage 2 `read_rect` of [`super::capture`] gets
-//! the buffer to fill as one more argument, and `read_all` gives this one to the
-//! longest rectangle. Their `ensures` stay as they are.
+//! longest of the last picture. [`super::capture::Capture::next`] gives it to the
+//! longest rectangle of the next one.
 //!
 //! What was in the buffer never reaches a new picture: [`Spare::take`] gives it
 //! empty, and a picture has exactly the bytes that were read for it

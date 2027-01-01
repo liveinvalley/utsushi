@@ -2,13 +2,12 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
-use utsushi_fb::pixel::{self, ValidPixelFormat, convert};
+use utsushi_fb::pixel::{self, ValidPixelFormat};
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::strips::strips;
 use utsushi_rfb::clipboard::{Extended, Offer, Peer, Stream, Taken as Piece, unpack_text};
@@ -18,18 +17,20 @@ use utsushi_rfb::messages::{
     ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
     ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
 };
+use utsushi_rfb::outbox::MAX_RECTANGLE;
 use utsushi_rfb::parse::ParserConfig;
 use utsushi_rfb::server::{
-    Rectangle, SERVER_PIXEL_FORMAT, extended_text, write_clipboard_caps, write_clipboard_notify,
-    write_clipboard_provide, write_clipboard_request, write_copy_rect, write_cut_text,
-    write_framebuffer_update, write_rectangle_header, write_server_init,
+    SERVER_PIXEL_FORMAT, write_clipboard_caps, write_clipboard_notify, write_clipboard_provide,
+    write_clipboard_request, write_cut_text, write_server_init,
 };
 use utsushi_rfb::stream::MAX_READ;
-use utsushi_rfb::zlib::Zlib;
+use utsushi_rfb::update::{Header, Running};
+use utsushi_rfb::zlib::{Zlib, pack_text};
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
 use super::seat::Seat;
+use super::sending::{Body, Sending, Update, header};
 use super::server::Shared;
 
 /// The client's format as `utsushi-fb` checks it.
@@ -47,17 +48,6 @@ fn validate(format: &PixelFormat) -> Option<ValidPixelFormat> {
         blue_shift: format.blue_shift,
     }
     .validate()
-}
-
-/// A rectangle inside the frame, which is at most 65535 pixels wide and high.
-fn rectangle(r: Rect) -> Rectangle {
-    let part = |v: u32| u16::try_from(v).expect("inside a frame of at most 65535 pixels");
-    Rectangle {
-        x: part(r.x),
-        y: part(r.y),
-        width: part(r.w),
-        height: part(r.h),
-    }
 }
 
 /// The encodings the client listed that the server uses besides Raw.
@@ -126,6 +116,12 @@ fn from_latin_1(text: &[u8]) -> Vec<u8> {
     text.replace("\r\n", "\n").into_bytes()
 }
 
+/// The text of a plain message: `?` for a character that Latin-1 lacks.
+fn to_latin_1(text: &str) -> Vec<u8> {
+    let latin = |c| u8::try_from(c).unwrap_or(b'?');
+    text.chars().map(latin).collect()
+}
+
 struct Connection<'a> {
     shared: &'a Arc<Shared>,
     id: ConnectionId,
@@ -182,15 +178,17 @@ pub(crate) async fn run(
     let size = seat.size(&shared.stills);
 
     let mut out = Vec::new();
+    let whole = header(size.full(), ENCODING_DESKTOP_SIZE);
     write_server_init(
         &auth,
-        rectangle(size.full()).width,
-        rectangle(size.full()).height,
+        whole.width,
+        whole.height,
         &SERVER_PIXEL_FORMAT,
         shared.config.name.as_bytes(),
         &mut out,
     );
-    write(&mut writer, &out).await?;
+    writer.write_all(&out).await?;
+    writer.flush().await?;
 
     let mut connection = Connection {
         shared,
@@ -219,35 +217,40 @@ pub(crate) async fn run(
     // P-6: it never keeps more than one unfinished message.
     let mut input = Stream::new();
     let mut chunk = vec![0u8; MAX_READ];
+    let mut sending = Sending::new();
     let result: Result<(), Close> = async {
         // At most 60 bytes (the handshake's read size), so within `MAX_READ`.
         connection.handle_input(&mut input, &leftover)?;
         loop {
-            let texts = connection.texts_due();
-            if !texts.is_empty() {
-                connection.send(&mut writer, &texts).await?;
-                continue;
-            }
-            if connection.requested
-                && let Some(update) = connection.update()?
-            {
-                connection.send(&mut writer, &update).await?;
-                connection.requested = false;
-                continue;
+            // A move first: what is sent and what the client does next is meant
+            // for what it is shown next.
+            connection.catch_up();
+            if sending.idle() {
+                let texts = connection.texts_due();
+                if !texts.is_empty() {
+                    sending.say(texts);
+                } else if connection.requested
+                    && let Some(update) = connection.update()?
+                {
+                    // One that comes from now on is for the next update.
+                    connection.requested = false;
+                    sending.begin(update)?;
+                }
             }
             let notify = connection.seat().notify();
+            // In no order: neither a client that always sends nor one that always
+            // reads keeps the other side waiting.
             tokio::select! {
-                // A move first: what the client does next is meant for what it
-                // is shown next.
-                biased;
                 Ok(()) = connection.changes.changed() => connection.follow(),
                 read = reader.read(&mut chunk) => {
                     let n = read?;
                     if n == 0 {
                         return Ok(());
                     }
+                    connection.catch_up();
                     connection.handle_input(&mut input, &chunk[..n])?;
                 }
+                done = sending.progress(&mut writer, &shared.sent), if !sending.idle() => done?,
                 // Also when no request waits: what the client holds is released
                 // as soon as it no longer sees the output.
                 () = notify.notified() => connection.refresh(),
@@ -266,15 +269,17 @@ pub(crate) async fn run(
     }
 }
 
-/// Writes all of `bytes`. TLS may keep the end of them until it is flushed.
-async fn write(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
-    writer.write_all(bytes).await?;
-    writer.flush().await
-}
-
 impl Connection<'_> {
     fn seat(&mut self) -> &mut Seat {
         self.seat.as_mut().expect("only `follow` takes it")
+    }
+
+    /// Follows a change of the binding that has come by now.
+    fn catch_up(&mut self) {
+        if self.changes.has_changed().unwrap_or(false) {
+            self.changes.mark_unchanged();
+            self.follow();
+        }
     }
 
     /// The binding of the listener has changed: moves the connection there, in
@@ -316,26 +321,6 @@ impl Connection<'_> {
         let shared = self.shared;
         if self.seat().refresh(&shared.stills) {
             self.cursor_stale = self.cursor_shown;
-        }
-    }
-
-    /// Writes an update. A client that is slow to read it does not hold up a
-    /// move, or the end of its output: what it holds there is released at once.
-    async fn send(
-        &mut self,
-        writer: &mut (impl AsyncWrite + Unpin),
-        update: &[u8],
-    ) -> io::Result<()> {
-        let write = write(writer, update);
-        tokio::pin!(write);
-        loop {
-            let notify = self.seat().notify();
-            tokio::select! {
-                biased;
-                Ok(()) = self.changes.changed() => self.follow(),
-                result = &mut write => return result,
-                () = notify.notified() => self.refresh(),
-            }
         }
     }
 
@@ -424,7 +409,7 @@ impl Connection<'_> {
             let text = told.and_then(|serial| texts?.text_for(id, Some(serial)));
             match text.as_ref().and_then(|(_, t)| std::str::from_utf8(t).ok()) {
                 Some(text) if due.provide => {
-                    write_clipboard_provide(&self.auth, &extended_text(text), &mut out);
+                    write_clipboard_provide(&self.auth, &pack_text(text), &mut out);
                 }
                 text => write_clipboard_notify(&self.auth, text.is_some(), &mut out),
             }
@@ -451,9 +436,9 @@ impl Connection<'_> {
         let length = text.len() + text.bytes().filter(|&b| b == b'\n').count() + 1;
         let offer = self.peer.changed(serial, length);
         match offer {
-            Offer::Plain => write_cut_text(&self.auth, text, out),
+            Offer::Plain => write_cut_text(&self.auth, &to_latin_1(text), out),
             Offer::Notify => write_clipboard_notify(&self.auth, true, out),
-            Offer::Provide => write_clipboard_provide(&self.auth, &extended_text(text), out),
+            Offer::Provide => write_clipboard_provide(&self.auth, &pack_text(text), out),
             Offer::Nothing => {}
         }
         debug!(bytes = text.len(), ?offer, "text of the session");
@@ -508,8 +493,7 @@ impl Connection<'_> {
     }
 
     /// The FramebufferUpdate to send now, or `None` if nothing is pending.
-    fn update(&mut self) -> Result<Option<Vec<u8>>, Close> {
-        let start = Instant::now();
+    fn update(&mut self) -> Result<Option<Update>, Close> {
         let (shared, cursor) = (self.shared, self.encodings.cursor);
         let (frame, part, cursor, mut update) = loop {
             self.refresh();
@@ -564,89 +548,80 @@ impl Connection<'_> {
             // session it has left must not stay.
             cursor = self.cursor_data(CursorUpdate::Hidden);
         }
-        if let Some((rect, _)) = &cursor {
-            self.cursor_shown = rect.width > 0 && rect.height > 0;
+        if let Some((h, _)) = &cursor {
+            self.cursor_shown = h.width > 0 && h.height > 0;
             self.cursor_stale = false;
         }
 
-        let count = usize::from(self.ack_due)
-            + usize::from(size_changed)
-            + usize::from(cursor.is_some())
-            + update.moves.len()
-            + update.damage.len();
-        if count == 0 {
-            return Ok(None);
-        }
-        let count = u16::try_from(count).expect("at most 3 + 16 moves + MAX_STRIPS");
-        let auth = &self.auth;
-        let mut out = Vec::new();
-        write_framebuffer_update(auth, count, &mut out);
+        let (mut headers, mut bodies) = (Vec::new(), Vec::new());
+        let mut add = |header: Header, body| {
+            headers.push(header);
+            bodies.push(body);
+        };
         if self.ack_due {
-            write_rectangle_header(
-                auth,
-                rectangle(Rect::new(0, 0, 0, 0)),
-                ENCODING_QEMU_EXTENDED_KEY_EVENT,
-                &mut out,
+            let nowhere = Rect::new(0, 0, 0, 0);
+            add(
+                header(nowhere, ENCODING_QEMU_EXTENDED_KEY_EVENT),
+                Body::Bare,
             );
         }
         if size_changed {
-            write_rectangle_header(
-                auth,
-                rectangle(size.full()),
-                ENCODING_DESKTOP_SIZE,
-                &mut out,
-            );
+            add(header(size.full(), ENCODING_DESKTOP_SIZE), Body::Bare);
         }
-        if let Some((rect, data)) = cursor {
-            write_rectangle_header(auth, rect, ENCODING_CURSOR, &mut out);
-            out.extend_from_slice(&data);
+        if let Some((header, body)) = cursor {
+            add(header, body);
         }
         for m in &update.moves {
-            let src = rectangle(m.src);
-            write_copy_rect(auth, rectangle(m.dst()), src.x, src.y, &mut out);
+            let src = header(m.src, ENCODING_COPY_RECT);
+            add(
+                header(m.dst(), ENCODING_COPY_RECT),
+                Body::Copy(src.x, src.y),
+            );
         }
-        let frame_ref = frame.as_frame_ref();
         for r in &update.damage {
             let shown = Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
-            write_rectangle_header(auth, rectangle(shown), ENCODING_RAW, &mut out);
-            convert(&frame_ref, *r, &self.format, &mut out);
+            add(header(shown, ENCODING_RAW), Body::Raw(*r));
         }
+        if headers.is_empty() {
+            return Ok(None);
+        }
+        // At most 3 + 16 moves + `MAX_STRIPS`, which a `u16` counts.
+        let mut head = Vec::new();
+        let Some(running) = Running::begin(&self.auth, headers, &mut head) else {
+            return Err(Close::Protocol("too many rectangles".into()));
+        };
         if self.ack_due {
             self.ack_due = false;
             self.parser.enable_extended_key_event();
         }
-        debug!(
-            moves = update.moves.len(),
-            rects = update.damage.len(),
-            bytes = out.len(),
-            us = start.elapsed().as_micros(),
-            "update"
-        );
-        Ok(Some(out))
+        Ok(Some(Update {
+            head,
+            running,
+            bodies: bodies.into_iter(),
+            frame,
+            format: self.format,
+        }))
     }
 
-    /// The Cursor rectangle (hot spot as position) and its data: pixels in
-    /// the client's format, then the mask.
-    fn cursor_data(&self, cursor: CursorUpdate) -> Option<(Rectangle, Vec<u8>)> {
-        match cursor {
-            CursorUpdate::Hidden => Some((rectangle(Rect::new(0, 0, 0, 0)), Vec::new())),
-            CursorUpdate::Shape(shape) => {
-                let Some(image) = convert_cursor(&shape.info, &shape.buffer, &self.format) else {
-                    warn!(info = ?shape.info, bytes = shape.buffer.len(), "pointer shape not converted");
-                    return None;
-                };
-                let mut data = image.pixels;
-                data.extend_from_slice(&image.mask);
-                Some((
-                    Rectangle {
-                        x: image.hot_x,
-                        y: image.hot_y,
-                        width: image.width,
-                        height: image.height,
-                    },
-                    data,
-                ))
-            }
-        }
+    /// The Cursor rectangle, with the hot spot as its position.
+    fn cursor_data(&self, cursor: CursorUpdate) -> Option<(Header, Body)> {
+        let CursorUpdate::Shape(shape) = cursor else {
+            let nowhere = Rect::new(0, 0, 0, 0);
+            return Some((header(nowhere, ENCODING_CURSOR), Body::Bare));
+        };
+        let image = convert_cursor(&shape.info, &shape.buffer, &self.format)
+            .filter(|i| 12 + i.pixels.len() + i.mask.len() <= MAX_RECTANGLE);
+        let Some(image) = image else {
+            warn!(info = ?shape.info, bytes = shape.buffer.len(), "pointer shape not converted");
+            return None;
+        };
+        let header = Header {
+            x: image.hot_x,
+            y: image.hot_y,
+            width: image.width,
+            height: image.height,
+            encoding: ENCODING_CURSOR,
+        };
+        Some((header, Body::Cursor(image)))
     }
 }

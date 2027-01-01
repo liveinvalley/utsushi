@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
-use utsushi_ipc::control::ServiceMessage;
+use utsushi_ipc::control::{Desktop, ServiceMessage};
 use utsushi_ipc::input::{InputMessage, KeyCode, MAX_CLIPBOARD_TEXT};
 use utsushi_os::service::clips::Clips;
 use utsushi_os::service::desk::{Asked, Desk, Member, ToHelper};
@@ -59,6 +59,8 @@ struct State {
     sender: Option<Sender>,
     /// When Ctrl+Alt+Del was asked for, until its effect is known.
     asked: Option<Instant>,
+    /// The desktop that the helper has seen last.
+    desktop: Option<Desktop>,
 }
 
 pub struct PipeSink {
@@ -79,6 +81,7 @@ impl PipeSink {
                 clips: Clips::new(),
                 sender: None,
                 asked: None,
+                desktop: None,
             }),
             ask,
             texts: watch::Sender::new(()),
@@ -110,6 +113,7 @@ impl PipeSink {
     pub fn detach(&self) {
         let mut state = self.lock();
         state.sender = None;
+        state.desktop = None;
         state.desk.detach();
     }
 
@@ -122,8 +126,11 @@ impl PipeSink {
     }
 
     /// The helper has seen another desktop.
-    pub fn desktop_changed(&self) {
-        let asked = self.lock().asked.take();
+    pub fn desktop_changed(&self, desktop: Desktop) {
+        let mut state = self.lock();
+        state.desktop = Some(desktop);
+        let asked = state.asked.take();
+        drop(state);
         if let Some(asked) = asked.filter(|asked| asked.elapsed() <= SAS_WATCH) {
             info!(
                 after_ms = asked.elapsed().as_millis(),
@@ -135,9 +142,18 @@ impl PipeSink {
     /// Called every second at least while there is a helper: says so if a
     /// Ctrl+Alt+Del has had no effect.
     pub fn look_at_the_desktop(&self) {
-        let late = self.lock().asked.take_if(|at| at.elapsed() > SAS_WATCH);
-        if late.is_some() {
-            info!("no change of the desktop within 2 s after Ctrl+Alt+Del");
+        let mut state = self.lock();
+        let late = state.asked.take_if(|at| at.elapsed() > SAS_WATCH);
+        let desktop = state.desktop;
+        drop(state);
+        match (late, desktop) {
+            (None, _) => {}
+            // The screens that ask for it are on the desktop where it leads to.
+            (Some(_), Some(Desktop::Winlogon)) => info!(
+                "Ctrl+Alt+Del was sent on the desktop Winlogon: \
+                 the desktop does not tell whether it had an effect"
+            ),
+            (Some(_), _) => info!("no change of the desktop within 2 s after Ctrl+Alt+Del"),
         }
     }
 }

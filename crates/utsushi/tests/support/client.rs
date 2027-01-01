@@ -346,10 +346,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self.stream.flush().await.expect("send");
     }
 
-    pub async fn set_pixel_format(&mut self, format: Format) {
+    /// Only sends it: an update that is on its way still has the old one.
+    pub async fn ask_for_format(&mut self, format: Format) {
         let mut m = vec![0, 0, 0, 0];
         m.extend_from_slice(&format.encode());
         self.send(&m).await;
+    }
+
+    pub async fn set_pixel_format(&mut self, format: Format) {
+        self.ask_for_format(format).await;
         self.format = format;
         self.frame = vec![0; self.width as usize * self.height as usize * format.bytes()];
     }

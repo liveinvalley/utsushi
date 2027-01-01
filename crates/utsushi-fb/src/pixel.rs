@@ -149,6 +149,45 @@ impl ValidPixelFormat {
 
 verus! {
 
+/// The pixels of a frame are already in this format, but for the byte that no
+/// channel uses. It is the one that the server offers, and most clients keep it.
+fn is_that_of_frames(f: &PixelFormat) -> (r: bool)
+    ensures
+        r ==> f.bits_per_pixel == 32,
+{
+    f.bits_per_pixel == 32 && !f.big_endian && f.red_max == 255 && f.green_max == 255 && f.blue_max
+        == 255 && f.red_shift == 16 && f.green_shift == 8 && f.blue_shift == 0
+}
+
+/// Appends `n` pixels of a frame, from byte `from` on, and sets the byte that no
+/// channel uses to 0, as [`encode_pixel`] does.
+fn copy_pixels(pixels: &[u8], from: usize, n: usize, out: &mut Vec<u8>)
+    requires
+        from + 4 * n <= pixels@.len(),
+    ensures
+        old(out)@.is_prefix_of(final(out)@),
+        final(out)@.len() == old(out)@.len() + 4 * n,
+{
+    let (had, _) = (out.len(), pixels.len());
+    out.extend_from_slice(&pixels[from..from + 4 * n]);
+    let _ = out.len();
+    let ghost len = out@.len();
+    let mut k: usize = 0;
+    while k < n
+        invariant
+            k <= n,
+            had == old(out)@.len(),
+            old(out)@.is_prefix_of(out@),
+            out@.len() == len,
+            len <= usize::MAX,
+            len == had + 4 * n,
+        decreases n - k,
+    {
+        out[had + 4 * k + 3] = 0;
+        k += 1;
+    }
+}
+
 /// Appends the pixels of `rect` clipped to the frame, row by row, in `format`.
 /// Each channel value is `(v * max + 127) / 255` for the 8-bit source value
 /// `v`; the pixel value `r << red_shift | g << green_shift | b << blue_shift`
@@ -159,6 +198,22 @@ verus! {
 /// by clipped width × clipped height × bytes per pixel.
 pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out: &mut Vec<u8>)
     ensures
+        final(out)@.len() == old(out)@.len() + clipped_len(rect, frame.size_spec(), true)
+            * clipped_len(rect, frame.size_spec(), false) * (format.format_spec().bits_per_pixel
+            / 8),
+{
+    append_pixels(frame, rect, format, out);
+}
+
+/// What [`convert`] does. It also says that what was in `out` stays there.
+pub fn append_pixels(
+    frame: &FrameRef<'_>,
+    rect: Rect,
+    format: &ValidPixelFormat,
+    out: &mut Vec<u8>,
+)
+    ensures
+        old(out)@.is_prefix_of(final(out)@),
         final(out)@.len() == old(out)@.len() + clipped_len(rect, frame.size_spec(), true)
             * clipped_len(rect, frame.size_spec(), false) * (format.format_spec().bits_per_pixel
             / 8),
@@ -187,7 +242,14 @@ pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out:
     let ghost start = old(out)@.len();
     let ghost cw = (x1 - x0) as int;
     let ghost row_bytes = cw * bytes;
+    let as_it_is = is_that_of_frames(format.format());
     let mut y = y0;
+    proof {
+        // 0 * row_bytes and 0 * bytes, for the loops.
+        vstd::arithmetic::mul::lemma_mul_basics(row_bytes);
+        assert((y - y0) * row_bytes == 0);
+        assert(out@.len() == start + (y - y0) * row_bytes);
+    }
     while y < y1
         invariant
             y0 <= y <= y1,
@@ -201,8 +263,10 @@ pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out:
             crate::frame::frame_is_valid(pixels@.len() as int, size, stride as int),
             format_is_valid(format.format_spec()),
             bytes == format.format_spec().bits_per_pixel / 8,
+            as_it_is ==> bytes == 4,
             cw == x1 - x0,
             row_bytes == cw * bytes,
+            old(out)@.is_prefix_of(out@),
             out@.len() == start + (y - y0) * row_bytes,
         decreases y1 - y,
     {
@@ -214,6 +278,18 @@ pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out:
         }
         let row = y as usize * stride;
         let mut x = x0;
+        proof {
+            vstd::arithmetic::mul::lemma_mul_basics(bytes as int);
+            assert((x - x0) * bytes == 0);
+            assert(out@.len() == start + (y - y0) * row_bytes + (x - x0) * bytes);
+        }
+        if as_it_is {
+            copy_pixels(pixels, row + FRAME_BYTES_PER_PIXEL * x0 as usize, (x1 - x0) as usize, out);
+            x = x1;
+            proof {
+                vstd::arithmetic::mul::lemma_mul_is_commutative((x1 - x0) as int, bytes as int);
+            }
+        }
         while x < x1
             invariant
                 y0 <= y < y1,
@@ -231,6 +307,7 @@ pub fn convert(frame: &FrameRef<'_>, rect: Rect, format: &ValidPixelFormat, out:
                 row <= (size.height - 1) * stride,
                 format_is_valid(format.format_spec()),
                 bytes == format.format_spec().bits_per_pixel / 8,
+                old(out)@.is_prefix_of(out@),
                 out@.len() == start + (y - y0) * row_bytes + (x - x0) * bytes,
             decreases x1 - x,
         {
@@ -300,6 +377,7 @@ fn channel_fits_exec(max: u16, shift: u8, bits_per_pixel: u8) -> bool {
 /// `bits_per_pixel / 8` bytes.
 #[verus_spec(
     ensures
+        old(out)@.is_prefix_of(final(out)@),
         final(out)@.len() == old(out)@.len() + format.format_spec().bits_per_pixel / 8,
 )]
 pub(crate) fn encode_pixel(b: u8, g: u8, r: u8, format: &ValidPixelFormat, out: &mut Vec<u8>) {

@@ -13,6 +13,7 @@ use utsushi_fb::tile::changed_tiles;
 use utsushi_os::helper::capture::Picture;
 use utsushi_os::helper::outputs::Rotation;
 use utsushi_os::helper::pending::Shot;
+use utsushi_os::helper::spare::Spare;
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::HRESULT;
@@ -197,9 +198,11 @@ impl<O: Sink> Worker<'_, O> {
         pictures: &mut u64,
     ) -> Result<ApiError, Halt> {
         let mut surface = FrameSize::new(0, 0);
+        // Gone with the duplication, so that nothing is kept while nobody looks.
+        let mut spare = Spare::new();
         loop {
             self.out.tick()?;
-            let captured = match duplication.next(ACQUIRE_TIMEOUT_MS) {
+            let captured = match duplication.next(ACQUIRE_TIMEOUT_MS, &mut spare) {
                 Ok(c) => c,
                 Err(e) => return Ok(e),
             };
@@ -223,7 +226,8 @@ impl<O: Sink> Worker<'_, O> {
                     picture,
                 };
                 self.out.took(captured.waiting, captured.reading);
-                let black = self.out.draw(shot, first)?;
+                let black = self.out.draw(&shot, first)?;
+                spare.keep(shot.picture);
                 if first {
                     // Design §17 item 8. If it is black, it is held back, and
                     // the log says for how long.
@@ -290,7 +294,7 @@ impl<O: Sink> Worker<'_, O> {
                             rotation: Rotation::None,
                             picture,
                         };
-                        self.out.draw(shot, false)?;
+                        self.out.draw(&shot, false)?;
                     }
                     self.gdi_picture = Some((size, pixels));
                 }

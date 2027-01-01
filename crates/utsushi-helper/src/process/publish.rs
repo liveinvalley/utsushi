@@ -540,8 +540,8 @@ pub struct Feed {
 }
 
 impl Sink for Feed {
-    fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt> {
-        self.shared.lock().draw(self.output, &shot, first)
+    fn draw(&mut self, shot: &Shot, first: bool) -> Result<bool, Halt> {
+        self.shared.lock().draw(self.output, shot, first)
     }
 
     fn took(&mut self, waiting: Duration, reading: Duration) {

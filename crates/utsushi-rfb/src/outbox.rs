@@ -504,51 +504,11 @@ proof fn lemma_held_bytes(held: Seq<Encoded>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miniz_oxide::deflate::core::{
-        CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
-    };
+    use crate::zlib::Deflate;
     use miniz_oxide::inflate::stream::{InflateState, inflate};
     use miniz_oxide::{DataFormat, MZFlush};
     use utsushi_fb::encoding::{ENCODING_TIGHT, ENCODING_ZRLE};
     use utsushi_fb::zrle::MAX_ZRLE;
-
-    /// `full`: the last call filled its buffer. Then the next one may give only what
-    /// was left over, without a flush, and still leave room in its own buffer. So
-    /// room alone does not mean that all is flushed, as it does with zlib.
-    struct Zlib {
-        state: Box<CompressorOxide>,
-        full: bool,
-    }
-
-    impl Pack for Zlib {
-        fn begin(level: u8) -> Self {
-            let flags = create_comp_flags_from_zip_params(i32::from(level), 15, 0);
-            Zlib {
-                state: Box::new(CompressorOxide::new(flags)),
-                full: false,
-            }
-        }
-
-        fn step(&mut self, data: &[u8], from: usize, out: &mut Vec<u8>) -> Packed {
-            let had = out.len();
-            out.resize(had + PACK_STEP, 0);
-            let (status, read, written) = compress(
-                &mut self.state,
-                &data[from..],
-                &mut out[had..],
-                TDEFLFlush::Sync,
-            );
-            out.truncate(had + written);
-            let after_full = std::mem::replace(&mut self.full, written == PACK_STEP);
-            match status {
-                TDEFLStatus::Okay if from + read == data.len() && !self.full && !after_full => {
-                    Packed::Done
-                }
-                TDEFLStatus::Okay if read > 0 || written > 0 => Packed::More(from + read),
-                _ => Packed::Failed,
-            }
-        }
-    }
 
     /// Bytes that look random.
     fn noise(seed: &mut u32, n: usize) -> Vec<u8> {
@@ -586,7 +546,7 @@ mod tests {
 
     #[test]
     fn both_streams_can_be_read_to_the_end_of_every_rectangle() {
-        let mut outbox = Outbox::<Zlib>::new();
+        let mut outbox = Outbox::<Deflate>::new();
         let mut seed = 1;
         let mut readers = [(); 2].map(|()| InflateState::new_boxed(DataFormat::Zlib));
         for (i, n) in [12, 1000, MAX_ZRLE, 70_000, 16 * 1024, 1]
