@@ -1,0 +1,39 @@
+       0.0 - connected
+       6.0 C version RFB 003.008
+      43.1 C ClientInit shared=0
+      57.8 C SetEncodings CursorWithAlpha, VMware Cursor, Cursor, XCursor, VMware Cursor Position, DesktopSize, ExtendedDesktopSize, QEMU LED State, VMware LED State, DesktopName, LastRect, Extended Clipboard, ContinuousUpdates, Fence, QEMU Extended Key Event, Extended Mouse Buttons, Tight, CopyRect, H.264, ZRLE, Hextile, RRE, CopyRect, Raw, compression 2, JPEG quality 8
+      57.9 C request incremental=0 1920x1080+0+0 unanswered=0 update_arriving=false
+      78.9 C ClientCutText length=-8
+     130.8 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+     592.3 S update bytes=8294464 ms=461.9: QEMU Extended Key Event x1, Raw x4
+     601.9 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    1057.6 S update bytes=8294452 ms=465.1: Raw x4
+    1081.4 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    1523.1 S update bytes=8294452 ms=465.5: Raw x4
+    1528.2 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    1941.4 S update bytes=8294452 ms=418.1: Raw x4
+    1943.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    2349.3 S update bytes=8294452 ms=406.6: Raw x4
+    2351.8 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    2754.7 S update bytes=8294452 ms=405.3: Raw x4
+    2755.8 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    3144.3 S update bytes=8294452 ms=389.5: Raw x4
+    3146.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    3535.5 S update bytes=8294452 ms=391.0: Raw x4
+    3536.4 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    3947.8 S update bytes=8294452 ms=412.0: Raw x4
+    3952.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    4343.3 S update bytes=8294452 ms=395.1: Raw x4
+    4347.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    4742.0 S update bytes=8294452 ms=398.5: Raw x4
+    4744.2 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    5145.0 S update bytes=8294452 ms=402.9: Raw x4
+    5146.4 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    5533.4 S update bytes=8294452 ms=388.3: Raw x4
+    5536.3 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    5924.8 S update bytes=8294452 ms=391.3: Raw x4
+    5927.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=true
+    6336.1 S update bytes=8294452 ms=411.2: Raw x4
+           ... 14 lines left out
+    8901.3 - client side ended: failed to fill whole buffer
+    8901.3 - closed: requests=23 not_incremental=1 before_the_last_had_arrived=22 updates=21

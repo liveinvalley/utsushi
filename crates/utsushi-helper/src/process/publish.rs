@@ -8,6 +8,7 @@
 //! the outbound queue, which never blocks; if it is full, the service has
 //! stopped reading and the helper exits (P2 specifications §4 reading 18).
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::thread;
@@ -69,6 +70,36 @@ struct Counts {
     publishes: u64,
     rects: u64,
     moves: u64,
+    /// The pixels of a frame, out of the graphics card.
+    reading: Times,
+    /// The same, into the frame of all outputs.
+    drawing: Times,
+    /// That frame, into the section. With the wait for its mutex.
+    publishing: Times,
+}
+
+/// How long the calls of one kind took.
+#[derive(Default)]
+struct Times {
+    calls: u32,
+    all: Duration,
+    most: Duration,
+}
+
+impl Times {
+    fn add(&mut self, time: Duration) {
+        self.calls += 1;
+        self.all += time;
+        self.most = self.most.max(time);
+    }
+}
+
+/// Mean and largest, in microseconds.
+impl fmt::Display for Times {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mean = self.all / self.calls.max(1);
+        write!(f, "{}/{}", mean.as_micros(), self.most.as_micros())
+    }
 }
 
 /// What the threads read without the lock.
@@ -319,10 +350,12 @@ impl State {
         };
         let mem = target.mapped.memory();
         let writer = &mut target.writer;
+        let start = Instant::now();
         if let Err(wait) = self.mutex.locked(|| writer.publish(mem, &frame, &dirty)) {
             warn!(wait, "waiting for the section's mutex failed");
             return;
         }
+        self.counts.publishing.add(start.elapsed());
         self.event.set();
         self.counts.publishes += 1;
         self.counts.rects += dirty.len() as u64;
@@ -386,6 +419,9 @@ impl State {
                 moves_as_damage = c.moves,
                 refused_inputs = refused,
                 retried_releases = retried,
+                read_us = %c.reading,
+                draw_us = %c.drawing,
+                publish_us = %c.publishing,
                 "capture summary"
             );
         }
@@ -393,7 +429,9 @@ impl State {
 
     fn draw(&mut self, output: usize, shot: &Shot, first: bool) -> Result<bool, Halt> {
         let now = self.now();
+        let start = Instant::now();
         let held = self.pending.draw(output, shot, first, now);
+        self.counts.drawing.add(start.elapsed());
         let held = held.map_err(|_| Halt::Refused)?;
         if let Picture::Partial { moves, .. } = &shot.picture {
             // Moves become damage (ADR-007, amended 2026-12-21).
@@ -501,6 +539,10 @@ pub struct Feed {
 impl Sink for Feed {
     fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt> {
         self.shared.lock().draw(self.output, &shot, first)
+    }
+
+    fn took(&mut self, reading: Duration) {
+        self.shared.lock().counts.reading.add(reading);
     }
 
     fn cursor(&mut self, shape: CursorShape) {

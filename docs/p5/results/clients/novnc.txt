@@ -1,0 +1,39 @@
+       0.0 - connected
+       1.7 C version RFB 003.008
+       6.6 C ClientInit shared=1
+      44.3 C SetPixelFormat bits=32 depth=24 big_endian=0 true_colour=1 max=255,255,255 shift=0,8,16
+      44.4 C SetEncodings CopyRect, H.264, Tight, TightPNG, ZRLE, JPEG, Hextile, RRE, zlib, Raw, JPEG quality 6, compression 2, DesktopSize, LastRect, QEMU Extended Key Event, QEMU LED State, ExtendedDesktopSize, xvp, Fence, ContinuousUpdates, DesktopName, Extended Clipboard, Extended Mouse Buttons, VMware Cursor, Cursor
+      44.4 C request incremental=0 1920x1080+0+0 unanswered=0 update_arriving=false
+     128.0 C ClientCutText length=-8
+     140.0 S update bytes=8294464 ms=29.8: QEMU Extended Key Event x1, Raw x4
+     385.9 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     401.0 S update bytes=8294452 ms=11.4: Raw x4
+     455.5 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     483.7 S update bytes=8294452 ms=2.3: Raw x4
+     553.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     567.2 S update bytes=8294452 ms=4.5: Raw x4
+     632.7 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     649.8 S update bytes=8294452 ms=9.6: Raw x4
+     695.1 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     709.3 S update bytes=8294452 ms=3.7: Raw x4
+     750.3 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     764.7 S update bytes=8294452 ms=4.3: Raw x4
+     808.8 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     826.1 S update bytes=8294452 ms=9.4: Raw x4
+     848.5 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     858.3 S update bytes=8294452 ms=2.5: Raw x4
+     916.4 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     927.0 S update bytes=8294452 ms=2.9: Raw x4
+     962.1 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+     998.6 S update bytes=8294452 ms=3.6: Raw x4
+    1021.2 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+    1032.8 S update bytes=8294452 ms=2.7: Raw x4
+    1073.1 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+    1083.0 S update bytes=8294452 ms=2.6: Raw x4
+    1137.0 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+    1150.3 S update bytes=8294452 ms=6.0: Raw x4
+    1190.4 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+    1200.8 S update bytes=8294452 ms=2.3: Raw x4
+           ... 366 lines left out
+    7955.3 C request incremental=1 1920x1080+0+0 unanswered=0 update_arriving=false
+    7969.4 S update bytes=8294452 ms=4.5: Raw x4
