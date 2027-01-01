@@ -153,4 +153,4 @@ Now (`zlib-rs`, and stored what does not shrink):
 - **`video` without JPEG: 34 ms become 10 ms on one thread, and 5.1 MB become 6.2 MB**: it is stored.
 - With JPEG, `video` has nothing for zlib, and is unchanged.
 
-The gain of the whole encoder is smaller here than that of the library alone on C, since zlib is a smaller part of the time on arm64. On C it is not measured yet.
+The gain of the whole encoder is smaller here than that of the library alone on C, since zlib is a smaller part of the time on arm64. On C, with the server: [results/C/libraries.md](C/libraries.md).

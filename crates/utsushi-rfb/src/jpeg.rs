@@ -18,6 +18,11 @@ fn table_quality(level: u8) -> u8 {
     15 + 9 * level.min(9)
 }
 
+/// How the library names the pixels of a frame: blue, green, red and a fourth byte.
+/// It does not read the fourth (a test shows it). Its `Bgrx` means the same pixels,
+/// and takes more than twice as long in version 0.10.3.
+const FRAME: PixelFormat = PixelFormat::Bgra;
+
 /// From this level on, colours have the resolution of the picture. Below it they have
 /// half of it each way.
 const FULL_COLOUR: u8 = 8;
@@ -25,7 +30,7 @@ const FULL_COLOUR: u8 = 8;
 impl Jpeg for Pictures {
     fn encode(
         &mut self,
-        rgb: &[u8],
+        pixels: &[u8],
         w: u16,
         h: u16,
         quality: u8,
@@ -40,7 +45,7 @@ impl Jpeg for Pictures {
         let (w, h) = (usize::from(w), usize::from(h));
         // The library gives the picture as a whole. A piece has at most 2048×64
         // pixels, so it is small; what is longer than the limit is dropped here.
-        match compress(rgb, w, h, PixelFormat::Rgb, table_quality(quality), colours) {
+        match compress(pixels, w, h, FRAME, table_quality(quality), colours) {
             Ok(jpeg) if jpeg.len() <= limit => {
                 out.extend_from_slice(&jpeg);
                 true
@@ -56,7 +61,7 @@ mod tests {
 
     #[test]
     fn it_stays_within_the_limit() {
-        let rgb: Vec<u8> = (0..64 * 64 * 3).map(|i| (i * 7919 % 251) as u8).collect();
+        let rgb: Vec<u8> = (0..64 * 64 * 4).map(|i| (i * 7919 % 251) as u8).collect();
         let mut out = vec![1, 2];
         assert!(Pictures.encode(&rgb, 64, 64, 9, 1 << 20, &mut out));
         assert_eq!(out[..4], [1, 2, 0xff, 0xd8]);
@@ -67,5 +72,26 @@ mod tests {
         assert!(short.len() < n);
         short.clear();
         assert!(Pictures.encode(&rgb, 64, 64, 9, n, &mut short));
+    }
+
+    /// The byte that a frame has beside its colours changes nothing, at both ways
+    /// to take the colours.
+    #[test]
+    fn the_fourth_byte_is_not_read() {
+        let mut pixels: Vec<u8> = (0..80 * 48 * 4).map(|i| (i * 7919 % 251) as u8).collect();
+        for quality in [7, 8] {
+            let mut first = vec![];
+            assert!(Pictures.encode(&pixels, 80, 48, quality, 1 << 20, &mut first));
+            for fourth in [0, 255, 77] {
+                pixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p[3] = fourth);
+                let mut again = vec![];
+                assert!(Pictures.encode(&pixels, 80, 48, quality, 1 << 20, &mut again));
+                assert!(again == first, "quality {quality}, fourth byte {fourth}");
+            }
+        }
     }
 }

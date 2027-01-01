@@ -76,4 +76,54 @@ Now (`libjpeg-turbo-rs`, from red, green and blue):
 
 Through a connection in the devcontainer (`rfb-measure serve` and `client --encoding jpeg --content`), the client's `differ` and `most`: for `full` 90 and 41 before, 91 and 41 now; for `video` 92 and 12 before, 91 and 12 now.
 
-On C the server is not measured yet.
+## The second step: the pixels as they are in the frame
+
+The trait `tight::Jpeg` takes four bytes a pixel, as a frame has them, and `tight::frame_pixels` copies the rows of the rectangle for it. No conversion to red, green and blue is left.
+
+The library alone, devcontainer, arm64, a throw-away program: the 17 strips of a frame of `video`, quality 87, median of 15, one thread. The library has several names for pixels of four bytes:
+
+```
+video 4:4:4: to red, green, blue 1.14 ms; a copy of the rows 0.17; from RGB 3.82 ms, 269 KB; from BGRX 9.13 ms, 269 KB; from BGRA 3.45 ms, 269 KB; from RGBX 9.15 ms, 269 KB;
+video 4:2:0: to red, green, blue 1.14 ms; a copy of the rows 0.18; from RGB 1.91 ms, 207 KB; from BGRX 6.75 ms, 208 KB; from BGRA 2.24 ms, 207 KB; from RGBX 6.71 ms, 208 KB;
+```
+
+- **`Bgra` with the copy of the rows (0.2 ms) is the fastest at both kinds of colour**: red, green and blue need 1.1 ms for the conversion first.
+- **`Bgrx`, which names the same pixels, takes more than twice as long.** So the server says `Bgra`. A test shows that the fourth byte changes no byte of the picture.
+
+The server's encoder, `rfb-measure bench` as above. The first step:
+
+```
+1920x1080 text, Tight, each piece alone, and JPEG, 1 threads: 11.1 13.9, of it cutting 1.3; 504 KB
+1920x1080 text, Tight, each piece alone, and JPEG, 2 threads: 6.5 8.0, of it cutting 0.8; 504 KB
+1920x1080 text, Tight, each piece alone, and JPEG, 3 threads: 5.4 7.9, of it cutting 0.6; 504 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 1 threads: 13.7 19.4, of it cutting 1.5; 321 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 2 threads: 7.4 9.7, of it cutting 0.9; 321 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 3 threads: 5.7 9.3, of it cutting 0.7; 321 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 1 threads: 26.6 31.4, of it cutting 2.9; 1437 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 2 threads: 13.9 15.8, of it cutting 1.6; 1437 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 3 threads: 10.9 12.5, of it cutting 1.1; 1437 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 1 threads: 13.2 15.6, of it cutting 4.7; 270 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 2 threads: 7.2 7.9, of it cutting 2.6; 270 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 3 threads: 5.2 7.4, of it cutting 1.8; 270 KB
+```
+
+The second step:
+
+```
+1920x1080 text, Tight, each piece alone, and JPEG, 1 threads: 10.9 17.1, of it cutting 1.3; 504 KB
+1920x1080 text, Tight, each piece alone, and JPEG, 2 threads: 6.4 9.7, of it cutting 0.8; 504 KB
+1920x1080 text, Tight, each piece alone, and JPEG, 3 threads: 5.0 8.1, of it cutting 0.6; 504 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 1 threads: 13.4 22.0, of it cutting 1.5; 321 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 2 threads: 7.6 13.7, of it cutting 1.0; 321 KB
+1920x1080 desktop, Tight, each piece alone, and JPEG, 3 threads: 6.0 7.6, of it cutting 0.8; 321 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 1 threads: 26.2 29.4, of it cutting 2.9; 1437 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 2 threads: 14.0 16.4, of it cutting 1.6; 1437 KB
+1920x1080 full, Tight, each piece alone, and JPEG, 3 threads: 11.0 13.9, of it cutting 1.1; 1437 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 1 threads: 10.3 13.4, of it cutting 4.7; 270 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 2 threads: 5.9 6.3, of it cutting 2.5; 270 KB
+1920x1080 video, Tight, each piece alone, and JPEG, 3 threads: 4.5 6.4, of it cutting 1.8; 270 KB
+```
+
+- **`video`: 13.2 ms become 10.3 ms on one thread** (of it 4.7 ms the search for pictures), 5.2 become 4.5 ms on three. Before both steps: 26.7 and 10.8 ms.
+
+On C, with the server: [results/C/libraries.md](C/libraries.md). `video` with JPEG went from 23 to 58 updates a second.
