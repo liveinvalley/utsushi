@@ -1,0 +1,147 @@
+2027-01-01T04:04:08.690741Z  INFO utsushi::os::service: utsushi service starting version="0.0.0"
+2027-01-01T04:04:08.703387Z  WARN utsushi::os::service: listener "console": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13); security = "x509plain" encrypts it
+2027-01-01T04:04:08.703407Z  WARN utsushi::os::service: listener "rdp": "rdp:active" is in select: every user who can sign in by RDP can bring the clients of this listener to a session of their own (docs/configuration.md)
+2027-01-01T04:04:08.703411Z  WARN utsushi::os::service: listener "rdp": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13); security = "x509plain" encrypts it
+2027-01-01T04:04:08.703415Z  WARN utsushi::os::service: listener "exclusive": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13); security = "x509plain" encrypts it
+2027-01-01T04:04:08.703418Z  WARN utsushi::os::service: listener "plain": listening on a non-loopback address: VNC traffic, including keystrokes, is not encrypted (design §13); security = "x509plain" encrypts it
+2027-01-01T04:04:08.703478Z  INFO utsushi::os::sas: SoftwareSASGeneration is 3: Ctrl+Alt+Del can be sent
+2027-01-01T04:04:08.705573Z  INFO utsushi::os::service: service process job in_job=false
+2027-01-01T04:04:08.705794Z  INFO utsushi::os::service: running
+2027-01-01T04:04:08.707019Z  INFO utsushi::os::supervisor: console session console=Some(1) previous=None
+2027-01-01T04:04:08.707066Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=1010
+2027-01-01T04:04:08.707071Z  INFO utsushi::os::supervisor: session appeared session=0 state=Disconnected signed_in=false protocol=Unknown
+2027-01-01T04:04:08.707075Z  INFO utsushi::os::supervisor: session appeared session=1 state=Connected signed_in=false protocol=Console
+2027-01-01T04:04:08.707247Z  INFO utsushi::sessions::bindings: binding changed listener="console" from=None to=Some(1) selector="console" place=Some(0)
+2027-01-01T04:04:08.707258Z  INFO utsushi::sessions::bindings: binding changed listener="exclusive" from=None to=Some(1) selector="console" place=Some(0)
+2027-01-01T04:04:08.707263Z  INFO utsushi::sessions::bindings: binding changed listener="plain" from=None to=Some(1) selector="console" place=Some(0)
+2027-01-01T04:04:08.707553Z  INFO utsushi::net::server: listening listener="console"
+2027-01-01T04:04:08.707604Z  INFO utsushi::net::server: listening listener="rdp"
+2027-01-01T04:04:08.707614Z  INFO utsushi::net::server: listening listener="exclusive"
+2027-01-01T04:04:08.707621Z  INFO utsushi::net::server: listening listener="plain"
+2027-01-01T04:04:09.018179Z  INFO utsushi::os::spawn: helper created, before it joins its job in_job=false
+2027-01-01T04:04:09.018426Z  INFO utsushi::os::supervisor: helper started helper=1 session=1 pid=4024 token_us=0 handles_us=53 create_us=310830 job_us=39 resume_us=3
+2027-01-01T04:04:09.054938Z  INFO session{id=1}: utsushi::helper::source: helper hello codec_version=4 session_id=1 process_id=4024
+2027-01-01T04:04:09.055012Z  INFO session{id=1}: helper: helper started version=0.0.0 session_id=1 process_id=4024
+2027-01-01T04:04:09.055110Z  INFO session{id=1}: helper: integrity level 0x3000, ui_access=true
+2027-01-01T04:04:09.055140Z  INFO session{id=1}: helper: dpi awareness per_monitor_v2=true
+2027-01-01T04:04:09.055164Z  INFO session{id=1}: helper: dpi awareness of the thread thread=input before=per monitor v2 after=per monitor v2
+2027-01-01T04:04:09.055186Z  INFO session{id=1}: helper: dpi awareness of the thread thread=manager before=per monitor v2 after=per monitor v2
+2027-01-01T04:04:09.055209Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2027-01-01T04:04:09.071420Z  INFO session{id=1}: helper: output number=0 output=\\.\DISPLAY1 left=0 top=0 width=800 height=600
+2027-01-01T04:04:09.071451Z  INFO session{id=1}: helper: screen size width=800 height=600 arrangement=1 outputs=1
+2027-01-01T04:04:09.071499Z  INFO session{id=1}: utsushi::helper::source: new section generation=1 arrangement=1 width=800 height=600
+2027-01-01T04:04:09.071633Z  INFO session{id=1}: helper: dpi awareness of the thread thread=capture 0 before=per monitor v2 after=per monitor v2
+2027-01-01T04:04:09.071650Z  INFO session{id=1}: helper: section mapped generation=1 width=800 height=600 arrangement=1
+2027-01-01T04:04:09.071702Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2027-01-01T04:04:09.071713Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2027-01-01T04:04:09.076394Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:04:09.077564Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:04:09.085679Z  INFO session{id=1}: helper: capture back end backend=dxgi number=0
+2027-01-01T04:04:09.085709Z  INFO session{id=1}: utsushi::helper::source: helper capture backend backend=Dxgi
+2027-01-01T04:04:09.093532Z  INFO session{id=1}: utsushi::net::hub: frame size changed width=800 height=600 outputs=1
+2027-01-01T04:04:09.093572Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2027-01-01T04:04:09.093578Z  INFO session{id=1}: helper: capture paused number=0
+2027-01-01T04:04:18.722203Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:04:19.222750Z  INFO session{id=1}: helper: capture summary publishes=1 rects=1 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:04:28.730101Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:04:38.736536Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:04:48.738225Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:04:58.739250Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:08.737958Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:18.737777Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:28.739461Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:38.737209Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:48.747852Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:05:58.749765Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:08.749700Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:18.750145Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:28.757274Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:38.761664Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:48.760684Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:06:55.368764Z  INFO connection{id=1 peer=10.0.122.86:59074 listener="console"}: utsushi::login: authenticated shared_flag=true version=003.008
+2027-01-01T04:06:55.375256Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:06:55.380423Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:06:55.391266Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2027-01-01T04:06:55.490969Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=
+2027-01-01T04:06:55.492080Z  INFO session{id=1}: helper: a client's text dropped: another desktop has the input bytes=12
+2027-01-01T04:06:58.764471Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=1 dirty_rects=1 move_rects=0 clients=1
+2027-01-01T04:07:00.632075Z  INFO session{id=1}: helper: capture summary publishes=2 rects=3 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:08.766454Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=24 dirty_rects=25 move_rects=0 clients=1
+2027-01-01T04:07:10.089267Z  INFO utsushi::os::supervisor: Ctrl+Alt+Del session=1 path=Console
+2027-01-01T04:07:10.660811Z  INFO session{id=1}: helper: capture summary publishes=41 rects=50 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:12.493751Z  INFO session{id=1}: utsushi::helper::sink: no change of the desktop within 2 s after Ctrl+Alt+Del
+2027-01-01T04:07:18.775105Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=36 dirty_rects=71 move_rects=0 clients=1
+2027-01-01T04:07:20.763894Z  INFO session{id=1}: helper: capture summary publishes=22 rects=52 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:27.646096Z  INFO utsushi::os::supervisor: session change event="logon" session=1 console=Some(1)
+2027-01-01T04:07:27.646130Z  INFO utsushi::os::supervisor: session list changed sessions=2 took_us=514
+2027-01-01T04:07:27.646137Z  INFO utsushi::os::supervisor: session changed session=1 state=Active signed_in=true protocol=Console previous_state=Connected previous_signed_in=false previous_protocol=Console
+2027-01-01T04:07:28.071940Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2027-01-01T04:07:28.072011Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:07:28.072023Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2027-01-01T04:07:28.077117Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:07:28.151121Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:07:28.191250Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:07:28.220589Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2027-01-01T04:07:28.224953Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2027-01-01T04:07:28.780246Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=44 dirty_rects=180 move_rects=0 clients=1
+2027-01-01T04:07:29.371892Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:07:30.860709Z  INFO session{id=1}: helper: capture summary publishes=40 rects=172 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:38.788016Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=20 dirty_rects=30 move_rects=0 clients=1
+2027-01-01T04:07:40.951060Z  INFO session{id=1}: helper: capture summary publishes=33 rects=47 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:40.981330Z  INFO utsushi::os::supervisor: session change event="lock" session=1 console=Some(1)
+2027-01-01T04:07:40.991742Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2027-01-01T04:07:40.991775Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2027-01-01T04:07:40.991782Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2027-01-01T04:07:40.992151Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:07:41.025014Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:07:41.056472Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2027-01-01T04:07:41.063781Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2027-01-01T04:07:41.067702Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=true number=0
+2027-01-01T04:07:41.272167Z  INFO session{id=1}: helper: black first picture was held back held_ms=208 ended_by=the next picture number=0
+2027-01-01T04:07:41.315261Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::AcquireNextFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2027-01-01T04:07:41.315293Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:07:41.315301Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2027-01-01T04:07:41.315308Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:07:41.330262Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:07:41.347521Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2027-01-01T04:07:41.347553Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=true number=0
+2027-01-01T04:07:41.440419Z  INFO session{id=1}: helper: black first picture was held back held_ms=95 ended_by=the next picture number=0
+2027-01-01T04:07:41.637685Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:07:48.801591Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=33 dirty_rects=56 move_rects=0 clients=1
+2027-01-01T04:07:50.965686Z  INFO session{id=1}: helper: capture summary publishes=21 rects=42 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:07:52.055845Z  INFO utsushi::os::supervisor: Ctrl+Alt+Del session=1 path=Process
+2027-01-01T04:07:52.074957Z  INFO utsushi::os::sas: the Ctrl+Alt+Del process has ended session=1
+2027-01-01T04:07:52.223250Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2027-01-01T04:07:52.223282Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2027-01-01T04:07:52.223289Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Winlogon
+2027-01-01T04:07:52.223303Z  INFO session{id=1}: utsushi::helper::sink: the desktop changed after Ctrl+Alt+Del after_ms=173
+2027-01-01T04:07:52.223313Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:07:52.225576Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2027-01-01T04:07:52.289130Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:07:52.368263Z  INFO session{id=1}: helper: capture recovered desktop=Winlogon number=0
+2027-01-01T04:07:52.386814Z  INFO session{id=1}: helper: attached to the input desktop desktop=Winlogon previous=Default
+2027-01-01T04:07:52.387217Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Winlogon black=false number=0
+2027-01-01T04:07:58.803951Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=19 dirty_rects=28 move_rects=0 clients=1
+2027-01-01T04:08:01.026968Z  INFO session{id=1}: helper: capture summary publishes=20 rects=29 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:08:07.779016Z  INFO utsushi::os::supervisor: session change event="unlock" session=1 console=Some(1)
+2027-01-01T04:08:07.863741Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:08:07.923625Z  WARN session{id=1}: helper: capture error function=IDXGIOutputDuplication::ReleaseFrame error=DXGI_ERROR_ACCESS_LOST number=0
+2027-01-01T04:08:07.923663Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:08:07.923670Z  INFO session{id=1}: utsushi::helper::source: helper desktop switched desktop=Default
+2027-01-01T04:08:07.927908Z  INFO session{id=1}: helper: desktop duplication created method=DuplicateOutput1 adapter=Microsoft Basic Render Driver output=\\.\DISPLAY1 left=0 top=0 width=800 height=600 rotation=1
+2027-01-01T04:08:07.928828Z  INFO session{id=1}: helper: attached to the input desktop desktop=Default previous=Winlogon
+2027-01-01T04:08:07.972992Z  INFO session{id=1}: helper: desktop texture width=800 height=600 mip_levels=1 array_size=1 sample_count=1 sample_quality=0
+2027-01-01T04:08:08.021809Z  INFO session{id=1}: helper: capture recovered desktop=Default number=0
+2027-01-01T04:08:08.024102Z  INFO session{id=1}: helper: first picture after creating the duplication desktop=Default black=false number=0
+2027-01-01T04:08:08.804895Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=18 dirty_rects=68 move_rects=0 clients=1
+2027-01-01T04:08:11.072235Z  INFO session{id=1}: helper: capture summary publishes=21 rects=69 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:08:18.803433Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=10 dirty_rects=11 move_rects=0 clients=1
+2027-01-01T04:08:21.163084Z  INFO session{id=1}: helper: capture summary publishes=5 rects=6 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:08:28.806581Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=2 dirty_rects=2 move_rects=0 clients=1
+2027-01-01T04:08:31.219798Z  INFO session{id=1}: helper: capture summary publishes=2 rects=2 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:08:37.862576Z  INFO connection{id=1 peer=10.0.122.86:59074 listener="console"}: utsushi::net::server: closed
+2027-01-01T04:08:38.037531Z  INFO session{id=1}: helper: capture paused number=0
+2027-01-01T04:08:38.810124Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=11 dirty_rects=14 move_rects=0 clients=0
+2027-01-01T04:08:41.404918Z  INFO session{id=1}: helper: capture summary publishes=11 rects=14 moves_as_damage=0 refused_inputs=0 retried_releases=0
+2027-01-01T04:08:48.812738Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0
+2027-01-01T04:08:58.811561Z  INFO utsushi::sessions::listeners: last 10 s session=1 frames=0 dirty_rects=0 move_rects=0 clients=0

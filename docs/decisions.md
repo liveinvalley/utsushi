@@ -673,8 +673,8 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 2. Of the two, a connection uses the one that comes first in the client's list. No rule names a client, and there is no setting.
 3. Tight uses JPEG only for parts with many colours, and only if the client gave a quality level.
 4. zlib stays `miniz_oxide`, at a low level.
-5. JPEG comes from `jpeg-encoder`, in pure Rust. Its licence is (MIT OR Apache-2.0) AND IJG. IJG is added to the licences that `deny.toml` allows.
-6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client under a GPL, LGPL or AGPL licence is not read. That of another client may be read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
+5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
+6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
 **Consequences.** Guacamole gets no JPEG as long as it does not list Tight. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
 
@@ -685,6 +685,8 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 | ZRLE only | Less code and no new licence, but video stays out of reach for every client |
 | Tight without JPEG | For screen content it is close to ZRLE, so it would add little |
 | `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib |
+| `libjpeg-turbo-rs` for `jpeg-encoder` | Four times as fast ([measured](p4/stage-7-report.md#jpeg-encoders)), but young, and with much `unsafe` code in a service that runs as SYSTEM. It is the first to look at if JPEG turns out too slow |
+| libjpeg-turbo, in C | As fast, but C code in the same service |
 | The server chooses, whatever the order | It would be a guess about the client |
 | H.264, which noVNC and TigerVNC list | Needs an encoder in C or one of Windows, and patents to look at |
 | Point 6: no source of any client, as in P1 | Also clean. But facts such as what guacd refuses would cost a test each |

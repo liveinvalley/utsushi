@@ -494,6 +494,5 @@ New open items from P4:
 
 New open items from the P4 review:
 
-21. The code of pull requests #88 to #95, which decides who gets a place on a listener and how long a login waits, ran on Windows Server 2025 with a VNC client by script ([security test](p4/security-test.md)). TigerVNC, noVNC and Guacamole have not connected to it. P5 stage 7, check 1.
-22. No record shows a locked session being unlocked through Guacamole itself, only its parts one by one. P5 stage 7, check 2.
-23. Guacamole listed ZRLE and not Tight in P1, before the commits of ADR-020. If that still holds, it gets no JPEG, and video stays slow through it. P5 stage 1 records the lists of all clients again.
+21. Of the real clients, only Guacamole has connected to the code of pull requests #88 to #95, which decides who gets a place on a listener and how long a login waits, and with one connection ([results](p4/results/C/results.md), note 4). The [security test](p4/security-test.md) used a script. TigerVNC, noVNC and several connections from one gateway: P5 stage 7, check 1.
+22. Guacamole listed ZRLE and not Tight in P1, before the commits of ADR-020. If that still holds, it gets no JPEG, and video stays slow through it. P5 stage 1 records the lists of all clients again.
