@@ -347,6 +347,7 @@ One per session.
 - No named kernel objects between service and helper. Every process the service starts gets an explicit list of the handles it inherits, or none; that includes the Ctrl+Alt+Del process of §12.3, which runs with the user's token.
 - The installer adds firewall rules for the Domain and Private profiles only.
 - Disconnecting the last client does not lock the workstation.
+- The log is bounded (`log.rs`; security review 2027-01-01: 2000 connections in 2.3 s wrote 343 bytes each, to a file that only grew). Each file is replaced at its limit and keeps one older file. A connection that does not log in is logged only at the `debug` level, and counted in one line for each listener every 10 s. Logins and failed logins go to a second file as well.
 - A listener follows only sessions that its administrator named or declared trust in: `rdp:active` and `rdp:signin` need a declaration (§6.1, ADR-023).
 
 ## 14. Verification strategy (ADR-011)

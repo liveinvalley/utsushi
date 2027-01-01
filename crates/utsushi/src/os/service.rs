@@ -2,8 +2,8 @@
 //! the listeners to the supervisor.
 
 use std::ffi::c_void;
-use std::fs::OpenOptions;
 use std::io;
+use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::mpsc::{self, Sender};
@@ -12,6 +12,8 @@ use std::thread;
 
 use tracing::level_filters::LevelFilter;
 use tracing::{error, info, warn};
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use utsushi_os::service::os::Event;
@@ -36,6 +38,7 @@ use super::sas;
 use super::supervisor::{Notice, WinOs, run as run_supervisor};
 use crate::cli::{self, Options};
 use crate::config;
+use crate::log::{self, Rotating};
 use crate::sessions::{self, Sessions};
 
 /// What `service_main` and the control handler share.
@@ -201,24 +204,33 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     with_status(|s| s.stopped(failed));
 }
 
-/// To the `--log` file, appended, at the level of `UTSUSHI_LOG`.
+/// To the `--log` file, appended, at the level of `UTSUSHI_LOG`; who logged in
+/// and who failed to, to the file of [`log::login_of`] as well. Both are bounded
+/// ([`Rotating`]).
 fn init_log(options: &Options) -> Result<(), String> {
     let level = match std::env::var("UTSUSHI_LOG") {
         Ok(value) => LevelFilter::from_str(&value)
             .map_err(|_| format!("UTSUSHI_LOG: not a level: {value}"))?,
         Err(_) => LevelFilter::INFO,
     };
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&options.log)
-        .map_err(|e| format!("cannot open {}: {e}", options.log.display()))?;
+    let open = |path: &Path, limit| {
+        Rotating::open(path, limit).map_err(|e| format!("cannot open {}: {e}", path.display()))
+    };
+    let main = open(&options.log, log::MAIN_LIMIT)?;
+    let logins = open(&log::login_of(&options.log), log::LOGIN_LIMIT)?;
+    let only_logins = filter_fn(|metadata| metadata.target() == log::LOGIN);
     tracing_subscriber::registry()
         .with(level)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
-                .with_writer(Mutex::new(file)),
+                .with_writer(Mutex::new(main)),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(Mutex::new(logins))
+                .with_filter(only_logins),
         )
         .init();
     Ok(())
@@ -235,8 +247,10 @@ fn serve_until_stopped(
         "utsushi service starting"
     );
     // Never a reason not to start: the log is what tells of the others.
-    if let Some(warning) = rights::log_warning(&options.log) {
-        warn!("{warning}");
+    for file in [options.log.clone(), log::login_of(&options.log)] {
+        if let Some(warning) = rights::log_warning(&file) {
+            warn!("{warning}");
+        }
     }
     let listeners = config::listeners(&options.listeners)?;
     for warning in config::warnings(&listeners) {

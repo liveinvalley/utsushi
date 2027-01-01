@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use utsushi_rfb::failure::Source;
 use utsushi_rfb::handshake::x509plain::{
     Answer, Check, MAX_OPENING_INPUT, Opening, OpeningStatus, Plain, TlsStart,
@@ -19,6 +19,7 @@ use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Stat
 
 use super::security::X509Plain;
 use super::server::{LOGIN_TIMEOUT, OPENING_TIMEOUT, Shared};
+use crate::log::LOGIN;
 
 /// How long the end of a TLS connection may take.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,7 +39,7 @@ async fn read_more(
     // before authentication (design §11).
     let mut chunk = [0u8; 2 * MAX_HANDSHAKE_INPUT];
     let Ok(read) = timeout(limit, stream.read(&mut chunk)).await else {
-        info!("handshake timed out");
+        debug!("handshake timed out");
         return Ok(false);
     };
     let n = read?;
@@ -59,7 +60,7 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     getrandom::fill(&mut challenge).map_err(io::Error::other)?;
     let (mut handshake, version) = Handshake::new(password, challenge);
     stream.write_all(&version).await?;
-    let mut version_logged = false;
+    let mut version = None;
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_HANDSHAKE_INPUT);
     // Held from before the challenge until the handshake ends, so that the
     // result of one guess is recorded before the next connection of the same
@@ -78,9 +79,8 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         {
             return Ok(None);
         }
-        if !version_logged && input.len() >= 12 {
-            log_version(&input);
-            version_logged = true;
+        if version.is_none() && input.len() >= 12 {
+            version = Some(version_of(&input));
         }
         let step = handshake.step(&input);
         input.drain(..step.consumed);
@@ -105,7 +105,7 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
             if let Some(guess) = &mut guess {
                 guess.failed();
             }
-            warn!("authentication failed");
+            warn!(target: LOGIN, "authentication failed");
         }
         if !step.output.is_empty() {
             stream.write_all(&step.output).await?;
@@ -114,7 +114,7 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
             Status::Continue => {}
             Status::Close { .. } => {
                 if !failed {
-                    info!("protocol version or security type refused");
+                    debug!("protocol version or security type refused");
                 }
                 stream.flush().await?;
                 return Ok(None);
@@ -123,7 +123,8 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 if let Some(guess) = &mut guess {
                     guess.succeeded();
                 }
-                info!(shared_flag = flag, "authenticated");
+                let version = version.unwrap_or_default();
+                info!(target: LOGIN, shared_flag = flag, %version, "authenticated");
                 return Ok(Some((auth, flag, input)));
             }
         }
@@ -138,7 +139,7 @@ pub(crate) async fn run_x509plain<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     ip: IpAddr,
 ) -> io::Result<Option<(TlsStream<S>, Passed)>> {
-    let Some(start) = open(&mut stream).await? else {
+    let Some((start, version)) = open(&mut stream).await? else {
         return Ok(None);
     };
     let acceptor = TlsAcceptor::from(Arc::clone(&security.tls));
@@ -146,15 +147,24 @@ pub(crate) async fn run_x509plain<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(Ok(stream)) => stream,
         // For example a client that does not trust the certificate.
         Ok(Err(e)) => {
-            info!(error = %e, "TLS handshake failed");
+            debug!(error = %e, "TLS handshake failed");
             return Ok(None);
         }
         Err(_) => {
-            info!("TLS handshake timed out");
+            debug!("TLS handshake timed out");
             return Ok(None);
         }
     };
-    match log_in(shared, security, &mut stream, start, shared.source(ip)).await? {
+    match log_in(
+        shared,
+        security,
+        &mut stream,
+        start,
+        shared.source(ip),
+        &version,
+    )
+    .await?
+    {
         Some(passed) => Ok(Some((stream, passed))),
         None => {
             // The client is owed the end of TLS, but not our time.
@@ -173,6 +183,7 @@ async fn log_in<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut TlsStream<S>,
     start: TlsStart,
     source: Source,
+    version: &str,
 ) -> io::Result<Option<Passed>> {
     let mut plain = Plain::new(&security.username, &security.password, start);
     let mut input: Vec<u8> = Vec::new();
@@ -190,7 +201,7 @@ async fn log_in<S: AsyncRead + AsyncWrite + Unpin>(
         match plain.check(&input) {
             Check::Wait(same) => plain = same,
             Check::TooLong => {
-                info!("refused: user name or password too long");
+                debug!("refused: user name or password too long");
                 return Ok(None);
             }
             Check::Read { consumed, verdict } => {
@@ -211,7 +222,7 @@ async fn log_in<S: AsyncRead + AsyncWrite + Unpin>(
             login
         }
         Answer::Wrong { output } => {
-            warn!("authentication failed");
+            warn!(target: LOGIN, "authentication failed");
             stream.write_all(&output).await?;
             stream.flush().await?;
             return Ok(None);
@@ -229,16 +240,18 @@ async fn log_in<S: AsyncRead + AsyncWrite + Unpin>(
         }
     }
     let (auth, flag) = login.client_init(input.remove(0));
-    info!(shared_flag = flag, "authenticated");
+    info!(target: LOGIN, shared_flag = flag, %version, "authenticated");
     Ok(Some((auth, flag, input)))
 }
 
 /// What precedes TLS. `None`: the connection is to be closed.
-async fn open<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<Option<TlsStart>> {
+async fn open<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> io::Result<Option<(TlsStart, String)>> {
     let (mut opening, version) = Opening::new();
     stream.write_all(&version).await?;
     let mut input: Vec<u8> = Vec::with_capacity(4 * MAX_OPENING_INPUT);
-    let mut version_logged = false;
+    let mut client_version = None;
     let end = Instant::now() + OPENING_TIMEOUT;
     loop {
         if !read_more(
@@ -250,9 +263,8 @@ async fn open<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<O
         {
             return Ok(None);
         }
-        if !version_logged && input.len() >= 12 {
-            log_version(&input);
-            version_logged = true;
+        if client_version.is_none() && input.len() >= 12 {
+            client_version = Some(version_of(&input));
         }
         let step = opening.step(&input);
         input.drain(..step.consumed);
@@ -260,24 +272,26 @@ async fn open<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<O
             OpeningStatus::Continue => None,
             OpeningStatus::StartTls(start) => Some(start),
             OpeningStatus::Close => {
-                info!("refused: protocol version, security type, or data ahead of TLS");
+                debug!("refused: protocol version, security type, or data ahead of TLS");
                 return Ok(None);
             }
         };
         stream.write_all(&step.output).await?;
-        if start.is_some() {
-            return Ok(start);
+        if let Some(start) = start {
+            return Ok(Some((start, client_version.unwrap_or_default())));
         }
     }
 }
 
 /// The client's ProtocolVersion, as sent: "RFB 003.008\n" gives "003.008" (P2
-/// instruction §3.6). `input` holds all of it.
-fn log_version(input: &[u8]) {
-    info!(
-        version = %String::from_utf8_lossy(&input[4..11]).escape_debug(),
-        "client protocol version"
-    );
+/// instruction §3.6). `input` holds all of it. Logged with the login, and for
+/// every connection only at the `debug` level.
+fn version_of(input: &[u8]) -> String {
+    let version = String::from_utf8_lossy(&input[4..11])
+        .escape_debug()
+        .to_string();
+    debug!(%version, "client protocol version");
+    version
 }
 
 #[cfg(test)]
