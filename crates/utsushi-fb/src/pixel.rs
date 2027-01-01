@@ -343,7 +343,7 @@ pub fn append_pixels(
         r == vstd::arithmetic::power2::pow2(n as nat),
         r <= 0x1_0000_0000,
 )]
-fn pow2_exec(n: u8) -> u64 {
+pub(crate) fn pow2_exec(n: u8) -> u64 {
     proof! {
         vstd::arithmetic::power2::lemma2_to64();
         if n < 32 {
@@ -420,8 +420,9 @@ pub(crate) fn encode_pixel(b: u8, g: u8, r: u8, format: &ValidPixelFormat, out: 
 #[verus_spec(r =>
     ensures
         r <= max,
+        r == crate::wire::channel_value(v, max),
 )]
-fn channel(v: u8, max: u16) -> u32 {
+pub(crate) fn channel(v: u8, max: u16) -> u32 {
     proof! {
         vstd::arithmetic::mul::lemma_mul_upper_bound(v as int, 255, max as int, 0xffff);
         vstd::arithmetic::mul::lemma_mul_inequality(v as int, 255, max as int);

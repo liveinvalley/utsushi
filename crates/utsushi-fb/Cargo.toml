@@ -21,7 +21,7 @@ verify = true
 # P5 stage 1: specifications without proofs, until stages 3 (pieces, zrle),
 # 4 (pointer, scale) and 5 (tight).
 [package.metadata.utsushi]
-proofs-pending-modules = ["pieces", "pointer", "scale", "tight", "zrle"]
+proofs-pending-modules = ["pointer", "scale", "tight"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }

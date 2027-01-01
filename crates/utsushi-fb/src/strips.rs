@@ -302,7 +302,7 @@ fn split(r: Rect, bytes_per_pixel: u32, out: &mut Vec<Rect>)
 }
 
 /// A rectangle inside the frame that covers every one of `rects`.
-fn bounds(rects: &[Rect], size: FrameSize) -> (r: Rect)
+pub(crate) fn bounds(rects: &[Rect], size: FrameSize) -> (r: Rect)
     requires
         forall|i: int| 0 <= i < rects@.len() ==> inside_frame(#[trigger] rects@[i], size),
     ensures

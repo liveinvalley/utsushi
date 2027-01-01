@@ -19,6 +19,7 @@ use tracing::{debug, info};
 use utsushi_fb::cursor::CursorImage;
 use utsushi_fb::pixel::ValidPixelFormat;
 use utsushi_fb::rect::Rect;
+use utsushi_fb::zrle;
 use utsushi_rfb::outbox::{Encoded, Outbox, Streams};
 use utsushi_rfb::server::{bare_rectangle, copy_rectangle, cursor_rectangle, raw_rectangle};
 use utsushi_rfb::update::{Header, Running};
@@ -44,6 +45,8 @@ pub(crate) enum Body {
     Copy(u16, u16),
     /// This part of the frame.
     Raw(Rect),
+    /// This piece of the frame, and the level of zlib.
+    Zrle(Rect, u8),
 }
 
 /// An update whose rectangles are fixed. The pixel format is that of its beginning.
@@ -192,6 +195,19 @@ impl Sending {
                     self.job = Some(Box::pin(in_turn(move || {
                         let bytes = raw_rectangle(header, &frame.as_frame_ref(), r, &format)?;
                         Some((streams, Encoded::plain(bytes)?))
+                    })));
+                    update.bodies.next();
+                    continue;
+                }
+                Body::Zrle(r, level) => {
+                    let (frame, format) = (Arc::clone(&update.frame), update.format);
+                    let (r, level) = (*r, *level);
+                    self.job = Some(Box::pin(in_turn(move || {
+                        let mut streams = streams;
+                        let mut plain = Vec::new();
+                        zrle::encode(&frame.as_frame_ref(), r, &format, &mut plain);
+                        let e = streams.zrle(header, &plain, level)?;
+                        Some((streams, e))
                     })));
                     update.bodies.next();
                     continue;

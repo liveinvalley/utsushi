@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+utsushi-fb = { path = "../crates/utsushi-fb" }
 utsushi-ipc = { path = "../crates/utsushi-ipc" }
 utsushi-rfb = { path = "../crates/utsushi-rfb" }
 
@@ -67,6 +68,13 @@ bench = false
 [[bin]]
 name = "clipboard"
 path = "fuzz_targets/clipboard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zrle"
+path = "fuzz_targets/zrle.rs"
 test = false
 doc = false
 bench = false

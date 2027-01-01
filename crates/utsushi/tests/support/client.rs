@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use flate2::{Decompress, FlushDecompress};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -160,6 +161,11 @@ pub struct Client<S = TcpStream> {
     /// Totals over every update.
     pub copy_rects: usize,
     pub raw_rects: usize,
+    pub zrle_rects: usize,
+    /// The bytes of ZRLE, packed.
+    pub zrle_bytes: usize,
+    /// The one stream of ZRLE, unpacked by another zlib than the server's.
+    zrle: Decompress,
     pub updates: usize,
 }
 
@@ -194,9 +200,21 @@ pub fn provided(text: &[u8]) -> Vec<u8> {
 pub struct UpdateInfo {
     pub raw: usize,
     pub copy: usize,
+    pub zrle: usize,
     pub desktop_size: Option<(u16, u16)>,
     pub cursor: bool,
     pub ext_key_ack: bool,
+}
+
+/// Everything that one rectangle has of a stream: the server has flushed it.
+fn unpack(stream: &mut Decompress, packed: &[u8]) -> Vec<u8> {
+    let (read, written) = (stream.total_in(), stream.total_out());
+    let mut out = Vec::with_capacity(1 << 20);
+    let status = stream.decompress_vec(packed, &mut out, FlushDecompress::Sync);
+    status.expect("valid zlib");
+    assert_eq!(stream.total_in() - read, packed.len() as u64);
+    assert_eq!(stream.total_out() - written, out.len() as u64);
+    out
 }
 
 pub async fn read_exact(
@@ -337,6 +355,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             cursor: None,
             copy_rects: 0,
             raw_rects: 0,
+            zrle_rects: 0,
+            zrle_bytes: 0,
+            zrle: Decompress::new(true),
             updates: 0,
         })
     }
@@ -500,6 +521,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     }
                     info.copy += 1;
                 }
+                16 => {
+                    assert!(x + w <= self.width as usize && y + h <= self.height as usize);
+                    let n = u32_at(&read_exact(&mut self.stream, 4).await?, 0) as usize;
+                    let data = read_exact(&mut self.stream, n).await?;
+                    let plain = unpack(&mut self.zrle, &data);
+                    self.draw_zrle(&plain, x, y, w, h);
+                    self.zrle_bytes += n;
+                    info.zrle += 1;
+                }
                 -223 => {
                     assert_eq!((x, y), (0, 0));
                     self.width = w as u32;
@@ -529,8 +559,65 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
         self.copy_rects += info.copy;
         self.raw_rects += info.raw;
+        self.zrle_rects += info.zrle;
         self.updates += 1;
         Ok(info)
+    }
+
+    /// Draws the tiles of a rectangle (RFC 6143 §7.7.6), as far as the server writes
+    /// them.
+    fn draw_zrle(&mut self, mut b: &[u8], x: usize, y: usize, w: usize, h: usize) {
+        let bytes = self.format.bytes();
+        let used = (0..3).fold(0, |all, i| {
+            all | u32::from(self.format.max[i]) << self.format.shift[i]
+        });
+        // Where the byte lies that a CPIXEL leaves out.
+        let gap = if bytes != 4 || self.format.depth > 24 {
+            None
+        } else if used < 1 << 24 {
+            Some(if self.format.big_endian { 0 } else { 3 })
+        } else if used & 0xff == 0 {
+            Some(if self.format.big_endian { 3 } else { 0 })
+        } else {
+            None
+        };
+        let len = bytes - usize::from(gap.is_some());
+        let whole = |cpixel: &[u8]| {
+            let mut pixel = cpixel.to_vec();
+            if let Some(gap) = gap {
+                pixel.insert(gap, 0);
+            }
+            pixel
+        };
+        for ty in (0..h).step_by(64) {
+            for tx in (0..w).step_by(64) {
+                let (tw, th) = (64.min(w - tx), 64.min(h - ty));
+                let kind = usize::from(b[0]);
+                assert!(kind <= 16, "tile of kind {kind}");
+                let count = if kind == 0 { tw * th } else { kind };
+                let colours: Vec<_> = b[1..=count * len].chunks(len).map(whole).collect();
+                b = &b[1 + count * len..];
+                let bits = [0, 0, 1, 2, 2].get(kind).copied().unwrap_or(4);
+                for row in 0..th {
+                    let (line, rest) = b.split_at((tw * bits).div_ceil(8));
+                    b = rest;
+                    for column in 0..tw {
+                        let i = match bits {
+                            0 if kind == 0 => row * tw + column,
+                            0 => 0,
+                            _ => {
+                                let at = column * bits;
+                                let value = line[at / 8] >> (8 - bits - at % 8);
+                                usize::from(value) & ((1 << bits) - 1)
+                            }
+                        };
+                        let to = ((y + ty + row) * self.width as usize + x + tx + column) * bytes;
+                        self.frame[to..to + bytes].copy_from_slice(&colours[i]);
+                    }
+                }
+            }
+        }
+        assert!(b.is_empty(), "{} bytes left over", b.len());
     }
 
     /// Asks for an incremental update, applies it and checks the frame.
