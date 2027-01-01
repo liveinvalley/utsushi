@@ -59,6 +59,8 @@ Later, without a change of approved text:
 
 And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib-rs` packs the encodings](results/zlib-rs.md), and what does not shrink is stored ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings), specifications version 1.5). `miniz_oxide` still unpacks what clients send.
 
+Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), the first of two steps. It has `unsafe` code, which `jpeg-encoder` as built before had not.
+
 ## Measured on platform C
 
 After the merge of pull request 103, with the Owner's approval. `g4dn.xlarge`, 4 processors, console 1920×1080, every pixel changes 60 times a second, the client on a second machine; it reads everything and draws nothing. Updates a second, the mean of two runs of 5 s. All output and how it was measured: [results/C/tight.md](results/C/tight.md).

@@ -9,9 +9,9 @@ publish.workspace = true
 [dependencies]
 # The trusted cipher of P1 instruction §4.3, used only in src/des.rs.
 des = "0.9.0"
-# JPEG of Tight, used only in src/jpeg.rs, behind a trait. Without its feature
-# `simd` it has no `unsafe`.
-jpeg-encoder = { version = "0.7.1", default-features = false }
+# JPEG of Tight, used only in src/jpeg.rs, behind a trait. Its feature `simd` is
+# what makes it fast, and has `unsafe` code (ADR-027).
+libjpeg-turbo-rs = { version = "0.10.3", default-features = false, features = ["std", "simd"] }
 # zlib of the extended clipboard messages, used only in src/zlib.rs. The limit
 # on what it unpacks is `clipboard::unpack_text`. It has no `unsafe` code, and it
 # is the one that reads what a client sends (ADR-026).

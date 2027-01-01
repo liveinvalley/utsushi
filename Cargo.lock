@@ -348,12 +348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jpeg-encoder"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -364,6 +358,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libjpeg-turbo-rs"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bc2c5a17f52e166ad57eb35e1faafcd403c529ff6370c1acccad5ca3ea3fff0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "memchr"
@@ -1075,7 +1078,7 @@ name = "utsushi-rfb"
 version = "0.0.0"
 dependencies = [
  "des",
- "jpeg-encoder",
+ "libjpeg-turbo-rs",
  "miniz_oxide 0.9.1",
  "proptest",
  "utsushi-fb",
