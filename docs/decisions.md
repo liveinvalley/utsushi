@@ -189,6 +189,8 @@ Each record can be split into its own file under `docs/adr/` later.
 
 **Consequences.** The separate Go downscaling proxy can be retired once this server replaces the existing VNC servers.
 
+**Amended (2027-01-01, P4 review).** Whether the pointer is drawn into the picture becomes part of the key of a View. It is drawn for `view_only` listeners and for clients that do not list the Cursor pseudo-encoding. Until now a client that only watches got the shape of the pointer and never its place. Next to it: a setting for each listener; not taken, since no case for the other choice is known.
+
 ---
 
 ## ADR-009: Keyboard: scancodes when the client sends them, otherwise a table built from the live layout
@@ -393,6 +395,8 @@ The helper is checked in the same way, but for the default list and the policies
 
 **Amendment (2027-01-01), after the same tests in RDP sessions.** On Windows Server 2025, with an RDP session of a standard user and one of an administrator before elevation, and from the console user against the RDP session and back: opens with each of 14 rights, threads, injection, tokens, hooks, messages, the take-over of a thread from a program with the level and the flag of the process, and the redirection of `C:` were tried against the process of decision 1 and the resident helper. All were refused or had no effect, 3 of 3 times where it depends on timing, while each control (an unprotected program, or a build from before the protection) was taken. Ctrl+Alt+Del in the unlocked RDP session worked 3 of 3 times. Not measured: a locked RDP session, Windows 11, the Microsoft RDP client.
 
+With the Microsoft client (P4 stage 6, check 5): Ctrl+Alt+Del worked in the unlocked session. In the locked one Windows showed the password field at once, as with FreeRDP, so there it is not needed. The attacks were not repeated with this client.
+
 **The risk that remains**, confirmed by the test: a DLL signed by Microsoft that the user puts in the place of the expected one is loaded (done with a genuine `sas.dll` in a folder of the user; Ctrl+Alt+Del then still worked). So the process is as safe as every DLL that Microsoft has ever signed: one with a flaw that can be reached while it is loaded would run with the UIAccess flag and the raised level, for the short life of the process. Nothing is changed for it (the Owner, 2027-01-01): the process takes no arguments from outside the service and opens nothing that it was not given (decision 1), which leaves little by which such a flaw could be reached. To be looked at again when the programs are signed (P6).
 
 **Rejected.** Impersonation in the service with any token (does not reach RDP sessions). Moving the RDP session to the console with `tscon` for the SAS (changes resolution and the session's display; ADR-005 rejects the same move for other reasons). A UIAccess helper running all the time as the user (a long-lived, user-owned process with UIAccess).
@@ -560,7 +564,7 @@ This matters in practice. By their sources, KeePass 2, Password Safe and Firefox
 **Consequences.**
 
 - Like ADR-016, this relies on a service being able to set UIAccess in a token, which Microsoft does not document. CI covers it: input on the Ctrl+Alt+Del screen, and an unlock by password.
-- **Measured in P4 stage 6:** the UAC prompt, the sign-in screen and the lock screen, on Server 2025 without and with a real graphics card (NVIDIA Tesla T4): input and capture work ([results](p4/results/C/results-gpu.md)). **Not measured yet:** RDP sessions with a real client, Windows 11 with a graphics card, and User Account Control turned off. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
+- **Measured in P4 stage 6:** the UAC prompt, the sign-in screen and the lock screen, on Server 2025 without and with a real graphics card (NVIDIA Tesla T4): input and capture work ([results](p4/results/C/results-gpu.md)). Also an RDP session of the Microsoft client, unlocked and locked, without a graphics card ([results](p4/results/C/results.md), check 5). **Not measured yet:** Windows 11 with a graphics card, and User Account Control turned off. If one of them fails, the helper goes back to the System level, and the clipboard goes to a process of its own (first alternative).
 - Programs that run as administrator are now at the level of the helper, not below it, and can send messages to its window. Such programs have full control of the machine anyway. For the user's other programs nothing changes.
 - A program that sets no mark cannot be recognised. Against that only `view_only` helps. **Edge is such a program: a known limitation, accepted by the Owner on 2026-12-31.** Not taken: to look at the URL of the source that Edge puts beside a copied text. That would be a rule for one product, and an update of Edge could end it without notice.
 
@@ -654,3 +658,36 @@ The samples of the documents used `rdp:active`, and nothing said whom it trusts.
 | One key for both | The two trust different people: users with an account, and anyone who reaches the port |
 | A build option or a command-line flag | The declaration belongs next to the selector it is about, for each listener |
 | Close the clients when a `follow` listener moves to the session of another user | Considered and dropped: the client connects again and sees the new session all the same; with `rdp:user` there is nothing to close |
+
+---
+
+## ADR-024: ZRLE and Tight, by the client's own order
+
+Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by merging that pull request.
+
+**Context.** Until P4 all pixels go as Raw: 8.3 MB for a frame of 1920×1080. The lists that the clients sent in P1 ([negotiate.log](p1/results/B/negotiate.log)) differ: TigerVNC and noVNC list Tight before ZRLE and give a JPEG quality; Guacamole lists ZRLE and no Tight. Measured for the review ([report](p4/stage-7-report.md#4-1080p-at-about-30-fps-depends-on-the-content)): ZRLE with a low level of zlib is fast enough for screen content at 30 frames a second. Video is not within its reach, by its size.
+
+**Decision.**
+
+1. ZRLE first, then Tight.
+2. Of the two, a connection uses the one that comes first in the client's list. No rule names a client, and there is no setting.
+3. Tight uses JPEG only for parts with many colours, and only if the client gave a quality level.
+4. zlib stays `miniz_oxide`, at a low level.
+5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
+6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
+
+**Consequences.** Guacamole gets no JPEG as long as it does not list Tight. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| ZRLE only | Less code and no new licence, but video stays out of reach for every client |
+| Tight without JPEG | For screen content it is close to ZRLE, so it would add little |
+| `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib |
+| `libjpeg-turbo-rs` for `jpeg-encoder` | Four times as fast ([measured](p4/stage-7-report.md#jpeg-encoders)), but young, and with much `unsafe` code in a service that runs as SYSTEM. It is the first to look at if JPEG turns out too slow |
+| libjpeg-turbo, in C | As fast, but C code in the same service |
+| The server chooses, whatever the order | It would be a guess about the client |
+| H.264, which noVNC and TigerVNC list | Needs an encoder in C or one of Windows, and patents to look at |
+| Point 6: no source of any client, as in P1 | Also clean. But facts such as what guacd refuses would cost a test each |
+| Point 6: source of every client | Against ADR-013 |
