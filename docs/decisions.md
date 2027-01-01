@@ -608,6 +608,13 @@ Of the clients of design §2, only TigerVNC supports it. By their sources (2026-
 | Schannel | Could use the certificate store of Windows, but could not be tested on Linux |
 | A TLS proxy in front of utsushi | The usual VNC clients cannot connect to one: they start TLS only through VeNCrypt |
 
+**Amended (2027-01-01, security review).** The service refuses to start if others than SYSTEM, Administrators or TrustedInstaller own or can change the configuration file, a password file, a private key or the folder of one of them, or can read a password file or a private key (`rights.rs`; [configuration.md](configuration.md)). The reason: the service runs as SYSTEM, and a new folder under `C:\ProgramData` lets every user create files in it and read them; only the test procedures said to restrict it. The rights are read from the handle that the contents are then read from.
+
+- Entries for CREATOR OWNER and OWNER RIGHTS, entries that a folder only hands down, and entries that deny do not count: none admits anybody else to the object itself. An entry of an unknown type, or no access list at all, is refused.
+- A certificate is not checked, since it is public. The log file gets a warning only: nothing in it lets anybody log in.
+- Only the folder that holds a file is checked. Who can rename a folder above it can still put another one in its place; those folders are the administrator's to keep.
+- Considered next to it: only a warning for every file. It would let a service run that any user controls.
+
 ## ADR-023: `rdp:active` and `rdp:signin` need a declaration of trust
 
 **Context.** A listener with `rdp:active` shows the RDP session that connected last, and one with `rdp:signin` an RDP session that waits at its sign-in screen (ADR-004, design §6.1). So whoever opens such a session decides what the clients of the listener see and where their input goes. Both were done on Windows Server 2025 (2027-01-01):
@@ -643,4 +650,3 @@ The samples of the documents used `rdp:active`, and nothing said whom it trusts.
 | One key for both | The two trust different people: users with an account, and anyone who reaches the port |
 | A build option or a command-line flag | The declaration belongs next to the selector it is about, for each listener |
 | Close the clients when a `follow` listener moves to the session of another user | Considered and dropped: the client connects again and sees the new session all the same; with `rdp:user` there is nothing to close |
-

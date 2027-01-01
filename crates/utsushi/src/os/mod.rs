@@ -12,6 +12,7 @@
 mod handle;
 mod launch;
 mod link;
+pub mod rights;
 pub mod sas;
 mod section;
 pub mod service;

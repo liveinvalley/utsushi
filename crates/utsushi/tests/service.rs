@@ -404,6 +404,26 @@ async fn picture(client: &mut Client, limit: Duration, what: &str) {
 
 /// Writes a configuration file with the listeners `console` and `rdp`, and
 /// creates and starts the service with it. Returns their addresses.
+/// Leaves a folder and what is in it to Administrators and SYSTEM, as the
+/// installation must (`docs/configuration.md`): the service does not start with
+/// files that others can change. This test runs as an administrator, and still
+/// reaches the log.
+fn restrict(dir: &Path) {
+    let icacls = |args: &[&str]| {
+        let out = Command::new("icacls.exe")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("icacls.exe");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "icacls {}: {text}", args.join(" "));
+    };
+    let grants = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"];
+    icacls(&["/inheritance:r", "/grant:r", grants[0], grants[1]]);
+    // A file belongs to whoever made it: on a runner not always the group.
+    icacls(&["/setowner", "*S-1-5-32-544", "/T"]);
+}
+
 fn install(dir: &Path, log_path: &Path) -> (Installed, SocketAddr, SocketAddr) {
     let _ = std::fs::remove_file(log_path);
     let password_file = dir.join("password.txt");
@@ -430,6 +450,7 @@ fn install(dir: &Path, log_path: &Path) -> (Installed, SocketAddr, SocketAddr) {
         listener("rdp", addresses.1, "rdp:active"),
     ];
     std::fs::write(&config, text.concat()).unwrap();
+    restrict(dir);
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_utsushi"));
     assert!(
         exe.with_file_name(HELPER).is_file(),
