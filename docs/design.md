@@ -485,7 +485,7 @@ New open items from P3:
 18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start. **Answered (P4):** the long step is `CreateProcessAsUserW`: median 9 ms, and 142 to 410 ms at 4 of 23 starts, each the first after a start of the service (C). The longest reading of the session list took 262 ms. The 3.5 s were not seen again. The structure stays.
 19. For P5, before the other encodings are added:
     - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for. **Done (P5 stage 2):** U-1 and U-2 of the [P5 specifications](p5/specifications.md).
-    - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160. **Done (P5 stage 2):** at most three rectangles are held (U-3).
+    - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160. **Done (P5 stage 2):** at most six rectangles are held (U-3; three until the end of stage 5).
     - ZRLE and Tight need their own limits for a rectangle (§11). A Tight rectangle is at most 2048 pixels wide by its specification.
 
 New open items from P4:
