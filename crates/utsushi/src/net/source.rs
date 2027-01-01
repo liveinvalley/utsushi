@@ -1,5 +1,7 @@
 //! Where frames come from.
 
+use std::sync::Arc;
+
 use utsushi_fb::cursor::PointerShapeInfo;
 use utsushi_fb::damage::Move;
 use utsushi_fb::frame::FrameRef;
@@ -14,7 +16,8 @@ pub const MAX_FRAME_DIMENSION: u32 = u16::MAX as u32;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorShape {
     pub info: PointerShapeInfo,
-    pub buffer: Vec<u8>,
+    /// Shared with the pointers drawn from it.
+    pub buffer: Arc<Vec<u8>>,
 }
 
 /// What changed in a [`FrameSource`].
@@ -28,7 +31,8 @@ pub enum SourceEvent {
     SizeChanged,
     /// A new pointer shape.
     CursorShape(CursorShape),
-    /// The pointer position on the frame, and whether the pointer is shown.
+    /// The place of the upper left corner of the pointer's shape on the frame, and
+    /// whether the pointer is shown.
     CursorPosition { x: i32, y: i32, visible: bool },
 }
 

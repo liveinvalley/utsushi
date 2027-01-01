@@ -7,11 +7,14 @@
 use proptest::collection::vec;
 use proptest::prelude::*;
 
+use crate::cursor::{PointerShapeInfo, PointerShapeType};
 use crate::frame::FrameRef;
 use crate::pixel::{PixelFormat, convert};
+use crate::pointer::Pointer;
 use crate::rect::{FrameSize, Rect};
 use crate::region::{MAX_REGION_RECTS, Region};
 use crate::tile::{TILE_SIZE, changed_tiles};
+use crate::view::Shared;
 use crate::zrle::{MAX_ZRLE, encode};
 
 fn right(r: &Rect) -> u64 {
@@ -473,5 +476,154 @@ proptest! {
         }
         let got = decode_zrle(body, w as usize, h as usize, expected[0].len());
         prop_assert!(got == expected);
+    }
+}
+
+// ---- W-1, W-3, W-5 --------------------------------------------------------------
+
+/// A complete shape: its header, its bytes, and its corner.
+#[derive(Clone, Debug)]
+struct Shape {
+    info: PointerShapeInfo,
+    bytes: Vec<u8>,
+    at: (i32, i32),
+}
+
+fn any_shape() -> impl Strategy<Value = Shape> {
+    let kind = prop_oneof![
+        Just(PointerShapeType::Monochrome),
+        Just(PointerShapeType::Color),
+        Just(PointerShapeType::MaskedColor),
+    ];
+    let place = (-20i32..=50, -20i32..=50);
+    (kind, 0u32..=18, 0u32..=9, 0u32..=3, place).prop_flat_map(|(kind, w, h, more, at)| {
+        let mono = kind == PointerShapeType::Monochrome;
+        let (rows, row) = if mono {
+            (2 * h, w.div_ceil(8))
+        } else {
+            (h, 4 * w)
+        };
+        let info = PointerShapeInfo {
+            shape_type: kind,
+            width: w,
+            height: rows,
+            pitch: row + more,
+            hot_x: 0,
+            hot_y: 0,
+        };
+        // 0 often, since the fourth byte of a masked shape is mostly that.
+        let byte = prop_oneof![1 => Just(0u8), 1 => Just(255u8), 2 => any::<u8>()];
+        vec(byte, (info.pitch * rows) as usize).prop_map(move |bytes| Shape { info, bytes, at })
+    })
+}
+
+/// What Windows shows at a pixel of the frame, by the documentation of
+/// `DXGI_OUTDUPL_POINTER_SHAPE_TYPE`.
+fn screen(shape: &Shape, x: u32, y: u32, below: [u8; 3]) -> [u8; 3] {
+    let (i, s) = (&shape.info, &shape.bytes);
+    let (sx, sy) = (
+        i64::from(x) - i64::from(shape.at.0),
+        i64::from(y) - i64::from(shape.at.1),
+    );
+    let mono = i.shape_type == PointerShapeType::Monochrome;
+    let height = if mono { i.height / 2 } else { i.height };
+    if !(0..i64::from(i.width)).contains(&sx) || !(0..i64::from(height)).contains(&sy) {
+        return below;
+    }
+    let (sx, sy, pitch) = (sx as usize, sy as usize, i.pitch as usize);
+    let bit = |row: usize| s[row * pitch + sx / 8] << (sx % 8) & 0x80 != 0;
+    let px = |c: usize| s[sy * pitch + 4 * sx + c];
+    std::array::from_fn(|c| match i.shape_type {
+        PointerShapeType::Monochrome => {
+            let and = if bit(sy) { 0xff } else { 0 };
+            let xor = if bit(sy + height as usize) { 0xff } else { 0 };
+            below[c] & and ^ xor
+        }
+        PointerShapeType::Color => {
+            let a = f64::from(px(3)) / 255.0;
+            (f64::from(px(c)) * a + f64::from(below[c]) * (1.0 - a)).round() as u8
+        }
+        PointerShapeType::MaskedColor if px(3) == 0 => px(c),
+        PointerShapeType::MaskedColor => below[c] ^ px(c),
+    })
+}
+
+proptest! {
+    /// A View follows a frame of up to 40×40 through up to 5 changes, each of some
+    /// rectangles and of the pointer: after each it shows the scaled picture, and has
+    /// told of every pixel that is another one.
+    #[test]
+    fn w_a_view_follows_its_frame(
+        (width, height) in (1u32..=40, 1u32..=40),
+        corner in (0u32..40, 0u32..40),
+        part_size in (1u32..=40, 1u32..=40),
+        n in 1u32..=16,
+        seed in any::<u32>(),
+        steps in vec((vec(any_rect(40), 0..=3), proptest::option::of(any_shape())), 1..=6),
+    ) {
+        let size = FrameSize::new(width, height);
+        let (x, y) = (corner.0 % width, corner.1 % height);
+        let part = Rect::new(x, y, part_size.0.min(width - x), part_size.1.min(height - y));
+        let stride = width as usize * 4;
+        let mut random = seed | 1;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        };
+        let mut pixels: Vec<u8> = (0..stride * height as usize).map(|_| next()).collect();
+        let mut view: Option<Shared> = None;
+        for (rects, shape) in steps {
+            for py in 0..height {
+                for px in 0..width {
+                    if rects.iter().any(|r| covers(r, px, py)) {
+                        let at = py as usize * stride + px as usize * 4;
+                        pixels[at..at + 4].fill_with(&mut next);
+                    }
+                }
+            }
+            let frame = FrameRef::new(&pixels, size, stride).unwrap();
+            let pointer = shape.as_ref().map(|s| {
+                Pointer::new(s.info, s.bytes.clone().into(), s.at.0, s.at.1).expect("complete")
+            });
+            let before = view.as_ref().map(|v| v.picture().pixels().to_vec());
+            let changed = match &mut view {
+                None => {
+                    view = Some(Shared::new(&frame, part, n, pointer.as_ref()));
+                    Vec::new()
+                }
+                Some(view) => view.refresh(&frame, &rects, pointer.as_ref()),
+            };
+            let picture = view.as_ref().unwrap().picture();
+            let (w, h) = (part.w.div_ceil(n), part.h.div_ceil(n));
+            prop_assert_eq!(picture.size(), FrameSize::new(w, h));
+            for r in &changed {
+                prop_assert!(inside_frame(r, picture.size()));
+            }
+            for (sy, sx) in (0..h).flat_map(|sy| (0..w).map(move |sx| (sy, sx))) {
+                let (mut sum, mut count) = ([0f64; 3], 0f64);
+                for py in sy * n..((sy + 1) * n).min(part.h) {
+                    for px in sx * n..((sx + 1) * n).min(part.w) {
+                        let (fx, fy) = (part.x + px, part.y + py);
+                        let at = fy as usize * stride + fx as usize * 4;
+                        let mut v = [pixels[at], pixels[at + 1], pixels[at + 2]];
+                        if let Some(shape) = &shape {
+                            v = screen(shape, fx, fy, v);
+                        }
+                        (0..3).for_each(|c| sum[c] += f64::from(v[c]));
+                        count += 1.0;
+                    }
+                }
+                let at = (sy * w + sx) as usize * 4;
+                let now = &picture.pixels()[at..at + 3];
+                prop_assert_eq!(now, sum.map(|s| (s / count).round() as u8), "({}, {})", sx, sy);
+                if let Some(before) = &before
+                    && before[at..at + 3] != *now
+                {
+                    prop_assert!(changed.iter().any(|r| covers(r, sx, sy)));
+                }
+            }
+        }
     }
 }

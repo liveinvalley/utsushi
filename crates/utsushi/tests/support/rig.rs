@@ -40,6 +40,8 @@ pub fn listener(name: &str, select: &[Selector], rebind: Rebind) -> Listener {
         select: select.to_vec(),
         rebind,
         monitor: Monitor::All,
+        scale: 1,
+        interval: None,
         max_clients: 8,
         trusted_sources: Vec::new(),
         view_only: false,

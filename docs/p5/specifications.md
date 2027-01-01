@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4.
+Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -29,7 +29,7 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-fb/src/pointer.rs` | W-5 | Stage 4 |
 | `utsushi-os/src/helper/spare.rs` | The helper's memory (§7) | Here; in use from stage 2 |
 
-`scripts/verify.sh` proves the modules marked "Here". For `tight`, `scale` and `pointer` it checks the specifications only (`proofs-pending-modules`).
+`scripts/verify.sh` proves every module but `tight`, for which it checks the specifications only (`proofs-pending-modules`).
 
 ### 1.1 Beyond the instruction
 
@@ -296,7 +296,7 @@ S and V are the locks of the two hubs.
 | View | A wake-up or the time; S; V | At no time two locks. While it draws, a frame (`Arc`), no lock |
 | Connection | Its client, its hub's wake-up, a rectangle that is being encoded; S or V for a moment | Its frame and its place. No lock |
 | A thread that encodes | Nothing. It has all it needs when it begins: the frame, the streams, the header | Nothing that another thread waits for with a lock |
-| The list of Views | Its lock; inside it, S for a moment, to register a new View | – |
+| The list of Views | Its lock; inside it, S for a moment, to register a new View. As built in stage 4, a View takes its place on its own thread instead, so nothing is waited for inside this lock | – |
 
 **No edge closes a cycle.** A thread that encodes waits for nobody, so it always ends. The waits for locks go in one direction: list of Views, then S, or V alone. No thread that has S or V asks for another lock. A View waits for the session's hub and never the other way round: the pump wakes a View and goes on. And a client that does not read holds up only its own connection, which holds two rectangles and one frame.
 

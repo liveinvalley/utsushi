@@ -458,7 +458,7 @@ impl State {
         }
         self.push(HelperMessage::CursorShape {
             info: shape.info,
-            buffer: shape.buffer.clone(),
+            buffer: shape.buffer.to_vec(),
         });
         self.shape = Some(shape);
     }

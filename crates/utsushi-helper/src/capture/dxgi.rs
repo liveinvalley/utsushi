@@ -1,6 +1,7 @@
 //! Desktop duplication of one output (design §7.1).
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
@@ -426,7 +427,7 @@ impl WinDuplication {
                 hot_x: info.HotSpot.x.max(0) as u32,
                 hot_y: info.HotSpot.y.max(0) as u32,
             },
-            buffer,
+            buffer: Arc::new(buffer),
         }))
     }
 }

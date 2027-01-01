@@ -7,6 +7,7 @@
 //! forgets the connection. A move drops the old seat before it takes the new
 //! one, so a connection never waits on two hubs.
 
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use tokio::sync::{Notify, watch};
@@ -17,8 +18,9 @@ use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_os::service::desk::Member;
 use utsushi_os::service::monitor::{Monitor, on_frame};
 
-use super::hub::{Frame, FrameHub, Taken, copy_of};
+use super::hub::{Frame, FrameHub, Taken, Viewer, Wake, copy_of};
 use super::input::{ConnectionId, InputSink};
+use super::view::{Key, View, Views};
 
 /// The size of the placeholder before a listener has shown any frame.
 pub const INITIAL_SIZE: FrameSize = FrameSize::new(1024, 768);
@@ -29,6 +31,33 @@ pub struct Screen {
     pub session: u32,
     pub frames: Arc<FrameHub>,
     pub input: Arc<dyn InputSink>,
+    views: Views,
+}
+
+impl Screen {
+    pub fn new(session: u32, frames: Arc<FrameHub>, input: Arc<dyn InputSink>) -> Self {
+        Self {
+            session,
+            frames,
+            input,
+            views: Views::default(),
+        }
+    }
+}
+
+/// What a listener shows of a session, and when: `monitor`, `scale` and `update`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shows {
+    pub(crate) monitor: Monitor,
+    pub(crate) scale: u32,
+    pub(crate) interval: Option<u32>,
+}
+
+impl Shows {
+    /// The size at which a part of a frame is shown.
+    fn size(&self, part: Rect) -> FrameSize {
+        FrameSize::new(part.w.div_ceil(self.scale), part.h.div_ceil(self.scale))
+    }
 }
 
 /// The binding of one listener. No call waits for a helper.
@@ -129,14 +158,14 @@ impl Drop for Held {
 /// A connection's place in a hub, given up when dropped.
 struct Registered {
     hub: Arc<FrameHub>,
-    id: ConnectionId,
-    notify: Arc<Notify>,
+    id: Viewer,
 }
 
 impl Registered {
-    fn new(hub: Arc<FrameHub>, id: ConnectionId) -> Self {
-        let notify = hub.register(id);
-        Self { hub, id, notify }
+    fn new(hub: Arc<FrameHub>, id: ConnectionId, notify: &Arc<Notify>) -> Self {
+        let id = Viewer::Connection(id);
+        hub.register(id, Wake::Task(Arc::clone(notify)), false);
+        Self { hub, id }
     }
 }
 
@@ -144,6 +173,13 @@ impl Drop for Registered {
     fn drop(&mut self) {
         self.hub.unregister(self.id);
     }
+}
+
+/// A place at a View.
+struct Viewing {
+    /// Given up first. With the last user the View ends.
+    place: Registered,
+    view: Arc<View>,
 }
 
 /// The fields are dropped in this order: the release comes first (P3
@@ -154,12 +190,18 @@ pub(crate) struct Seat {
     held: Option<Held>,
     /// The session's hub, or the placeholder's.
     frames: Registered,
+    /// Shown instead, if the client is to see what the session's hub does not have:
+    /// see [`Self::choose`].
+    view: Option<Viewing>,
     /// Shown instead, until the session has a picture.
     blank: Option<Registered>,
     /// The placeholder, shown instead while the session has no such output as
     /// `monitor` names. Input is dropped then too.
     missing: Option<Registered>,
-    monitor: Monitor,
+    shows: Shows,
+    id: ConnectionId,
+    /// Woken by the session's hub and by that of the View.
+    notify: Arc<Notify>,
 }
 
 impl Seat {
@@ -167,33 +209,41 @@ impl Seat {
     /// for the connection there.
     pub(crate) fn take(
         screen: Option<Arc<Screen>>,
-        monitor: Monitor,
+        shows: Shows,
         member: Member,
         stills: &Stills,
         id: ConnectionId,
     ) -> Self {
+        let notify = Arc::new(Notify::new());
         let Some(screen) = screen else {
+            let still = FrameHub::still(stills.placeholder());
             return Self {
                 held: None,
-                frames: Registered::new(FrameHub::still(stills.placeholder()), id),
+                frames: Registered::new(still, id, &notify),
+                view: None,
                 blank: None,
                 missing: None,
-                monitor,
+                shows,
+                id,
+                notify,
             };
         };
         // Before the sink hears of the connection, so that no panic can leave
         // it there.
         let held = Held { screen, id };
         held.screen.input.connection_opened(id, member);
-        let frames = Registered::new(Arc::clone(&held.screen.frames), id);
+        let frames = Registered::new(Arc::clone(&held.screen.frames), id, &notify);
         let blank = (!frames.hub.has_picture())
-            .then(|| Registered::new(FrameHub::still(stills.blank()), id));
+            .then(|| Registered::new(FrameHub::still(stills.blank()), id, &notify));
         Self {
             held: Some(held),
             frames,
+            view: None,
             blank,
             missing: None,
-            monitor,
+            shows,
+            id,
+            notify,
         }
     }
 
@@ -224,14 +274,15 @@ impl Seat {
 
     /// Where the connection's pointer events go, and what `(x, y)` is there.
     pub(crate) fn pointer(&self, x: u16, y: u16) -> Option<(&dyn InputSink, u16, u16)> {
-        let input = self.input()?;
-        let hub = &self.frames.hub;
+        // No place is ever scaled back: `scale` needs `view_only`.
+        let input = self.input().filter(|_| self.shows.scale == 1)?;
+        let (hub, monitor) = (&self.frames.hub, self.shows.monitor);
         if !hub.has_picture() {
             // Nobody knows yet where an output is. In the whole frame, the
             // helper keeps the pointer inside.
-            return (self.monitor == Monitor::All).then_some((input, x, y));
+            return (monitor == Monitor::All).then_some((input, x, y));
         }
-        let part = hub.part(self.monitor)?;
+        let part = hub.part(monitor)?;
         let (x, y) = on_frame(part, x, y);
         Some((input, x, y))
     }
@@ -250,42 +301,95 @@ impl Seat {
             return false;
         }
         self.blank = None;
-        let there = self.frames.hub.part(self.monitor).is_some();
+        let there = self.frames.hub.part(self.shows.monitor).is_some();
         if there && self.missing.take().is_some() {
             info!("the output that `monitor` names is there again");
             self.frames.hub.request_full(self.frames.id);
             self.frames.hub.request_cursor(self.frames.id);
         } else if !there && self.missing.is_none() {
             info!("the session has no such output as `monitor` names; showing the placeholder");
-            held.screen.input.release(self.frames.id);
+            held.screen.input.release(self.id);
+            self.view = None;
+            self.frames.hub.set_quiet(self.frames.id, false);
             let still = FrameHub::still(stills.placeholder());
-            self.missing = Some(Registered::new(still, self.frames.id));
+            self.missing = Some(Registered::new(still, self.id, &self.notify));
             return true;
         }
         false
     }
 
-    /// What wakes the connection when the session's hub has something for it.
+    /// Chooses between the session's hub and a View, when the client asks for an
+    /// update. `pointer`: it is to be drawn into the picture for this client.
+    ///
+    /// Everything is pending in the new place.
+    pub(crate) fn choose(&mut self, pointer: bool) -> io::Result<()> {
+        let Shows {
+            monitor,
+            scale,
+            interval,
+        } = self.shows;
+        let key = Key {
+            monitor,
+            scale,
+            interval,
+            pointer,
+        };
+        let held = self.held.as_ref();
+        let held = held.filter(|_| self.blank.is_none() && self.missing.is_none());
+        let wanted = held.filter(|_| scale > 1 || interval.is_some() || pointer);
+        if self.view.as_ref().map(|v| v.view.key) == wanted.map(|_| key) {
+            return Ok(());
+        }
+        // Lets go of the one before the other, as with a move.
+        let left = self.view.take().is_some();
+        if let Some(Held { screen, .. }) = wanted {
+            let view = screen.views.get(key, screen.session, &screen.frames)?;
+            let place = Registered::new(Arc::clone(&view.hub), self.id, &self.notify);
+            self.view = Some(Viewing { place, view });
+        }
+        let frames = &self.frames;
+        frames.hub.set_quiet(frames.id, self.view.is_some());
+        if left && self.view.is_none() {
+            frames.hub.request_full(frames.id);
+            frames.hub.request_cursor(frames.id);
+        }
+        Ok(())
+    }
+
+    /// False while the View has not drawn its first picture.
+    pub(crate) fn ready(&self) -> bool {
+        self.view.as_ref().is_none_or(|v| v.view.hub.has_picture())
+    }
+
+    /// What wakes the connection when there is something for it.
     pub(crate) fn notify(&self) -> Arc<Notify> {
-        Arc::clone(&self.frames.notify)
+        Arc::clone(&self.notify)
     }
 
     /// The place that the connection takes frames from now, and which part of
     /// them it shows.
     fn shown(&self) -> (&Registered, Monitor) {
-        match self.blank.as_ref().or(self.missing.as_ref()) {
-            Some(still) => (still, Monitor::All),
-            None => (&self.frames, self.monitor),
+        let view = self.view.as_ref().map(|v| &v.place);
+        match self.blank.as_ref().or(self.missing.as_ref()).or(view) {
+            // Each is a whole frame.
+            Some(other) => (other, Monitor::All),
+            None => (&self.frames, self.shows.monitor),
         }
     }
 
-    /// The size of the frame shown now.
+    /// The size of what will be shown first. Whether that is a View is not known yet,
+    /// but its size is.
     pub(crate) fn size(&mut self, stills: &Stills) -> FrameSize {
         self.refresh(stills);
         let (place, monitor) = self.shown();
         // If the output has just gone, the first update shows it.
         let part = place.hub.part(monitor);
-        let size = part.map_or_else(|| place.hub.size(), of);
+        let live = self.held.is_some() && self.blank.is_none() && self.missing.is_none();
+        let size = match part {
+            Some(part) if live => self.shows.size(part),
+            Some(part) => of(part),
+            None => place.hub.size(),
+        };
         self.note(stills, size);
         size
     }
@@ -312,6 +416,7 @@ impl Seat {
     pub(crate) fn request_full(&self) {
         for place in [
             Some(&self.frames),
+            self.view.as_ref().map(|v| &v.place),
             self.blank.as_ref(),
             self.missing.as_ref(),
         ]
@@ -324,6 +429,9 @@ impl Seat {
 
     /// See [`FrameHub::request_cursor`].
     pub(crate) fn request_cursor(&self) {
-        self.frames.hub.request_cursor(self.frames.id);
+        let view = self.view.as_ref().map(|v| &v.place);
+        for place in [Some(&self.frames), view].into_iter().flatten() {
+            place.hub.request_cursor(place.id);
+        }
     }
 }

@@ -96,11 +96,7 @@ impl Set {
     }
 
     pub fn bind(&self, frames: Arc<FrameHub>, input: Arc<dyn InputSink>) {
-        *self.screen.lock().unwrap() = Some(Arc::new(Screen {
-            session: 1,
-            frames,
-            input,
-        }));
+        *self.screen.lock().unwrap() = Some(Arc::new(Screen::new(1, frames, input)));
         self.changes.send_replace(());
     }
 }

@@ -59,6 +59,8 @@ pub async fn serve_all(
             max_clients: listener.max_clients,
             trusted_sources: listener.trusted_sources,
             monitor: listener.monitor,
+            scale: listener.scale,
+            interval: listener.interval,
             member: Member {
                 listener: place,
                 policy: listener.input,

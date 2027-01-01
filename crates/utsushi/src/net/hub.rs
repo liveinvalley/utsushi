@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::thread::{self, Thread};
 use std::time::Instant;
 
 use tokio::sync::Notify;
@@ -20,6 +20,7 @@ use tracing::{Span, debug, info, warn};
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::damage::{ConnectionDamage, Update};
 use utsushi_fb::frame::FrameRef;
+use utsushi_fb::pointer::Pointer;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_os::service::monitor::{Monitor, part};
 
@@ -59,10 +60,70 @@ pub(crate) struct Taken {
     pub(crate) update: Update,
 }
 
+/// Who has a place in a hub: a connection, or a View of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Viewer {
+    Connection(ConnectionId),
+    View(u64),
+}
+
+/// How a viewer is woken. Neither way waits or takes a lock of ours.
+#[derive(Clone, Debug)]
+pub(crate) enum Wake {
+    Task(Arc<Notify>),
+    Thread(Thread),
+}
+
+impl Wake {
+    fn wake(&self) {
+        match self {
+            Self::Task(notify) => notify.notify_one(),
+            Self::Thread(thread) => thread.unpark(),
+        }
+    }
+}
+
+/// What a View finds when it is woken.
+pub(crate) struct Look {
+    /// The size of the frame.
+    pub(crate) size: FrameSize,
+    /// What the View shows of it. `None`: nothing now, since there is no such output
+    /// or no picture yet.
+    pub(crate) part: Option<Rect>,
+    /// Something of it has changed, or the pointer if the View draws it.
+    pub(crate) changed: bool,
+    /// For a View that does not draw the pointer. Taken.
+    pub(crate) cursor: Option<CursorUpdate>,
+}
+
+/// What a View takes in one critical section, to draw it.
+pub(crate) struct Scene {
+    pub(crate) frame: Arc<Frame>,
+    pub(crate) part: Option<Rect>,
+    /// `None`: hidden, not known yet, or not drawn by this View.
+    pub(crate) pointer: Option<Pointer>,
+    pub(crate) update: Update,
+}
+
 struct Client {
     damage: ConnectionDamage,
     cursor_changed: bool,
-    notify: Arc<Notify>,
+    /// A View that draws the pointer. Only such a one hears of its movements.
+    draws: bool,
+    pointer_changed: bool,
+    /// Not woken by frames: it shows a View, and only wants to know of another size
+    /// or arrangement.
+    quiet: bool,
+    wake: Wake,
+}
+
+/// The pending changes touch this part.
+fn touches(damage: &ConnectionDamage, part: &Rect) -> bool {
+    let moved = damage
+        .queued_moves()
+        .iter()
+        .any(|m| m.dst().intersects(part));
+    moved || damage.pending_damage().iter().any(|r| r.intersects(part))
 }
 
 struct State {
@@ -74,7 +135,30 @@ struct State {
     picture: bool,
     cursor: Option<Arc<CursorShape>>,
     cursor_visible: bool,
-    clients: HashMap<ConnectionId, Client>,
+    /// Where the pointer is, once the source has said so.
+    position: Option<(i32, i32)>,
+    clients: HashMap<Viewer, Client>,
+}
+
+impl State {
+    /// The pointer as a client that draws it itself is told of it. `None`: no shape
+    /// is known yet.
+    fn cursor_now(&self) -> Option<CursorUpdate> {
+        if self.cursor_visible {
+            self.cursor.clone().map(CursorUpdate::Shape)
+        } else {
+            Some(CursorUpdate::Hidden)
+        }
+    }
+
+    /// The pointer to draw into the picture.
+    fn pointer(&self) -> Option<Pointer> {
+        let (shape, (x, y)) = (self.cursor.as_ref()?, self.position?);
+        if !self.cursor_visible {
+            return None;
+        }
+        Pointer::new(shape.info, Arc::clone(&shape.buffer), x, y)
+    }
 }
 
 /// Counters for the summary line (P1 instruction, stage 4).
@@ -105,8 +189,21 @@ impl FrameHub {
         let span = Span::current();
         thread::Builder::new()
             .name("frame-source".into())
-            .spawn(move || span.in_scope(|| pump.run(source)))?;
+            .spawn(move || {
+                span.in_scope(|| {
+                    pump.run(source);
+                    info!("frame source ended; the last frame stays");
+                });
+            })?;
         Ok(hub)
+    }
+
+    /// The hub of a View, which its thread changes by [`Self::apply`]. It has no
+    /// picture yet.
+    pub(crate) fn of_view() -> Arc<Self> {
+        let pixels = [0; 4];
+        let one = FrameRef::new(&pixels, FrameSize::new(1, 1), 4).expect("holds its pixel");
+        Arc::new(Self::new(Arc::new(copy_of(&one)), Vec::new(), false))
     }
 
     /// A hub without a source: this frame, for good, and no cursor.
@@ -123,6 +220,7 @@ impl FrameHub {
                 picture,
                 cursor: None,
                 cursor_visible: true,
+                position: None,
                 clients: HashMap::new(),
             }),
             stats: Stats::default(),
@@ -140,14 +238,24 @@ impl FrameHub {
             let (outputs, picture) = (source.outputs(), source.has_picture());
             self.apply(&source.frame(), outputs, event, picture);
         }
-        info!("frame source ended; the last frame stays");
     }
 
     /// Applies one event; `frame` is the source frame after it, `outputs` are
     /// the places in it, and `picture` says whether it is a picture.
-    fn apply(&self, frame: &FrameRef<'_>, outputs: Vec<Rect>, event: SourceEvent, picture: bool) {
+    pub(crate) fn apply(
+        &self,
+        frame: &FrameRef<'_>,
+        outputs: Vec<Rect>,
+        event: SourceEvent,
+        picture: bool,
+    ) {
         let mut state = self.lock();
         let start = Instant::now();
+        if picture && !state.picture {
+            for client in state.clients.values() {
+                client.wake.wake();
+            }
+        }
         state.picture = picture;
         match event {
             SourceEvent::Frame { moves, dirty } => {
@@ -181,7 +289,9 @@ impl FrameHub {
                     .fetch_add(moves.len() as u64, Ordering::Relaxed);
                 for client in state.clients.values_mut() {
                     client.damage.on_frame(&moves, &dirty);
-                    client.notify.notify_one();
+                    if !client.quiet {
+                        client.wake.wake();
+                    }
                 }
             }
             SourceEvent::SizeChanged => Self::resize(&mut state, frame, outputs),
@@ -193,11 +303,17 @@ impl FrameHub {
                 );
                 state.cursor = Some(Arc::new(shape));
                 Self::cursor_changed(&mut state);
+                Self::pointer_changed(&mut state);
             }
-            SourceEvent::CursorPosition { visible, .. } => {
-                if visible != state.cursor_visible {
-                    state.cursor_visible = visible;
+            SourceEvent::CursorPosition { x, y, visible } => {
+                let moved = state.position.replace((x, y)) != Some((x, y));
+                let toggled = visible != state.cursor_visible;
+                state.cursor_visible = visible;
+                if toggled {
                     Self::cursor_changed(&mut state);
+                }
+                if toggled || visible && moved {
+                    Self::pointer_changed(&mut state);
                 }
             }
         }
@@ -216,15 +332,37 @@ impl FrameHub {
         state.outputs = outputs;
         for client in state.clients.values_mut() {
             client.damage.on_resize(size);
-            client.notify.notify_one();
+            client.wake.wake();
         }
     }
 
     fn cursor_changed(state: &mut State) {
         for client in state.clients.values_mut() {
             client.cursor_changed = true;
-            client.notify.notify_one();
+            if !client.quiet {
+                client.wake.wake();
+            }
         }
+    }
+
+    fn pointer_changed(state: &mut State) {
+        for client in state.clients.values_mut().filter(|c| c.draws) {
+            client.pointer_changed = true;
+            client.wake.wake();
+        }
+    }
+
+    /// For the hub of a View: the pointer that its session has now.
+    pub(crate) fn show_cursor(&self, cursor: CursorUpdate) {
+        let mut state = self.lock();
+        match cursor {
+            CursorUpdate::Hidden => state.cursor_visible = false,
+            CursorUpdate::Shape(shape) => {
+                state.cursor = Some(shape);
+                state.cursor_visible = true;
+            }
+        }
+        Self::cursor_changed(&mut state);
     }
 
     /// The current frame size.
@@ -244,72 +382,111 @@ impl FrameHub {
         self.lock().picture
     }
 
-    /// How many connections are registered.
+    /// How many connections are registered. Those that see a View are among them, and
+    /// the View itself is not.
     pub(crate) fn clients(&self) -> usize {
-        self.lock().clients.len()
+        let state = self.lock();
+        let connections = state.clients.keys();
+        connections
+            .filter(|v| matches!(v, Viewer::Connection(_)))
+            .count()
     }
 
-    /// Adds a connection: everything is pending for it. Returns what wakes it
-    /// when something changes.
-    pub(crate) fn register(&self, id: ConnectionId) -> Arc<Notify> {
+    /// Adds a viewer: everything is pending for it. `wake` is used when something
+    /// changes, and `draws` says that it draws the pointer.
+    pub(crate) fn register(&self, id: Viewer, wake: Wake, draws: bool) {
         let mut state = self.lock();
         let size = state.frame.size();
-        let notify = Arc::new(Notify::new());
         state.clients.insert(
             id,
             Client {
                 damage: ConnectionDamage::new(size),
                 cursor_changed: true,
-                notify: Arc::clone(&notify),
+                draws,
+                pointer_changed: draws,
+                quiet: false,
+                wake,
             },
         );
-        notify
     }
 
-    pub(crate) fn unregister(&self, id: ConnectionId) {
+    pub(crate) fn unregister(&self, id: Viewer) {
         self.lock().clients.remove(&id);
     }
 
-    fn with_client(&self, id: ConnectionId, f: impl FnOnce(&mut Client)) {
+    fn with_client(&self, id: Viewer, f: impl FnOnce(&mut Client)) {
         if let Some(client) = self.lock().clients.get_mut(&id) {
             f(client);
         }
     }
 
     /// Non-incremental request or pixel-format change.
-    pub(crate) fn request_full(&self, id: ConnectionId) {
+    pub(crate) fn request_full(&self, id: Viewer) {
         self.with_client(id, |c| c.damage.on_full());
+    }
+
+    /// Whether the viewer is woken by frames and the pointer.
+    pub(crate) fn set_quiet(&self, id: Viewer, quiet: bool) {
+        self.with_client(id, |c| c.quiet = quiet);
     }
 
     /// The connection needs the cursor again (it listed Cursor, or changed its
     /// pixel format).
-    pub(crate) fn request_cursor(&self, id: ConnectionId) {
+    pub(crate) fn request_cursor(&self, id: Viewer) {
         self.with_client(id, |c| c.cursor_changed = true);
     }
 
     /// Takes everything pending for the connection, with the frame it refers
     /// to and the part of it that `monitor` names. A cursor change is taken only
     /// if `cursor` is set.
-    pub(crate) fn take(&self, id: ConnectionId, monitor: Monitor, cursor: bool) -> Option<Taken> {
+    pub(crate) fn take(&self, id: Viewer, monitor: Monitor, cursor: bool) -> Option<Taken> {
         let mut state = self.lock();
         let frame = Arc::clone(&state.frame);
         let part = part(monitor, frame.size(), &state.outputs);
-        let current = if state.cursor_visible {
-            state.cursor.clone().map(CursorUpdate::Shape)
-        } else {
-            Some(CursorUpdate::Hidden)
-        };
+        let current = state.cursor_now();
         let client = state.clients.get_mut(&id)?;
-        let cursor = if cursor && client.cursor_changed {
-            client.cursor_changed = false;
-            current
-        } else {
-            None
-        };
+        let cursor = (cursor && std::mem::take(&mut client.cursor_changed))
+            .then_some(current)
+            .flatten();
         Some(Taken {
             frame,
             part,
             cursor,
+            update: client.damage.take_update(),
+        })
+    }
+
+    /// What there is for a View, without taking more than the cursor: whether it is
+    /// drawn now is for its [`utsushi_fb::pace::Pace`] to say.
+    pub(crate) fn look(&self, id: Viewer, monitor: Monitor) -> Option<Look> {
+        let mut state = self.lock();
+        let size = state.frame.size();
+        let part = part(monitor, size, &state.outputs).filter(|_| state.picture);
+        let current = state.cursor_now();
+        let client = state.clients.get_mut(&id)?;
+        let cursor = !client.draws && std::mem::take(&mut client.cursor_changed);
+        Some(Look {
+            size,
+            part,
+            changed: client.pointer_changed
+                || part.is_some_and(|part| touches(&client.damage, &part)),
+            cursor: cursor.then_some(current).flatten(),
+        })
+    }
+
+    /// Takes everything pending for a View, with the frame it refers to, the part
+    /// that it shows, and the pointer as it is on that frame.
+    pub(crate) fn take_scene(&self, id: Viewer, monitor: Monitor) -> Option<Scene> {
+        let mut state = self.lock();
+        let frame = Arc::clone(&state.frame);
+        let part = part(monitor, frame.size(), &state.outputs);
+        let pointer = state.pointer();
+        let client = state.clients.get_mut(&id)?;
+        client.pointer_changed = false;
+        Some(Scene {
+            frame,
+            part,
+            pointer: pointer.filter(|_| client.draws),
             update: client.damage.take_update(),
         })
     }

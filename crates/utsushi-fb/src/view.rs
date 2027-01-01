@@ -125,6 +125,46 @@ impl Shared {
         Self { picture, part, scale, drawn, size }
     }
 
+    /// The size of the frame that it shows a part of.
+    pub fn size(&self) -> (r: FrameSize)
+        ensures
+            r == self.size_spec(),
+    {
+        self.size
+    }
+
+    /// The part of the frame that it shows.
+    pub fn part(&self) -> (r: Rect)
+        ensures
+            r == self.part_spec(),
+    {
+        self.part
+    }
+
+    /// The picture.
+    pub fn picture(&self) -> (r: FrameRef<'_>)
+        requires
+            self.wf(),
+        ensures
+            r.size_spec() == self.picture_size(),
+            forall|x: int, y: int, c: int|
+                in_frame(self.picture_size(), x, y) && 0 <= c < 3 ==> #[trigger] image_of(r)(x, y, c)
+                    == self.byte(x, y, c),
+    {
+        let r = self.picture.as_frame_ref();
+        proof {
+            assert forall|x: int, y: int, c: int|
+                in_frame(self.picture_size(), x, y) && 0 <= c < 3 implies #[trigger] image_of(r)(
+                x,
+                y,
+                c,
+            ) == self.byte(x, y, c) by {
+                assert(crate::copy::source_byte(r, x, y, c) == self.picture.byte(x, y, c));
+            }
+        }
+        r
+    }
+
     /// Draws what has changed since the picture was last drawn. `damage`: the
     /// pending damage and the destinations of the pending moves, on the frame.
     /// Returns where the picture may have changed: the damage for those who use the

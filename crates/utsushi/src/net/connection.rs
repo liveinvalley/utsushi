@@ -175,7 +175,7 @@ pub(crate) async fn run(
     // moved by then.
     let mut seat = Seat::take(
         shared.bound.screen(),
-        shared.config.monitor,
+        shared.config.shows(),
         shared.config.member,
         &shared.stills,
         id,
@@ -302,7 +302,7 @@ impl Connection<'_> {
         let shared = self.shared;
         let seat = self.seat.insert(Seat::take(
             screen,
-            shared.config.monitor,
+            shared.config.shows(),
             shared.config.member,
             &shared.stills,
             self.id,
@@ -500,12 +500,23 @@ impl Connection<'_> {
         Ok(())
     }
 
+    /// The client gets the shape of the pointer, and draws it where its own mouse is.
+    /// That says nothing to one that only watches: for it, and for one that did not
+    /// list Cursor, the pointer is in the picture.
+    fn takes_cursor(&self) -> bool {
+        self.encodings.cursor && !self.shared.config.member.view_only
+    }
+
     /// The FramebufferUpdate to send now, or `None` if nothing is pending.
     fn update(&mut self) -> Result<Option<Update>, Close> {
-        let (shared, cursor) = (self.shared, self.encodings.cursor);
+        let (shared, takes_cursor) = (self.shared, self.takes_cursor());
         let (frame, part, cursor, mut update) = loop {
             self.refresh();
-            match self.seat().update(&shared.stills, cursor) {
+            self.seat().choose(!takes_cursor)?;
+            if !self.seat().ready() {
+                return Ok(None);
+            }
+            match self.seat().update(&shared.stills, takes_cursor) {
                 Some(Taken {
                     frame,
                     part: Some(part),
@@ -544,7 +555,7 @@ impl Connection<'_> {
         }
         self.size = size;
         let mut cursor = cursor.and_then(|c| self.cursor_data(c));
-        if cursor.is_none() && self.cursor_stale && self.encodings.cursor {
+        if cursor.is_none() && self.cursor_stale && takes_cursor {
             // Where the connection is now, no shape is known: the one of the
             // session it has left must not stay.
             cursor = self.cursor_data(CursorUpdate::Hidden);

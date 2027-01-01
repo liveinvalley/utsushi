@@ -247,6 +247,7 @@ impl<H: Helpers> SectionSource<H> {
                 None
             }
             HelperMessage::CursorShape { info, buffer } => {
+                let buffer = Arc::new(buffer);
                 Some(SourceEvent::CursorShape(CursorShape { info, buffer }))
             }
             HelperMessage::CursorPos { x, y, visible } => {
