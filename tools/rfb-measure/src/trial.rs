@@ -11,13 +11,13 @@ use miniz_oxide::deflate::core::{
 use crate::bench::time;
 use crate::content::{Content, Stamp};
 
-const WIDTH: usize = 1920;
-const HEIGHT: usize = 1080;
+pub const WIDTH: usize = 1920;
+pub const HEIGHT: usize = 1080;
 const TILE: usize = 64;
 
 /// The distinct colours of a part, in the order in which they come, up to a
 /// limit.
-struct Palette {
+pub struct Palette {
     slots: Vec<(u32, u16)>,
     colours: Vec<u32>,
 }
@@ -26,7 +26,7 @@ struct Palette {
 const NONE: u32 = 0;
 
 impl Palette {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             slots: vec![(NONE, 0); 4096],
             colours: Vec::with_capacity(257),
@@ -72,7 +72,7 @@ impl Palette {
 }
 
 #[derive(Clone, Copy)]
-struct Part {
+pub struct Part {
     x: usize,
     y: usize,
     w: usize,
@@ -85,7 +85,7 @@ impl Part {
     }
 
     /// Cut into parts of at most `w` × `h`, row after row.
-    fn cut(self, w: usize, h: usize) -> impl Iterator<Item = Part> {
+    pub fn cut(self, w: usize, h: usize) -> impl Iterator<Item = Part> {
         (0..self.h).step_by(h).flat_map(move |y| {
             (0..self.w).step_by(w).map(move |x| Part {
                 x: self.x + x,
@@ -97,7 +97,7 @@ impl Part {
     }
 }
 
-const FRAME: Part = Part {
+pub const FRAME: Part = Part {
     x: 0,
     y: 0,
     w: WIDTH,
@@ -140,11 +140,11 @@ fn pack(pixels: &[u32], part: Part, bits: usize, palette: &mut Palette, out: &mu
 }
 
 /// How many tiles became which kind: solid, packed, raw, runs, palette and runs.
-type Kinds = [usize; 5];
+pub type Kinds = [usize; 5];
 
 /// A rectangle as ZRLE before zlib. `runs`: with the two run-length kinds, each
 /// where it is the shortest.
-fn zrle(
+pub fn zrle(
     pixels: &[u32],
     part: Part,
     runs: bool,
@@ -252,16 +252,27 @@ fn tight(pixels: &[u32], part: Part, palette: &mut Palette, out: &mut Vec<u8>) {
 }
 
 /// A zlib stream that goes on over many rectangles.
-struct Stream(Box<CompressorOxide>);
+pub struct Stream(Box<CompressorOxide>);
 
 impl Stream {
-    fn new(level: i32) -> Self {
+    pub fn new(level: i32) -> Self {
         let flags = create_comp_flags_from_zip_params(level, 15, 0);
         Self(Box::new(CompressorOxide::new(flags)))
     }
 
+    /// Without the two bytes that begin a zlib stream.
+    pub fn raw(level: i32) -> Self {
+        let flags = create_comp_flags_from_zip_params(level, -15, 0);
+        Self(Box::new(CompressorOxide::new(flags)))
+    }
+
+    /// Forgets everything before, so that nothing points back to it.
+    pub fn restart(&mut self) {
+        self.0.reset();
+    }
+
     /// Packs and flushes, so that the client can unpack all of it.
-    fn pack(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
+    pub fn pack(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
         let mut room = [0; 16 * 1024];
         // After a full buffer a call may give only what was left, without a flush.
         let mut full = false;
@@ -278,7 +289,7 @@ impl Stream {
     }
 }
 
-fn kb(bytes: usize) -> usize {
+pub fn kb(bytes: usize) -> usize {
     bytes.div_ceil(1000)
 }
 
@@ -389,7 +400,7 @@ fn scale(bytes: &[u8], n: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn words(bytes: &[u8]) -> Vec<u32> {
+pub fn words(bytes: &[u8]) -> Vec<u32> {
     let pixels = bytes.as_chunks::<4>().0;
     pixels.iter().map(|p| u32::from_le_bytes(*p)).collect()
 }

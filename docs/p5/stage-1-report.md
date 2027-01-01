@@ -148,7 +148,7 @@ The stack ran for less than an hour, of that about half an hour as `g4dn.xlarge`
 
 # Part 2: specifications
 
-[specifications.md](specifications.md), version 1.0. Its §1.1 lists the points beyond the instruction that are approved with it.
+[specifications.md](specifications.md), version 1.1. Its §1.1 lists the points beyond the instruction that are approved with it.
 
 ## Result
 
@@ -156,13 +156,14 @@ The stack ran for less than an hour, of that about half an hour as `g4dn.xlarge`
 2. **The open rules are settled by measurement** ([results/encodings.md](results/encodings.md)): the levels of zlib, the kinds of tiles, the rule for JPEG, the pieces.
 3. **The number of colours does not tell text from pictures**, as had been assumed: half of the cells of a page of text with ClearType have more than 256. The rule also looks at neighbours.
 4. **A trap in `miniz_oxide`** was found by the trial of U-4 ([§4.3](specifications.md#43-u-3-and-u-4)). It would have shown as rectangles whose end comes late.
-5. **Open: whether C reaches 30 frames a second.** These measurements are from the devcontainer. By the ratio of the baseline, encoding alone may take 20 to 40 ms on C for a frame of text.
+5. **On C, 30 frames a second are in reach for scrolling text, and not certain.** Encoding and sending a frame takes 22 ms on one thread, of 33 ([results/C/encodings.md](results/C/encodings.md)). A full desktop with a wallpaper takes 49 ms, so about 20 a second. Stage 3 measures the whole way.
+6. **Encoding while sending** ([§4.5](specifications.md#45-sending-while-encoding-and-more-threads)): sending has to begin before all is encoded, and the specifications have that. A thread of its own for it gains less than 1 ms more. What does help is packing pieces on several threads: 40% less time with two. It stays in reserve, since it changes approved text.
 
 ## Changes
 
 - New modules, none in use by the product yet: the table in [specifications §1](specifications.md#1-what-is-fixed-by-approval). `utsushi-rfb` now depends on `utsushi-fb`.
 - `proofs-pending-modules` of `utsushi-fb`: `pieces`, `pointer`, `scale`, `tight`, `zrle`. All other modules are still proved.
-- `rfb-measure trial`, and `content/dense.html`, the hard case for the JPEG rule.
+- `rfb-measure trial` and `overlap`, and `content/dense.html`, the hard case for the JPEG rule.
 - ADR-024 has the addition on Guacamole.
 
 ## Checks
@@ -173,6 +174,6 @@ The stack ran for less than an hour, of that about half an hour as `g4dn.xlarge`
 
 ## Not done
 
-- No figure for the encodings on x64. It needs the stack on EC2, so the Owner's consent: `rfb-measure trial` runs in about a minute there.
+- The figures for C are from a trial encoder on an idle machine, without capture and without a client that unpacks.
 - The JPEG figures come from a throw-away program, since the crate enters the repository only in stage 5.
 - "Like a video" is made up. No real video was tried; stage 7 does it with check 2.

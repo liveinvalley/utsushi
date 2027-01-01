@@ -1,10 +1,10 @@
 # P5 specifications
 
-Version 1.0 (2027-01-01), for the Owner's approval with the second pull request of stage 1.
+Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5), for the Owner's approval with the second pull request of stage 1.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
-"Measured" refers to [results/encodings.md](results/encodings.md). Those times are from the devcontainer, not from platform C, whose processor is several times slower.
+"Measured" refers to [results/encodings.md](results/encodings.md), from the devcontainer, unless it says "on C": [results/C/encodings.md](results/C/encodings.md). Encoding takes about twice as long on C.
 
 ## 1. What is fixed by approval
 
@@ -71,8 +71,8 @@ Measured, 1920×1080, every pixel, with the tiles:
 | 3 | 20 ms, 400 KB | 16 ms, 342 KB | 51 ms, 1.4 MB | 107 ms, 4.9 MB |
 | 6 | 38 ms, 382 KB | 28 ms, 333 KB | 105 ms, 1.4 MB | 119 ms, 4.9 MB |
 
-- **Level 1 is the default.** The three clients send 2 or 3 on their own, without anyone having asked for it, so 0 to 3 mean level 1.
-- **4 to 6 mean level 2, and 7 to 9 level 3**: a user who asks for it gets up to 27% less.
+- **Level 1 is the default.** The three clients send 2 or 3 on their own, without anyone having asked for it, so 0 to 3 mean level 1. On C it takes 22 ms for `text`, 17 for `desktop`, 49 for `full` and 77 for `video`.
+- **4 to 6 mean level 2, and 7 to 9 level 3**: a user who asks for it gets up to 27% less. On C, level 2 takes 35 ms for `text`, so 30 frames a second are out of reach with it.
 - **No hint leads above 3**: for screen content, level 6 takes about twice as long and saves 2 to 5% more.
 
 The level of a stream is set when it begins, with the first rectangle that needs it. No client of the recordings changed its list later.
@@ -85,8 +85,10 @@ Level 1, without and with the two run-length kinds:
 |---|---|---|---|---|
 | Without | 10.7 ms, 549 KB | 8.3 ms, 404 KB | 23.1 ms, 1,728 KB | 34.1 ms, 5,079 KB |
 | With | 10.0 ms, 527 KB | 6.8 ms, 348 KB | 23.4 ms, 1,656 KB | 38.4 ms, 5,085 KB |
+| On C, without | 21.8 ms | 17.0 ms | 48.5 ms | 77.2 ms |
+| On C, with | 21.7 ms | 15.4 ms | 51.8 ms | 81.9 ms |
 
-**There is a gain, and it is small**: 4 to 14% of the bytes and up to a fifth of the time for screen content, nothing for video. Against it stand two more kinds to prove. **Recommended:** stage 3 begins without them. `zrle::reads` reads them already, so adding them changes a body and a proof, and no approved text.
+**They save bytes, but hardly any time**: 4 to 14% of the bytes for screen content, nothing for video. On C they are 9% faster for `desktop`, 7% slower for `full`, and the same for `text`. Against it stand two more kinds to prove. **Recommended:** stage 3 begins without them. `zrle::reads` reads them already, so adding them changes a body and a proof, and no approved text.
 
 For Tight one palette for each piece is as good as one for each cell of 64×64 (556 against 557 KB, 427 against 383, 1,630 against 1,620), and 17 to 25% faster. All zlib data of Tight goes through stream 0.
 
@@ -98,7 +100,7 @@ For Tight one palette for each piece is as good as one for each cell of 64×64 (
 - What tells them apart is that text has a background: neighbours are alike. In ordinary text that held for 70% of the pixels or more. Japanese text at 11 pixels without any gap, and text with another colour for each word, came down to 29%; there the number of colours decides.
 - **Result:** no cell of text was taken, in Windows pictures, in `text`, or in that hard case. Of something like a compressed and enlarged video 72% was, of the made-up photo all. In pictures of a desktop only the wallpaper.
 - **What is lost:** a label that lies directly on a wallpaper can go as JPEG with it. Dark or blurred video can stay without loss, and is then larger.
-- It costs 1.3 to 4 ms for a whole frame, and only for clients that get JPEG.
+- It costs 1.3 to 4 ms for a whole frame (2.6 to 8.7 on C), and only for clients that get JPEG.
 - The cells lie on a grid of the frame. So it does not depend on the damage whether a part of the screen looks sharp.
 
 Neighbours in a row that go as JPEG become one rectangle of up to 2048×64: in parts of 64×64 a picture took 458 KB, in rows 148 KB, and as a whole 138 KB.
@@ -116,7 +118,7 @@ ZRLE, level 1, pieces as wide as the frame:
 | 256 | 21.0 ms | 5.9 ms | 1,726 KB |
 | 1080 | 23.1 ms | – | 1,728 KB |
 
-**Small pieces cost nothing.** So a piece is one row of cells: at most 2048 wide, the limit of Tight, and 64 high. That gives 17 pieces for 1920×1080 and 102 for 5760×2160, and between two of them the client's messages are read and the next piece is encoded while one is written.
+**Small pieces cost nothing**, on C neither (46.8 to 48.5 ms; the slowest piece of 64 rows 3.5 ms). So a piece is one row of cells: at most 2048 wide, the limit of Tight, and 64 high. That gives 17 pieces for 1920×1080 and 102 for 5760×2160, and between two of them the client's messages are read and the next piece is encoded while one is written.
 
 If the pieces are more than an update can count, which needs more than 65,516 of them, JPEG is given up first, and then one rectangle around all of them is sent (`pieces`).
 
@@ -170,6 +172,32 @@ That the bytes are valid zlib is not in it; tests unpack them. Every limit is ou
 
 `pieces` covers the damage exactly, each piece within the limits. As with F-9, "without overlap" holds for the pieces of one rectangle of the damage (`partition`). Two rectangles of the damage may overlap, as they may today.
 
+### 4.5 Sending while encoding, and more threads
+
+Asked by the Owner on 2027-01-01. Measured on C: the time until a reader has the whole frame, ZRLE, level 1, in ms.
+
+| | `text`, no limit | `text`, 1 Gbit/s | `text`, 100 Mbit/s | `full`, 1 Gbit/s |
+|---|---|---|---|---|
+| Encode all, then send | 22.2 | 26.5 | 65.5 | 63.0 |
+| Piece by piece, one thread in turns | 21.8 | 22.5 | 44.7 | 49.1 |
+| **Encode the next piece while one is written (§4.1)** | 21.6 | 22.1 | 44.8 | 48.6 |
+| The same, tiles on a thread before the one of zlib | 18.5 | 19.3 | 45.1 | 44.9 |
+| Pieces packed apart, 2 threads | 13.1 | 13.8 | 44.7 | 31.8 |
+| Pieces packed apart, 3 threads | 9.5 | 10.4 | 44.9 | 22.3 |
+
+- **Sending has to begin before all is encoded.** That saves 3 to 14 ms at 1 Gbit/s, and 17 to 47 at 100 Mbit/s, `desktop` included. Both ways of sending piece by piece do it.
+- **A second thread for it gains almost nothing more**, less than 1 ms: the system's send buffer already carries one piece while the next is encoded. §4.1 keeps it all the same. The encoding is on another thread anyway, and the input of the client is read meanwhile. It costs one more rectangle held, and U-3 is proved with it. It is not a means to reach the speed.
+- **On a slow line the bytes decide**, whatever the threads do.
+- **What makes encoding faster is packing pieces apart**: two threads take about 40% less time, three 55%. Each piece then begins without what came before, and ends with a flush; in order they are still the one stream that the RFC asks for. For whole frames the bytes stayed the same within 1%. For many small rectangles they would grow; that was not measured.
+
+**Recommended: stay with §4.1, and keep "packed apart" in reserve.**
+
+- For the target, text that scrolls, one thread is likely enough (§11).
+- It takes changes to text that is approved here: the promise of `Pack` about one stream, `Outbox::lend`, which gives the streams to one thread, and "one encoding at a time for each connection" in the instruction §3.4.
+- C has 4 processors, and the capture and the other connections need them too. In these measurements they were idle.
+
+Stage 3 measures the whole way. If it falls short of 25 frames a second, this is the first thing to add, with an approval of its own.
+
 ## 5. Views
 
 ### 5.1 The two forms
@@ -177,7 +205,7 @@ That the bytes are valid zlib is not in it; tests unpack them. Every limit is ou
 | | **A hub whose source is the hub of the session** | Views inside the hub of the session |
 |---|---|---|
 | Damage | F-3 and F-4 serve it unchanged: for the session's hub a View is one more connection | The hub needs a second kind of client, with its own state and proofs |
-| The lock of the session's hub | Held only for taking the frame, as for any connection | Held while every View is scaled: 2 ms for 1/3 in the devcontainer, several times that on C. All connections of the session and the capture wait for it |
+| The lock of the session's hub | Held only for taking the frame, as for any connection | Held while every View is scaled: 6.4 ms for 1/3 on C. All connections of the session and the capture wait for it |
 | A slow View | Costs one more copy of the frame, as a slow connection does (4 ms on C) | Holds up all |
 | Memory | The scaled picture twice, in the View and in its hub: 2 MB for 1/3 of 1920×1080 | Once |
 | Threads | One for each View | None |
@@ -211,6 +239,8 @@ A change of the size, or of the place of the monitor, makes a new picture (`Shar
 - The placeholder has the size that the listener showed last, which is the scaled one.
 
 Whether a client lists Cursor is known only after its first `SetEncodings`. So the View is chosen when the client first asks for an update, and again if its list changes that answer.
+
+A View at full size (an interval, or a drawn pointer) copies the rows. Taking the mean of blocks of one pixel would cost 36 ms on C, against about 4 for a copy. Stage 4 does that in the body of `scale::draw`.
 
 ## 6. The pointer
 
@@ -306,7 +336,7 @@ E-3, W-4, U-1 and the helper's memory had short bodies, so they are written and 
 
 - **That zlib and JPEG are valid.** Tests unpack them with another implementation.
 - **That the connection follows the order of §4.1.** `utsushi` is not verified. It gets its streams and headers from verified code, and tests over TCP look at the rest.
-- **Anything about speed.** The times here are from one picture each on a fast arm64 processor. On C, conversions took about four times as long, so encoding `text` may take 20 to 40 ms there on one thread, where 33 ms are left for everything. **It is not certain that the target of 30 frames a second is met on C.** Stage 3 measures it, and stops to report if it is missed. What is left then: the run-length kinds (§3.2), tiles made on several threads before the one zlib stream, and encoding while the last piece is written, which §4.1 has already.
+- **Anything about speed.** On C, encoding and sending `text` takes about 22 ms on one thread, of the 33 that a frame has. **So 30 frames a second are in reach for text that scrolls, which is the target, and not certain**: the trial encoder stands for the real one, the client has to unpack and draw, and the capture works at the same time. For `full` (49 ms) about 20 a second are the most on one thread. Stage 3 measures it, and stops to report if the target is missed. What is left then is §4.5.
 - **What a JPEG part looks like.** The mapping from the client's quality level and the subsampling are settled in stage 5.
 
 ## 12. Proposed addition to ADR-024

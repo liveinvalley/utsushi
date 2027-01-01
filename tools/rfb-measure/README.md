@@ -9,6 +9,7 @@ Measures utsushi as a VNC client, and records what other clients send (P5, stage
 | `client` | Connects, asks for updates, draws them, and gives rates, sizes and times |
 | `record` | Stands between a client and a server, and writes what the client sends and when. Keys are not named |
 | `bench` | Times of single steps, without a network |
+| `overlap` | How long a frame takes to reach a reader: encoded and then sent, sent while the next piece is encoded, and packed on several threads |
 | `trial` | What each kind of tile, level of zlib and size of a piece costs and saves, by a trial encoder. With `--pictures`: how many cells of PNG files the JPEG rule takes |
 
 Without arguments it prints the options.

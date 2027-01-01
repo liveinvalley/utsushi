@@ -2,7 +2,7 @@
 
 P5 stage 1, 2027-01-01. Devcontainer (arm64, 8 cores), release build, one thread, 1920×1080, every pixel encoded. What follows from it: [specifications](../specifications.md) §3.
 
-**This is not platform C.** Its processor took about four times as long for copies and conversions ([baseline](C/baseline.md)) and 2.7 times for JPEG ([P4 review](../../p4/stage-7-report.md#jpeg-encoders)). Use these figures to compare two ways with each other, not as the speed of the product.
+**This is not platform C.** Its processor took about four times as long for copies and conversions ([baseline](C/baseline.md)) and 2.7 times for JPEG ([P4 review](../../p4/stage-7-report.md#jpeg-encoders)). Encoding took about twice as long there ([the same trial on C](C/encodings.md)). Use these figures to compare two ways with each other, not as the speed of the product.
 
 ## Tiles, zlib, pieces, scaling
 
