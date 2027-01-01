@@ -48,6 +48,7 @@ Why the "not fixed" column cannot weaken a property:
 | `utsushi-rfb` | `src/handshake/authenticated.rs` | `Authenticated` (H-3) |
 | `utsushi-rfb` | `src/server.rs` | Server-message writers, each taking `&Authenticated` (H-3) |
 | `utsushi-rfb` | `src/failure.rs` | `FailureTracker` with D-1 to D-3 |
+| `utsushi-rfb` | `src/crowd.rs` | `Crowd` with D-5 |
 | `utsushi-rfb` | `src/des.rs` | The trusted DES wrapper (§4.3) |
 | `utsushi-rfb` | `src/serialize.rs`, `src/parse.rs`, `src/properties.rs` | P-5: the `ensures` of `ClientMessage::serialize` and the P-5 `ensures` of `parse_client_message` (Verus); the property test |
 
@@ -229,6 +230,13 @@ With `buf = serialize(m)` and the configuration that enables type 255, the two g
 **D-2** (`FailureTracker::record_failure`, `ensures` marked D-2). For every `later >= now`, `not_before_spec(times(s), later)` after the call is at least what it was before. `not_before_spec` is the latest failure time plus `delay_ms` of the number of failures that still count at `later` (0 if none counts). *Added:* unless `s` is trusted, the new failure counts at `now`; a trusted source is not recorded. Without this, a tracker that records nothing would satisfy D-2.
 
 **D-3** (`ensures` marked D-3 on `record_failure`, `record_success`; `new` ensures 0). `source_count()`, the number of entries the tracker keeps in memory, never exceeds `MAX_SOURCES` (4096). Reading-only operations take `&self`.
+
+**D-5** (`utsushi-rfb/src/crowd.rs`: `crowd_step`, `d5_one_for_each_delay`, `d5_known_is_admitted`; approved by the Owner, 2027-01-01, after the security review). D-4 (P3 specifications §10.2) delays each source by its own failures, so many sources could each make a guess without a delay. `Crowd` holds the sources with a login on record (at most `MAX_KNOWN` = 1024; beyond it the oldest is forgotten), the times of the last `CROWD_THRESHOLD` + 1 = 11 failures of all other sources, and when one of these was admitted last. Words:
+
+- **D-5a**: *while the last 11 failures of sources without a login on record lie within `FAILURE_WINDOW_MS` (10 minutes), such a source is admitted only `MAX_DELAY_MS` (30 s) after the one before it.* Formal text: in a run of calls, if `i` and `k` admit such sources, no call between them does, and `over` holds at `k`, then the times of the two differ by at least `MAX_DELAY_MS`.
+- **D-5b**: *a source with a login on record is always admitted, whatever other sources do.*
+
+What it does not say: that the caller asks before each guess, tells each result, and gives the right source and time (`net/server.rs`, not verified); trusted sources never reach it. An admission is not a turn: several admitted sources may guess at once, so up to the threshold, and for the connections that were admitted before it was passed, there is no delay. A login is forgotten when the service restarts. The price, accepted with the approval: while many sources fail, a source that has never logged in waits, perhaps longer than its handshake may take.
 
 **§4.3** (`des.rs`). `des_encrypt_spec` is an uninterpreted `spec fn`: the proofs know only that it is a function of key and block. The wrapper `des_encrypt` has `#[verifier::external_body]` and ensures that its result equals `des_encrypt_spec(key, block)`. `des.rs` is the only file in `verification-allowlist.txt`.
 
