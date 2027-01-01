@@ -200,7 +200,7 @@ Log: `Ctrl+Alt+Del session=… path=Process`, `the Ctrl+Alt+Del process has ende
 
 Log: `Ctrl+Alt+Del session=… path=Process` for step 6, and `the desktop changed after Ctrl+Alt+Del after_ms=…`.
 
-**About the log of all three:** if a screen asks for Ctrl+Alt+Del, it can already be on the desktop `Winlogon`. Then `no change of the desktop within 2 s after Ctrl+Alt+Del` comes although it worked. What you see decides.
+**About the log of all three:** if a screen asks for Ctrl+Alt+Del, it can already be on the desktop `Winlogon`. Then the log says that the desktop does not tell whether it had an effect (up to P4: `no change of the desktop within 2 s after Ctrl+Alt+Del`, although it worked). What you see decides.
 
 Then `./run.sh cad off`, and sign in as `tester` at the console.
 

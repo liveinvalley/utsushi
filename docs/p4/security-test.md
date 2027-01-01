@@ -46,7 +46,7 @@ Ctrl+Alt+Del itself worked in the unlocked RDP session (3 of 3).
 | A2 | Wrong passwords, each from another address of `127.0.0.0/8` | No delay (200 guesses in 1.2 s) | 0, 1, 2, 4, 8 s | #91 |
 | A2 | One wrong password each from many sources that never logged in | No delay | None for the first 11; the next two waited 30 s and 60 s. A source that had logged in before did not wait | #94, D-5 |
 | A3 | 8 connections that send a byte now and then | Held every place for 75 s, when the test ended | Closed after about 30 s | #90 |
-| A3 | 80 silent connections from 10 sources | Not tried | 64 stayed open | #90, #95 (P-1 to P-4) |
+| A3 | 80 silent connections from 10 sources | Not tried | 64 stayed open | #90, #95 (Q-1 to Q-4, then called P-1 to P-4) |
 | A3 | 2000 connections that send nothing | 343 bytes of log each | 439 bytes in all | #93 |
 | A4 | Folder with the default rights of `C:\ProgramData`, or made by a user first; password file that users can read; configuration that users can change | No check. A user could read the password file in a folder with default rights | Refused to start, each with its reason | #89 |
 | A5 | A DLL signed by Microsoft in the place of the expected one | Loaded | Not repeated: nothing was changed | None; accepted in ADR-016 (#92) |
@@ -74,4 +74,4 @@ In the repeat:
 - Guessing from many real machines. The many sources were addresses added to the test machine.
 - With NLA on, other ways to a session without a user, such as an expired password.
 
-Open: in the repeat, `Set-Clipboard` of PowerShell reported an error in both RDP sessions, although the text was set. Whether utsushi has a part in it was not looked into.
+Open: in the repeat, `Set-Clipboard` of PowerShell reported an error in both RDP sessions, although the text was set. P5 stage 2 could not reproduce it in a console session; for RDP it is still open ([report](../p5/stage-2-report.md#set-clipboard)).

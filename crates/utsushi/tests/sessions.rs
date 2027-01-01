@@ -167,22 +167,13 @@ async fn a_move_releases_only_what_the_connection_held() {
 async fn a_client_that_does_not_read_is_moved_too() {
     let mut rig = Rig::new(vec![rdp_or_console("operate")]);
     rig.read(None);
-    let (_, mut one) = rig.show(CONSOLE, 2560, 1440);
+    // 47 MiB: more than the socket buffers take.
+    let (_, mut one) = rig.show(CONSOLE, 5760, 2160);
     let mut c = client(rig.addr[0]).await;
     until_shows(&mut c, &one.model).await;
+    c.request(false).await;
+    // Heard, while the update is on its way and nobody reads it.
     let connection = press(&mut c, &mut one, 0xffe1).await;
-    // Updates of 14 MB that nobody reads, until the socket buffers are full and
-    // the connection does not get to the next key.
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        c.request(false).await;
-        c.key(0x61, true).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if one.rest().is_empty() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the connection never blocks");
-    }
 
     rig.read(Some(ConnectState::Active));
     assert_eq!(one.next(), InputMessage::ConnectionClosed { connection });

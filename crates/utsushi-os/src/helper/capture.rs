@@ -1,5 +1,6 @@
 //! H-2: desktop duplication of one output.
 
+use super::spare::{Spare, largest};
 use crate::service::os::OsError;
 use utsushi_fb::damage::Move;
 #[allow(unused_imports)]
@@ -437,8 +438,16 @@ pub open spec fn ready(d: Duplication, sent: Option<FrameSize>) -> bool {
 } // verus!
 verus! {
 
-fn read_rect<O: DuplicationOs>(os: &O, r: Rect, size: FrameSize, pitch: u32) -> (out: Vec<u8>)
+/// The pixels of `r`, in the memory of `empty`.
+fn read_rect<O: DuplicationOs>(
+    os: &O,
+    r: Rect,
+    size: FrameSize,
+    pitch: u32,
+    empty: Vec<u8>,
+) -> (out: Vec<u8>)
     requires
+        empty@.len() == 0,
         os.state().staging matches Some(s) && s.whole && s.size == size && s.mapped == Some(pitch)
             && s.current.contains(r),
         inside_frame(r, size),
@@ -450,7 +459,7 @@ fn read_rect<O: DuplicationOs>(os: &O, r: Rect, size: FrameSize, pitch: u32) -> 
     ensures
         out@.len() == patch_len(r),
 {
-    let mut out: Vec<u8> = Vec::new();
+    let mut out: Vec<u8> = empty;
     let mut k: u32 = 0;
     while k < r.h
         invariant
@@ -574,10 +583,19 @@ fn copy_all<O: DuplicationOs>(os: &mut O, rects: &Vec<Rect>, size: FrameSize)
     }
 }
 
-fn read_all<O: DuplicationOs>(os: &O, rects: &Vec<Rect>, size: FrameSize, pitch: u32) -> (r: Vec<
-    Vec<u8>,
->)
+/// The pixels of all `rects`; the largest one gets the memory of `empty`.
+// `vstd` does not specify `unwrap_or_default`.
+#[allow(clippy::manual_unwrap_or_default)]
+fn read_all<O: DuplicationOs>(
+    os: &O,
+    rects: &Vec<Rect>,
+    size: FrameSize,
+    pitch: u32,
+    empty: Vec<u8>,
+) -> (r: Vec<Vec<u8>>)
     requires
+        rects@.len() > 0,
+        empty@.len() == 0,
         all_ok(rects@, size),
         size.width <= MAX_TEXTURE,
         size.height <= MAX_TEXTURE,
@@ -589,11 +607,14 @@ fn read_all<O: DuplicationOs>(os: &O, rects: &Vec<Rect>, size: FrameSize, pitch:
         forall|i: int| 0 <= i < rects@.len() ==> (#[trigger] r@[i])@.len() == patch_len(rects@[i]),
 {
     let mut r: Vec<Vec<u8>> = Vec::new();
+    let at = largest(rects);
+    let mut empty = Some(empty);
     let mut k: usize = 0;
     while k < rects.len()
         invariant
             k <= rects@.len(),
             r@.len() == k,
+            empty matches Some(e) ==> e@.len() == 0,
             all_ok(rects@, size),
             size.width <= MAX_TEXTURE,
             size.height <= MAX_TEXTURE,
@@ -604,7 +625,15 @@ fn read_all<O: DuplicationOs>(os: &O, rects: &Vec<Rect>, size: FrameSize, pitch:
             forall|i: int| 0 <= i < k ==> (#[trigger] r@[i])@.len() == patch_len(rects@[i]),
         decreases rects.len() - k,
     {
-        r.push(read_rect(os, rects[k], size, pitch));
+        let into = if k == at {
+            match empty.take() {
+                Some(e) => e,
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        r.push(read_rect(os, rects[k], size, pitch, into));
         k += 1;
     }
     r
@@ -1072,7 +1101,7 @@ impl<O: DuplicationOs> Capture<O> {
                 &&& final(self).state().staging matches Some(s) ==> s.mapped is None
             },
     )]
-    fn picture(&mut self) -> Result<Picture, CaptureError> {
+    fn picture(&mut self, spare: &mut Spare) -> Result<Picture, CaptureError> {
         let size = self.os.size()?;
         let same = match self.sent {
             Some(s) => s.width == size.width && s.height == size.height,
@@ -1089,7 +1118,7 @@ impl<O: DuplicationOs> Capture<O> {
                 return Err(CaptureError::Other(OsError { code: E_FAIL }));
             }
             proof! { assert(self.os.state().staging->0.current[0] == full); }
-            let pixels = read_rect(&self.os, full, size, pitch);
+            let pixels = read_rect(&self.os, full, size, pitch, spare.take());
             self.os.unmap();
             self.sent = Some(size);
             return Ok(Picture::Full { size, pixels });
@@ -1111,7 +1140,7 @@ impl<O: DuplicationOs> Capture<O> {
             self.os.unmap();
             return Err(CaptureError::Other(OsError { code: E_FAIL }));
         }
-        let patches = read_all(&self.os, &rects, size, pitch);
+        let patches = read_all(&self.os, &rects, size, pitch, spare.take());
         self.os.unmap();
         Ok(Picture::Partial {
             moves,
@@ -1121,7 +1150,7 @@ impl<O: DuplicationOs> Capture<O> {
     }
 
     /// Waits for the next frame, reads it and releases it. `Ok(None)`: nothing
-    /// changed in the picture.
+    /// changed in the picture. The pixels go into the memory that `spare` keeps.
     ///
     /// After an error the value is not used again: `next` cannot be called,
     /// because `ready` need not hold. The capture starts again with a new
@@ -1149,13 +1178,17 @@ impl<O: DuplicationOs> Capture<O> {
                 }
             },
     )]
-    pub fn next(&mut self, timeout_ms: u32) -> Result<Option<Picture>, CaptureError> {
+    pub fn next(
+        &mut self,
+        timeout_ms: u32,
+        spare: &mut Spare,
+    ) -> Result<Option<Picture>, CaptureError> {
         match self.os.acquire(timeout_ms) {
             Err(e) => Err(e),
             Ok(None) => Ok(None),
             Ok(Some(info)) => {
                 let r = if info.new_image {
-                    match self.picture() {
+                    match self.picture(spare) {
                         Ok(p) => Ok(Some(p)),
                         Err(e) => Err(e),
                     }

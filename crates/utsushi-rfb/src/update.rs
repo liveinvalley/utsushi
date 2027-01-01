@@ -3,8 +3,7 @@
 //! U-1 and U-2 (P5 instruction §4.1; design §17 item 19). The list of the
 //! rectangles is fixed before the first byte is written: [`Running::begin`]
 //! announces its length, and [`Running::next_header`] gives each header once, in order.
-//! [`body_ok`] says what has to follow a header. In stage 2 the writers of
-//! `server.rs` are replaced by these.
+//! [`body_ok`] says what has to follow a header.
 
 #[cfg(verus_only)]
 use crate::messages::{
@@ -118,7 +117,7 @@ pub struct Running {
 
 verus! {
 
-fn push16(v: u16, out: &mut Vec<u8>)
+pub fn push16(v: u16, out: &mut Vec<u8>)
     ensures
         final(out)@ == old(out)@ + be16(v),
 {
@@ -235,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_header_is_the_one_of_server_rs() {
+    fn a_header_has_its_twelve_bytes() {
         let h = Header {
             x: 1,
             y: 0x203,

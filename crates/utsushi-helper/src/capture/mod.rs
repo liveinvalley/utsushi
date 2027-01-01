@@ -80,7 +80,7 @@ pub trait Sink {
     /// A picture of the output, or a change of it. `first`: it is the first one
     /// after a creation of the duplication. `Ok(true)`: it is black, and held
     /// back for a while (P3 instruction §3.6).
-    fn draw(&mut self, shot: Shot, first: bool) -> Result<bool, Halt>;
+    fn draw(&mut self, shot: &Shot, first: bool) -> Result<bool, Halt>;
 
     /// How long it took to read the picture that [`Self::draw`] gets next, and how
     /// much of it was the wait until its pixels were in memory.

@@ -1,27 +1,36 @@
-//! Server-to-client messages after the handshake (P1 instruction 3.3).
+//! Server-to-client messages after the handshake (P1 instruction 3.3), and the
+//! rectangles that need no packer.
 //!
 //! H-3: every function that produces ServerInit (with the server name) or a
-//! FramebufferUpdate takes an [`Authenticated`] reference, which only a
-//! successful handshake can provide. Pixel data and cursor data are appended
-//! after a rectangle header, so they too follow a call that needed one.
+//! clipboard message takes an [`Authenticated`] reference, which only a
+//! successful handshake can provide. So does [`crate::update::Running::begin`], and
+//! no rectangle is of use before it.
+//!
+//! U-2: each rectangle has its header and the length that its encoding asks for
+//! ([`rectangle_ok`]).
 
 use crate::clipboard::{
     ACTION_CAPS, ACTION_NOTIFY, ACTION_PEEK, ACTION_PROVIDE, ACTION_REQUEST, FORMAT_TEXT,
 };
 use crate::handshake::Authenticated;
-use crate::messages::PixelFormat;
-
-/// A rectangle in a FramebufferUpdate (RFC 6143 §7.6.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rectangle {
-    pub x: u16,
-    pub y: u16,
-    pub width: u16,
-    pub height: u16,
-}
+use crate::messages::{
+    ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE, ENCODING_QEMU_EXTENDED_KEY_EVENT,
+    ENCODING_RAW, PixelFormat,
+};
+use crate::outbox::MAX_RECTANGLE;
+use crate::update::{Header, push16, push32, write_header};
+#[cfg(verus_only)]
+use crate::update::{PixelLengths, be16, be32, body_ok, header_wire};
+use utsushi_fb::cursor::CursorImage;
+use utsushi_fb::frame::FrameRef;
+use utsushi_fb::pixel::{ValidPixelFormat, append_pixels};
+#[allow(unused_imports)]
+use utsushi_fb::rect::*;
+use vstd::prelude::*;
 
 /// The server's pixel format (P1 instruction 3.1): 32 bits per pixel, depth
 /// 24, little-endian, true colour, 255 for each maximum, shifts 16, 8, 0.
+#[verus_verify]
 pub const SERVER_PIXEL_FORMAT: PixelFormat = PixelFormat {
     bits_per_pixel: 32,
     depth: 24,
@@ -35,24 +44,77 @@ pub const SERVER_PIXEL_FORMAT: PixelFormat = PixelFormat {
     blue_shift: 0,
 };
 
-/// Appends a PIXEL_FORMAT (RFC 6143 §7.4): 16 bytes, flags as 0 or 1, zero
-/// padding.
-pub fn write_pixel_format(format: &PixelFormat, out: &mut Vec<u8>) {
+verus! {
+
+// ---- Statements ---------------------------------------------------------------
+
+pub open spec fn flag(b: bool) -> u8 {
+    if b { 1 } else { 0 }
+}
+
+/// A PIXEL_FORMAT (RFC 6143 §7.4): 16 bytes, flags as 0 or 1, zero padding.
+pub open spec fn pixel_format_wire(f: PixelFormat) -> Seq<u8> {
+    seq![f.bits_per_pixel, f.depth, flag(f.big_endian), flag(f.true_colour)] + be16(f.red_max)
+        + be16(f.green_max) + be16(f.blue_max) + seq![
+        f.red_shift,
+        f.green_shift,
+        f.blue_shift,
+        0u8,
+        0u8,
+        0u8,
+    ]
+}
+
+/// ServerInit (RFC 6143 §7.3.2).
+pub open spec fn server_init_wire(
+    width: u16,
+    height: u16,
+    format: PixelFormat,
+    name: Seq<u8>,
+) -> Seq<u8> {
+    be16(width) + be16(height) + pixel_format_wire(format) + be32(name.len() as u32) + name
+}
+
+/// ServerCutText (RFC 6143 §7.6.4); in an extended one, `length` is the negative
+/// of the length of `body`.
+pub open spec fn cut_text_wire(length: u32, body: Seq<u8>) -> Seq<u8> {
+    seq![3u8, 0u8, 0u8, 0u8] + be32(length) + body
+}
+
+/// U-2: `b` is the rectangle of this header, in a pixel format of these lengths.
+pub open spec fn rectangle_ok(h: Header, len: PixelLengths, b: Seq<u8>) -> bool {
+    &&& b.len() >= 12
+    &&& b.take(12) == header_wire(h)
+    &&& body_ok(h, len, b.skip(12))
+}
+
+// ---- Messages -----------------------------------------------------------------
+
+/// Appends a PIXEL_FORMAT.
+pub fn write_pixel_format(format: &PixelFormat, out: &mut Vec<u8>)
+    ensures
+        final(out)@ == old(out)@ + pixel_format_wire(*format),
+{
     out.push(format.bits_per_pixel);
     out.push(format.depth);
-    out.push(u8::from(format.big_endian));
-    out.push(u8::from(format.true_colour));
-    out.extend_from_slice(&format.red_max.to_be_bytes());
-    out.extend_from_slice(&format.green_max.to_be_bytes());
-    out.extend_from_slice(&format.blue_max.to_be_bytes());
+    out.push(if format.big_endian { 1 } else { 0 });
+    out.push(if format.true_colour { 1 } else { 0 });
+    push16(format.red_max, out);
+    push16(format.green_max, out);
+    push16(format.blue_max, out);
     out.push(format.red_shift);
     out.push(format.green_shift);
     out.push(format.blue_shift);
-    out.extend_from_slice(&[0, 0, 0]);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    proof {
+        assert(out@ =~= old(out)@ + pixel_format_wire(*format));
+    }
 }
 
-/// Appends ServerInit (RFC 6143 §7.3.2): frame size, pixel format, name. A
-/// name longer than `u32::MAX` bytes is cut to that length.
+/// Appends ServerInit: frame size, pixel format, name. A name longer than
+/// `u32::MAX` bytes is cut to that length.
 pub fn write_server_init(
     auth: &Authenticated,
     width: u16,
@@ -60,80 +122,87 @@ pub fn write_server_init(
     format: &PixelFormat,
     name: &[u8],
     out: &mut Vec<u8>,
-) {
+)
+    ensures
+        name@.len() <= u32::MAX ==> final(out)@ == old(out)@ + server_init_wire(
+            width,
+            height,
+            *format,
+            name@,
+        ),
+{
     let _ = auth;
-    let length = u32::try_from(name.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&width.to_be_bytes());
-    out.extend_from_slice(&height.to_be_bytes());
+    let length = if name.len() as u64 > u32::MAX as u64 { u32::MAX } else { name.len() as u32 };
+    push16(width, out);
+    push16(height, out);
     write_pixel_format(format, out);
-    out.extend_from_slice(&length.to_be_bytes());
+    push32(length, out);
     out.extend_from_slice(&name[..length as usize]);
+    proof {
+        if name@.len() <= u32::MAX {
+            assert(name@.subrange(0, length as int) =~= name@);
+            assert(out@ =~= old(out)@ + server_init_wire(width, height, *format, name@));
+        }
+    }
 }
 
-/// Appends the header of a FramebufferUpdate with `rectangles` rectangles.
-pub fn write_framebuffer_update(auth: &Authenticated, rectangles: u16, out: &mut Vec<u8>) {
+/// Appends ServerCutText with `text`: Latin-1 with LF.
+pub fn write_cut_text(auth: &Authenticated, text: &[u8], out: &mut Vec<u8>)
+    requires
+        text@.len() <= i32::MAX,
+    ensures
+        final(out)@ == old(out)@ + cut_text_wire(text@.len() as u32, text@),
+{
     let _ = auth;
+    write_cut(text.len() as u32, out);
+    out.extend_from_slice(text);
+    proof {
+        assert(out@ =~= old(out)@ + cut_text_wire(text@.len() as u32, text@));
+    }
+}
+
+/// The type, the padding and the length of a ServerCutText.
+fn write_cut(length: u32, out: &mut Vec<u8>)
+    ensures
+        final(out)@ == old(out)@ + cut_text_wire(length, Seq::empty()),
+{
+    out.push(3);
     out.push(0);
     out.push(0);
-    out.extend_from_slice(&rectangles.to_be_bytes());
-}
-
-/// Appends a rectangle header. The caller appends the data of the encoding:
-/// pixels for Raw, cursor pixels and mask for Cursor, nothing for DesktopSize
-/// and the QEMU Extended Key Event acknowledgement.
-pub fn write_rectangle_header(
-    auth: &Authenticated,
-    rect: Rectangle,
-    encoding: i32,
-    out: &mut Vec<u8>,
-) {
-    let _ = auth;
-    out.extend_from_slice(&rect.x.to_be_bytes());
-    out.extend_from_slice(&rect.y.to_be_bytes());
-    out.extend_from_slice(&rect.width.to_be_bytes());
-    out.extend_from_slice(&rect.height.to_be_bytes());
-    out.extend_from_slice(&encoding.to_be_bytes());
-}
-
-/// Appends a CopyRect rectangle: header and source position.
-pub fn write_copy_rect(
-    auth: &Authenticated,
-    rect: Rectangle,
-    src_x: u16,
-    src_y: u16,
-    out: &mut Vec<u8>,
-) {
-    write_rectangle_header(auth, rect, crate::messages::ENCODING_COPY_RECT, out);
-    out.extend_from_slice(&src_x.to_be_bytes());
-    out.extend_from_slice(&src_y.to_be_bytes());
-}
-
-/// Appends ServerCutText (RFC 6143 §7.6.4) with `text`: Latin-1, `?` for a
-/// character that it lacks. `text` has LF, and at most `MAX_TEXT` bytes.
-pub fn write_cut_text(auth: &Authenticated, text: &str, out: &mut Vec<u8>) {
-    let _ = auth;
-    out.extend_from_slice(&[3, 0, 0, 0]);
-    let at = out.len();
-    out.extend_from_slice(&[0; 4]);
-    out.extend(text.chars().map(|c| u8::try_from(c).unwrap_or(b'?')));
-    let length = (out.len() - at - 4) as u32;
-    out[at..at + 4].copy_from_slice(&length.to_be_bytes());
+    out.push(0);
+    push32(length, out);
+    proof {
+        assert(out@ =~= old(out)@ + cut_text_wire(length, Seq::empty()));
+    }
 }
 
 /// Appends an extended ServerCutText: a negative length, then `flags` and
 /// `body`.
-fn write_extended(auth: &Authenticated, flags: u32, body: &[u8], out: &mut Vec<u8>) {
+fn write_extended(auth: &Authenticated, flags: u32, body: &[u8], out: &mut Vec<u8>)
+    requires
+        body@.len() <= i32::MAX - 4,
+    ensures
+        final(out)@ == old(out)@ + cut_text_wire(
+            (0x1_0000_0000 - (4 + body@.len())) as u32,
+            be32(flags) + body@,
+        ),
+{
     let _ = auth;
-    out.extend_from_slice(&[3, 0, 0, 0]);
-    out.extend_from_slice(&(-(4 + body.len() as i32)).to_be_bytes());
-    out.extend_from_slice(&flags.to_be_bytes());
+    write_cut(u32::MAX - (body.len() as u32 + 3), out);
+    push32(flags, out);
     out.extend_from_slice(body);
+    proof {
+        assert(out@ =~= old(out)@ + cut_text_wire(
+            (0x1_0000_0000 - (4 + body@.len())) as u32,
+            be32(flags) + body@,
+        ));
+    }
 }
 
 /// Appends the server's *caps*: text only, and nothing of it unasked.
 pub fn write_clipboard_caps(auth: &Authenticated, out: &mut Vec<u8>) {
     let actions = ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
-    write_extended(auth, actions | FORMAT_TEXT, &[0; 4], out);
+    write_extended(auth, actions | FORMAT_TEXT, &[0, 0, 0, 0], out);
 }
 
 /// Appends a *request* for the client's text.
@@ -147,33 +216,174 @@ pub fn write_clipboard_notify(auth: &Authenticated, text: bool, out: &mut Vec<u8
     write_extended(auth, ACTION_NOTIFY | format, &[], out);
 }
 
-/// `text` as the extended messages have it: CR LF for LF, and a null. Its
-/// length is what [`crate::clipboard::Peer::changed`] asks for.
-pub fn extended_text(text: &str) -> Vec<u8> {
-    let mut long = Vec::with_capacity(text.len() + 1);
-    for b in text.bytes() {
-        if b == b'\n' {
-            long.push(b'\r');
-        }
-        long.push(b);
-    }
-    long.push(0);
-    long
+/// Appends a *provide* with a text that `zlib::pack_text` has packed.
+pub fn write_clipboard_provide(auth: &Authenticated, packed: &[u8], out: &mut Vec<u8>)
+    requires
+        packed@.len() <= i32::MAX - 4,
+{
+    write_extended(auth, ACTION_PROVIDE | FORMAT_TEXT, packed, out);
 }
 
-/// Appends a *provide* with the result of [`extended_text`].
-#[cfg(not(verus_only))]
-pub fn write_clipboard_provide(auth: &Authenticated, text: &[u8], out: &mut Vec<u8>) {
-    let mut raw = (text.len() as u32).to_be_bytes().to_vec();
-    raw.extend_from_slice(text);
-    let packed = crate::zlib::pack(&raw);
-    write_extended(auth, ACTION_PROVIDE | FORMAT_TEXT, &packed, out);
+// ---- Rectangles ---------------------------------------------------------------
+
+/// A rectangle without a body: DesktopSize, the QEMU Extended Key Event
+/// acknowledgement, or an empty Cursor, which hides the pointer. `None` for
+/// any other.
+pub fn bare_rectangle(h: Header) -> (r: Option<Vec<u8>>)
+    ensures
+        r is Some <==> h.encoding == ENCODING_DESKTOP_SIZE || h.encoding
+            == ENCODING_QEMU_EXTENDED_KEY_EVENT || (h.encoding == ENCODING_CURSOR && h.width == 0
+            && h.height == 0),
+        r matches Some(b) ==> forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@),
+{
+    if h.encoding == ENCODING_DESKTOP_SIZE || h.encoding == ENCODING_QEMU_EXTENDED_KEY_EVENT || (
+    h.encoding == ENCODING_CURSOR && h.width == 0 && h.height == 0) {
+        let mut out = Vec::new();
+        write_header(h, &mut out);
+        proof {
+            assert(out@ =~= header_wire(h));
+            assert(out@.take(12) =~= header_wire(h));
+            assert(out@.skip(12).len() == 0);
+            assert forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, out@) by {
+                assert(0 * 0 * len.pixel == 0) by (nonlinear_arith);
+            }
+        }
+        Some(out)
+    } else {
+        None
+    }
 }
+
+/// A CopyRect rectangle: its body is the place that the pixels come from.
+/// `None` if the header is of another encoding.
+pub fn copy_rectangle(h: Header, src_x: u16, src_y: u16) -> (r: Option<Vec<u8>>)
+    ensures
+        r is Some <==> h.encoding == ENCODING_COPY_RECT,
+        r matches Some(b) ==> {
+            &&& b@ == header_wire(h) + be16(src_x) + be16(src_y)
+            &&& forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@)
+        },
+{
+    if h.encoding != ENCODING_COPY_RECT {
+        return None;
+    }
+    let mut out = Vec::new();
+    write_header(h, &mut out);
+    push16(src_x, &mut out);
+    push16(src_y, &mut out);
+    proof {
+        assert(out@ =~= header_wire(h) + be16(src_x) + be16(src_y));
+        assert(out@.take(12) =~= header_wire(h));
+        assert(out@.skip(12).len() == 4);
+    }
+    Some(out)
+}
+
+/// A Cursor rectangle: the pixels in the client's format, whose pixels have
+/// `pixel` bytes, and the mask. `None` if the header or the image does not fit.
+// `vstd` does not specify `div_ceil`.
+#[allow(clippy::manual_div_ceil)]
+pub fn cursor_rectangle(h: Header, image: &CursorImage, pixel: u8) -> (r: Option<Vec<u8>>)
+    ensures
+        r matches Some(b) ==> forall|len: PixelLengths|
+            len.pixel == pixel ==> #[trigger] rectangle_ok(h, len, b@),
+{
+    let (w, n) = (h.width as u64, h.height as u64);
+    proof {
+        assert(0 <= w * n <= 65_535 * 65_535) by (nonlinear_arith)
+            requires
+                w <= 65_535,
+                n <= 65_535,
+        ;
+        assert(0 <= w * n * pixel <= 65_535 * 65_535 * 255) by (nonlinear_arith)
+            requires
+                0 <= w * n <= 65_535 * 65_535,
+                pixel <= 255,
+        ;
+        assert(0 <= (w + 7) / 8 * n <= 8_192 * 65_535) by (nonlinear_arith)
+            requires
+                (w + 7) / 8 <= 8_192,
+                n <= 65_535,
+        ;
+    }
+    if h.encoding != ENCODING_CURSOR || image.pixels.len() as u64 != w * n * pixel as u64
+        || image.mask.len() as u64 != (w + 7) / 8 * n {
+        return None;
+    }
+    let mut out = Vec::new();
+    write_header(h, &mut out);
+    out.extend_from_slice(image.pixels.as_slice());
+    out.extend_from_slice(image.mask.as_slice());
+    proof {
+        assert(out@ =~= header_wire(h) + image.pixels@ + image.mask@);
+        assert(out@.take(12) =~= header_wire(h));
+        assert(out@.skip(12).len() == image.pixels@.len() + image.mask@.len());
+    }
+    Some(out)
+}
+
+/// A Raw rectangle: the pixels of `r` in the client's format. `None` if the
+/// header is not one of Raw with the size of `r`, if `r` is not inside the
+/// frame, or if it is longer than [`MAX_RECTANGLE`].
+pub fn raw_rectangle(
+    h: Header,
+    frame: &FrameRef<'_>,
+    r: Rect,
+    format: &ValidPixelFormat,
+) -> (o: Option<Vec<u8>>)
+    ensures
+        o matches Some(b) ==> {
+            &&& b@.len() <= MAX_RECTANGLE
+            &&& forall|len: PixelLengths|
+                len.pixel == format.format_spec().bits_per_pixel / 8 ==> #[trigger] rectangle_ok(
+                    h,
+                    len,
+                    b@,
+                )
+        },
+{
+    let size = frame.size();
+    if h.encoding != ENCODING_RAW || h.width as u32 != r.w || h.height as u32 != r.h || r.right()
+        > size.width as u64 || r.bottom() > size.height as u64 {
+        return None;
+    }
+    let pixel = format.bytes_per_pixel() as u64;
+    proof {
+        assert(0 <= r.w * r.h <= 65_535 * 65_535) by (nonlinear_arith)
+            requires
+                r.w <= 65_535,
+                r.h <= 65_535,
+        ;
+        assert(0 <= r.w * r.h * pixel <= 65_535 * 65_535 * 31) by (nonlinear_arith)
+            requires
+                0 <= r.w * r.h <= 65_535 * 65_535,
+                pixel <= 31,
+        ;
+    }
+    let bytes = r.w as u64 * r.h as u64 * pixel;
+    if bytes > (MAX_RECTANGLE - 12) as u64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(12 + bytes as usize);
+    write_header(h, &mut out);
+    let ghost head = out@;
+    append_pixels(frame, r, format, &mut out);
+    proof {
+        assert(head =~= header_wire(h));
+        assert(out@.take(12) =~= head);
+        assert(r.w * 0 == 0 && 0 * r.h == 0);
+        assert(out@.len() == 12 + bytes);
+    }
+    Some(out)
+}
+
+} // verus!
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::handshake::tests::authenticated;
+    use crate::zlib::pack_text;
 
     #[test]
     fn server_init() {
@@ -195,32 +405,48 @@ mod tests {
     }
 
     #[test]
-    fn framebuffer_update() {
-        let auth = authenticated();
-        let mut out = Vec::new();
-        write_framebuffer_update(&auth, 2, &mut out);
-        let rect = Rectangle {
+    fn rectangles() {
+        let header = |encoding| Header {
             x: 1,
             y: 2,
-            width: 3,
-            height: 4,
+            width: 1,
+            height: 2,
+            encoding,
         };
-        write_rectangle_header(&auth, rect, crate::messages::ENCODING_CURSOR, &mut out);
-        write_copy_rect(&auth, rect, 0x0102, 0x0304, &mut out);
-        assert_eq!(
-            out,
-            [
-                0, 0, 0, 2, // header
-                0, 1, 0, 2, 0, 3, 0, 4, 0xff, 0xff, 0xff, 0x11, // Cursor
-                0, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 1, 1, 2, 3, 4, // CopyRect
-            ]
-        );
+        let copy = copy_rectangle(header(ENCODING_COPY_RECT), 0x0102, 0x0304).unwrap();
+        assert_eq!(copy, [0, 1, 0, 2, 0, 1, 0, 2, 0, 0, 0, 1, 1, 2, 3, 4]);
+        let size = bare_rectangle(header(ENCODING_DESKTOP_SIZE)).unwrap();
+        assert_eq!(size, [0, 1, 0, 2, 0, 1, 0, 2, 0xff, 0xff, 0xff, 0x21]);
+        // Only an empty one hides the pointer.
+        assert_eq!(bare_rectangle(header(ENCODING_CURSOR)), None);
+
+        let f = SERVER_PIXEL_FORMAT;
+        let format = utsushi_fb::pixel::PixelFormat {
+            bits_per_pixel: f.bits_per_pixel,
+            depth: f.depth,
+            big_endian: f.big_endian,
+            true_colour: f.true_colour,
+            red_max: f.red_max,
+            green_max: f.green_max,
+            blue_max: f.blue_max,
+            red_shift: f.red_shift,
+            green_shift: f.green_shift,
+            blue_shift: f.blue_shift,
+        };
+        let format = format.validate().unwrap();
+        let pixels: Vec<u8> = (1..=16).collect();
+        let frame = FrameRef::new(&pixels, FrameSize::new(2, 2), 8).unwrap();
+        let part = Rect::new(1, 0, 1, 2);
+        let raw = raw_rectangle(header(ENCODING_RAW), &frame, part, &format).unwrap();
+        assert_eq!(raw[12..], [5, 6, 7, 0, 13, 14, 15, 0]);
+        let outside = Rect::new(2, 0, 1, 2);
+        assert!(raw_rectangle(header(ENCODING_RAW), &frame, outside, &format).is_none());
     }
 
     #[test]
     fn plain_cut_text() {
         let mut out = Vec::new();
-        write_cut_text(&authenticated(), "é\nあ", &mut out);
+        write_cut_text(&authenticated(), &[0xE9, b'\n', b'?'], &mut out);
         assert_eq!(out, [3, 0, 0, 0, 0, 0, 0, 3, 0xE9, b'\n', b'?']);
     }
 
@@ -244,10 +470,8 @@ mod tests {
 
         // A *provide* reads back as the text it was made of.
         let text = "一行目\n二行目";
-        let long = extended_text(text);
-        assert_eq!(long, "一行目\r\n二行目\0".as_bytes());
         out.clear();
-        write_clipboard_provide(&auth, &long, &mut out);
+        write_clipboard_provide(&auth, &pack_text(text), &mut out);
         assert_eq!(out[8..12], (ACTION_PROVIDE | FORMAT_TEXT).to_be_bytes());
         let mut zlib = crate::zlib::Zlib::new(&out[12..]);
         let back = crate::clipboard::unpack_text(&mut zlib);

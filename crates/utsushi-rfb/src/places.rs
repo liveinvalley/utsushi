@@ -1,16 +1,16 @@
-//! P-1 to P-4: who gets a place on a listener.
+//! Q-1 to Q-4: who gets a place on a listener.
 //!
 //! A listener has `max_clients` places for clients that have authenticated, and
 //! next to them [`PENDING`] places for connections that have not yet. Nothing
 //! here waits, reads a clock or touches a socket: the server tells what
 //! happened, and is told whom to let in and whom to close.
 //!
-//! - P-1: a connection that has not authenticated never takes or frees a place
+//! - Q-1: a connection that has not authenticated never takes or frees a place
 //!   of a client.
-//! - P-2: while a place for a client is free, a new connection is let in.
-//! - P-3: at most [`PENDING`] connections are pending, and at most
+//! - Q-2: while a place for a client is free, a new connection is let in.
+//! - Q-3: at most [`PENDING`] connections are pending, and at most
 //!   [`PENDING_PER_SOURCE`] of one source that is not trusted.
-//! - P-4: a pending connection is closed for a new one only if it is the oldest
+//! - Q-4: a pending connection is closed for a new one only if it is the oldest
 //!   of the new one's source, which has [`PENDING_PER_SOURCE`] pending, or the
 //!   oldest of all, which are [`PENDING`].
 //!
@@ -112,7 +112,7 @@ pub open spec fn is_pending(s: Seq<Pending>, id: u64) -> bool {
     exists|at: int| 0 <= at < s.len() && (#[trigger] s[at]).id == id
 }
 
-/// P-4: the only reasons to close `s[at]` for a new connection of `group`.
+/// Q-4: the only reasons to close `s[at]` for a new connection of `group`.
 pub open spec fn makes_room(s: Seq<Pending>, group: Option<u128>, at: int) -> bool {
     ||| group is Some && count(s, group->0) >= PENDING_PER_SOURCE && oldest_of(s, group->0, at)
     ||| {
@@ -133,9 +133,9 @@ pub open spec fn places_step(a: PlacesView, call: PlacesCall, b: PlacesView) -> 
     &&& match call {
         PlacesCall::Arrive { id, group, answer } => {
             let new = Pending { id, group };
-            // P-1
+            // Q-1
             &&& b.clients == a.clients
-            // P-2
+            // Q-2
             &&& answer is Refused <==> a.clients >= a.max_clients
             &&& match answer {
                 Arrival::Refused => b.pending == a.pending,
@@ -144,7 +144,7 @@ pub open spec fn places_step(a: PlacesView, call: PlacesCall, b: PlacesView) -> 
                     &&& a.pending.len() < PENDING
                     &&& group is Some ==> count(a.pending, group->0) < PENDING_PER_SOURCE
                 },
-                // P-4
+                // Q-4
                 Arrival::Admitted { evicted: Some(e) } => exists|at: int|
                     {
                         &&& 0 <= at < a.pending.len()
@@ -164,7 +164,7 @@ pub open spec fn places_step(a: PlacesView, call: PlacesCall, b: PlacesView) -> 
             }
         },
         PlacesCall::PendingLeft { id } => {
-            // P-1
+            // Q-1
             &&& b.clients == a.clients
             &&& without(a.pending, id, b.pending)
         },
@@ -179,7 +179,7 @@ pub open spec fn places_step(a: PlacesView, call: PlacesCall, b: PlacesView) -> 
     }
 }
 
-/// P-3, and that the clients have places.
+/// Q-3, and that the clients have places.
 pub open spec fn within_limits(v: PlacesView) -> bool {
     &&& v.clients <= v.max_clients
     &&& v.pending.len() <= PENDING
@@ -197,7 +197,7 @@ pub open spec fn of_pending(call: PlacesCall) -> bool {
     call is Arrive || call is PendingLeft
 }
 
-/// P-1: whatever connections that have not authenticated do, the clients are the
+/// Q-1: whatever connections that have not authenticated do, the clients are the
 /// same ones.
 pub proof fn p1_clients_keep_their_places(states: Seq<PlacesView>, calls: Seq<PlacesCall>, k: int)
     requires
@@ -216,7 +216,7 @@ pub proof fn p1_clients_keep_their_places(states: Seq<PlacesView>, calls: Seq<Pl
     }
 }
 
-/// P-2: while a place for a client is free, a new connection is let in.
+/// Q-2: while a place for a client is free, a new connection is let in.
 pub proof fn p2_a_new_connection_is_let_in(a: PlacesView, call: PlacesCall, b: PlacesView)
     requires
         places_step(a, call, b),
@@ -227,7 +227,7 @@ pub proof fn p2_a_new_connection_is_let_in(a: PlacesView, call: PlacesCall, b: P
 {
 }
 
-/// P-3: the limits hold after every call.
+/// Q-3: the limits hold after every call.
 pub proof fn p3_limits(states: Seq<PlacesView>, calls: Seq<PlacesCall>, k: int)
     requires
         places_run(states, calls),
@@ -244,9 +244,9 @@ pub proof fn p3_limits(states: Seq<PlacesView>, calls: Seq<PlacesCall>, k: int)
     }
 }
 
-/// P-4: a pending connection is closed for a new one only if it is the oldest of
+/// Q-4: a pending connection is closed for a new one only if it is the oldest of
 /// the new one's source, of which as many as may be are pending, or the oldest of
-/// all, with every place taken. With P-3: the newer ones of its source are
+/// all, with every place taken. With Q-3: the newer ones of its source are
 /// `PENDING_PER_SOURCE - 1`, or the newer ones of all are `PENDING - 1`, of which
 /// no source that is not trusted has more than `PENDING_PER_SOURCE`.
 pub proof fn p4_closed_only_to_make_room(a: PlacesView, call: PlacesCall, b: PlacesView, e: u64)

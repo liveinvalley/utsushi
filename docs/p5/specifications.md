@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5), for the Owner's approval with the second pull request of stage 1.
+Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -10,12 +10,13 @@ This document maps each property of the [P5 instruction](../instructions/p5.md) 
 
 As in the [P3 specifications](../p3/specifications.md) §1: public types and signatures, `requires` and `ensures`, every `open spec fn`, the statements of lemmas, the constants, and every method of a trait. Not fixed: bodies, proofs, private fields, `closed spec fn` bodies.
 
-The new text stands beside the code of today. Nothing in the product uses it yet.
+The new text stood beside the code of stage 1. The product uses it from the stage that the table names.
 
 | Module | Holds | Bodies and proofs in |
 |---|---|---|
 | `utsushi-rfb/src/update.rs` | U-1, U-2 | Here; in use from stage 2 |
 | `utsushi-rfb/src/outbox.rs` | U-3, U-4 | Here (the trial of §10); in use from stage 2 |
+| `utsushi-rfb/src/server.rs` | U-2 for the rectangles without compression; the other messages | Stage 2 |
 | `utsushi-rfb/src/packing.rs` | The packing trait; U-4, the packer's half | Here; zlib behind it in stage 3 |
 | `utsushi-fb/src/encoding.rs` | E-3 | Here; in use from stage 3 |
 | `utsushi-fb/src/wire.rs` | PIXEL, CPIXEL and TPIXEL | Definitions only |
@@ -32,7 +33,7 @@ The new text stands beside the code of today. Nothing in the product uses it yet
 
 ### 1.1 Beyond the instruction
 
-The formal text needed answers that the instruction does not give. **These are approved with this document:**
+The formal text needed answers that the instruction does not give. **These were approved with this document:**
 
 | # | Point | Where |
 |---|---|---|
@@ -148,7 +149,7 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
 
 `body_ok` says for each encoding what has to follow its header. For ZRLE that is a length and as many bytes; for Tight what the control byte, the filter and the palette ask for (`tight_ok`).
 
-Which body is given to which header is a matter of the code that puts them together, in `utsushi`, which Verus does not see. `Streams::zrle` builds the whole rectangle from the header, and its `ensures` say `body_ok`. `Streams::tight` says it of its data (`tight_data_ok`); that the first bytes fit the data is E-2. Stage 2 adds the same for the others when `server.rs` leaves the allowlist.
+Which body is given to which header is a matter of the code that puts them together, in `utsushi`, which Verus does not see. `Streams::zrle` builds the whole rectangle from the header, and its `ensures` say `body_ok`. `Streams::tight` says it of its data (`tight_data_ok`); that the first bytes fit the data is E-2. For the others, `server.rs` does the same since stage 2: `bare_rectangle`, `copy_rectangle`, `cursor_rectangle` and `raw_rectangle` build the whole rectangle, and their `ensures` say `rectangle_ok`: the header, and a body for which `body_ok` holds. They give `None` if header and body do not fit, and the connection ends.
 
 ### 4.3 U-3 and U-4
 
@@ -308,7 +309,7 @@ S and V are the locks of the two hubs.
 | Id | Formal text |
 |---|---|
 | U-1 | `Running::begin`, `next_header` |
-| U-2 | `body_ok`, `tight_ok`; `Streams::zrle`, `Streams::tight`; `tight::write_length` |
+| U-2 | `body_ok`, `tight_ok`; `rectangle_ok` and the four functions of `server.rs`; `Streams::zrle`, `Streams::tight`; `tight::write_length` |
 | U-3 | `Outbox::bounded`; `Stream::pack` |
 | U-4 | `Pack`; `Stream::pack`; `Streams::went_on`; `Outbox::in_order` |
 | E-1 | `zrle::encode`, `zrle::reads`, `cpixel_wire` |

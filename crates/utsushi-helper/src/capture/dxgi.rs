@@ -11,6 +11,7 @@ use utsushi_os::helper::capture::{
     Capture, CaptureError, DuplicationOs, FrameInfo, Picture, RawMove, RawRect,
 };
 use utsushi_os::helper::outputs::Rotation;
+use utsushi_os::helper::spare::Spare;
 use utsushi_os::service::os::OsError;
 use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -215,9 +216,9 @@ impl Duplication {
     }
 
     /// Waits up to `timeout_ms` for the next frame; empty if nothing changed.
-    /// After an error the duplication is dropped.
-    pub fn next(&mut self, timeout_ms: u32) -> Res<Captured> {
-        let result = self.capture.next(timeout_ms);
+    /// After an error the duplication is dropped. See [`Capture::next`] for `spare`.
+    pub fn next(&mut self, timeout_ms: u32, spare: &mut Spare) -> Res<Captured> {
+        let result = self.capture.next(timeout_ms, spare);
         let os = self.capture.os();
         match result {
             Ok(picture) => Ok(Captured {

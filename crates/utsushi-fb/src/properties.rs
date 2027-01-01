@@ -228,6 +228,41 @@ proptest! {
         prop_assert_eq!(out, expected);
     }
 
+    /// The same for the format of the frames themselves, whose rows are copied. The
+    /// strategy above hardly ever gives it.
+    #[test]
+    fn f5_rows_that_are_copied_match_reference(
+        (size, stride, pixels) in any_frame(),
+        rect in any_rect(20),
+    ) {
+        let format = PixelFormat {
+            bits_per_pixel: 32,
+            depth: 24,
+            big_endian: false,
+            true_colour: true,
+            red_max: 255,
+            green_max: 255,
+            blue_max: 255,
+            red_shift: 16,
+            green_shift: 8,
+            blue_shift: 0,
+        };
+        let valid = format.validate().expect("valid");
+        let frame = FrameRef::new(&pixels, size, stride).expect("any_frame generates complete frames");
+        let mut out = vec![9];
+        convert(&frame, rect, &valid, &mut out);
+        let mut expected = vec![9];
+        for y in 0..size.height {
+            for x in 0..size.width {
+                if covers(&rect, x, y) {
+                    let i = y as usize * stride + 4 * x as usize;
+                    expected.extend(reference_pixel(&pixels[i..i + 4], &format));
+                }
+            }
+        }
+        prop_assert_eq!(out, expected);
+    }
+
     /// The acceptance rule of `validate`, on formats near its edges.
     #[test]
     fn f5_validate_follows_the_rule(format in any_format()) {
