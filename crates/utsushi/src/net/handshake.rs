@@ -18,7 +18,7 @@ use utsushi_rfb::handshake::x509plain::{
 use utsushi_rfb::handshake::{Authenticated, Handshake, MAX_HANDSHAKE_INPUT, Status};
 
 use super::security::X509Plain;
-use super::server::{LOGIN_TIMEOUT, OPENING_TIMEOUT, Shared, source_of};
+use super::server::{LOGIN_TIMEOUT, OPENING_TIMEOUT, Shared};
 
 /// How long the end of a TLS connection may take.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -54,7 +54,7 @@ pub(crate) async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     ip: IpAddr,
 ) -> io::Result<Option<Passed>> {
-    let source = source_of(ip);
+    let source = shared.source(ip);
     let mut challenge = [0u8; 16];
     getrandom::fill(&mut challenge).map_err(io::Error::other)?;
     let (mut handshake, version) = Handshake::new(password, challenge);
@@ -154,7 +154,7 @@ pub(crate) async fn run_x509plain<S: AsyncRead + AsyncWrite + Unpin>(
             return Ok(None);
         }
     };
-    match log_in(shared, security, &mut stream, start, source_of(ip)).await? {
+    match log_in(shared, security, &mut stream, start, shared.source(ip)).await? {
         Some(passed) => Ok(Some((stream, passed))),
         None => {
             // The client is owed the end of TLS, but not our time.
@@ -332,7 +332,7 @@ mod tests {
         };
         let (result, ()) = tokio::join!(run(&shared, b"secret12", &mut server, ip), guess);
         assert!(result.is_err(), "the answer was not sent");
-        let (entered, _) = shared.enter(source_of(ip));
+        let (entered, _) = shared.enter(shared.source(ip));
         assert!(matches!(entered, Entered::NotBefore(_)), "{entered:?}");
     }
 
@@ -394,6 +394,27 @@ mod tests {
         assert_eq!(after, Duration::from_secs(20) + LOGIN_TIMEOUT);
     }
 
+    /// The security test A2: every address of `127.0.0.0/8`, and of an IPv6
+    /// `/64`, was a source of its own, with its own first guess without a delay.
+    #[test]
+    fn the_addresses_of_one_machine_are_one_source() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut config = ServerConfig::new(vnc());
+        config.trusted_sources = vec![ip("127.0.0.1"), ip("192.0.2.7"), ip("2001:db8::")];
+        let shared = Shared::new(config, Arc::new(Nowhere));
+        let same = |a: &str, b: &str| shared.source(ip(a)) == shared.source(ip(b));
+        assert!(same("127.0.0.2", "127.200.0.9"));
+        assert!(same("127.0.0.2", "::ffff:127.3.3.3"));
+        assert!(same("2001:db8:0:1::5", "2001:db8:0:1:9:9:9:9"));
+        assert!(!same("2001:db8:0:1::5", "2001:db8:0:2::5"));
+        assert!(!same("198.51.100.1", "198.51.100.2"));
+        // A trusted address is trusted alone, also if it names its group.
+        assert!(!same("127.0.0.1", "127.0.0.2"));
+        assert!(!same("2001:db8::", "2001:db8::1"));
+        assert!(same("2001:db8::1", "2001:db8::2"));
+        assert!(same("192.0.2.7", "::ffff:192.0.2.7"));
+    }
+
     /// While one connection may guess, no other of its source gets a turn. One
     /// that leaves without a guess gives its turn back and costs no delay.
     #[tokio::test]
@@ -408,13 +429,13 @@ mod tests {
             client.write_all(b"RFB 003.008\n").await.unwrap();
             let mut types = [0u8; 2];
             client.read_exact(&mut types).await.unwrap();
-            let (entered, _) = shared.enter(source_of(ip));
+            let (entered, _) = shared.enter(shared.source(ip));
             assert!(matches!(entered, Entered::Busy), "{entered:?}");
             drop(client);
         };
         let (result, ()) = tokio::join!(run(&shared, b"secret12", &mut server, ip), looks);
         assert!(matches!(result, Ok(None)));
-        let (entered, _) = shared.enter(source_of(ip));
+        let (entered, _) = shared.enter(shared.source(ip));
         assert!(matches!(entered, Entered::Turn(_)), "{entered:?}");
     }
 }

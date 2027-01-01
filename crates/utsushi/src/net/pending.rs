@@ -49,6 +49,21 @@ pub fn group_of(ip: IpAddr) -> u128 {
     }
 }
 
+/// Another key for the group of an address, which is an address of the group
+/// too: its last one. For when [`group_of`] gives a trusted address, which must
+/// not stand for the others.
+pub fn last_of_group(ip: IpAddr) -> u128 {
+    let group = group_of(ip);
+    if group == key_of(Ipv4Addr::LOCALHOST.into()) {
+        key_of(Ipv4Addr::new(127, 255, 255, 255).into())
+    } else if group == key_of(ip) {
+        // An IPv4 address is a group by itself.
+        group
+    } else {
+        group | u128::from(u64::MAX)
+    }
+}
+
 /// An address as a number. IPv4 is mapped into IPv6, so that an address is the
 /// same whichever way it is written.
 fn key_of(ip: IpAddr) -> u128 {

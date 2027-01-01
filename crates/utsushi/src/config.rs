@@ -139,6 +139,12 @@ pub fn warnings(listeners: &[Listener]) -> Vec<String> {
         let Security::Vnc { password } = &l.security else {
             continue;
         };
+        if password.len() < 8 {
+            warnings.push(format!(
+                "listener {:?}: the password is shorter than 8 bytes: it can be found by trying (design §13)",
+                l.name
+            ));
+        }
         if password.len() > 8 {
             warnings.push(format!(
                 "listener {:?}: the password is longer than 8 bytes; VNC authentication uses only the first 8",
@@ -586,10 +592,12 @@ mod tests {
             [Selector::RdpActive, Selector::RdpSignin, Selector::Console]
         );
         let w = warnings(&[l]);
-        assert_eq!(w.len(), 2, "{w:?}");
+        // And one for the password of the tests, which is short.
+        assert_eq!(w.len(), 3, "{w:?}");
         assert!(w[0].starts_with(r#"listener "operate": "rdp:active" is in select"#));
         assert!(w[1].starts_with(r#"listener "operate": "rdp:signin" is in select"#));
-        assert!(warnings(&[listener("select = ['rdp:user=alice', 'console']")]).is_empty());
+        let w = warnings(&[listener("select = ['rdp:user=alice', 'console']")]);
+        assert!(!w.iter().any(|w| w.contains("select")), "{w:?}");
         listener("trust_all_rdp_users = false\ntrust_all_rdp_clients = false");
 
         let of = |extra: &str| error(&format!("[[listener]]\n{REQUIRED}{extra}"));
@@ -922,15 +930,22 @@ mod tests {
         long.security = Security::Vnc {
             password: b"123456789".to_vec(),
         };
-        let mut open = listener("");
+        let mut open = quiet.clone();
         open.name = "open".into();
         open.bind = "0.0.0.0:5901".parse().unwrap();
+        let mut short = quiet.clone();
+        short.name = "short".into();
+        short.security = Security::Vnc {
+            password: b"1234567".to_vec(),
+        };
         assert!(warnings(&[quiet.clone()]).is_empty());
-        let w = warnings(&[quiet, long, open]);
-        assert_eq!(w.len(), 2);
+        let w = warnings(&[quiet, long, open, short]);
+        assert_eq!(w.len(), 3);
         assert!(w[0].starts_with("listener \"long\": the password is longer"));
         assert!(w[1].starts_with("listener \"open\": listening on a non-loopback"));
+        assert!(w[2].starts_with("listener \"short\": the password is shorter"));
         assert!(!w[1].contains("0.0.0.0") && !w[0].contains("123456789"));
+        assert!(!w[2].contains("1234567"));
     }
 
     #[test]
