@@ -6,7 +6,7 @@ Date: 2027-01-01. Branch: `p5/stage-3-zrle`. Role: Implementer.
 
 Exit criterion: `scripts/verify.sh` and the tests pass in the container and in CI, and both Windows jobs are green. All passes in the container ([below](#checks)); CI runs on the pull request.
 
-**Open: whether the target of the instruction, §0, is met.** It is set for platform C, and C has not been measured with this build: starting it costs money and needs the Owner's approval. The stage is finished only with that measurement.
+**The target of the instruction, §0, is met for text that scrolls and for windows**, with ZRLE, on C with a graphics card: 28.7 and 30.6 updates a second over 10 s, where 25 count as met. A full screen with a wallpaper (`full`) reaches 15, and does not meet it. [Below](#measured-on-platform-c).
 
 ## Done
 
@@ -23,9 +23,36 @@ Exit criterion: `scripts/verify.sh` and the tests pass in the container and in C
 - **The rule for JPEG (`is_picture`) is written already**, which was planned for stage 5. `pieces` calls it, and Verus proves the module only as a whole. Nothing in the product uses it yet.
 - As the specifications say (§3.2), the two run-length kinds are left out.
 
+## Measured on platform C
+
+`g4dn.xlarge`, console 1920×1080, every pixel changes 60 times a second, client on a second machine in the same network. All output: [results/C/zrle.md](results/C/zrle.md).
+
+| | `text` | `desktop` | `full` | `video` | `text` with Raw |
+|---|---|---|---|---|---|
+| **Updates a second** | **28.7** | **30.6** | 15.3 | 9.7 | 45.0 |
+| The same, client asks ahead | 29.6 | 32.4 | – | – | – |
+| Client on the same machine | 20.6 and 22.6 | 25.8 | 13.0 | 9.0 | 51.8 |
+| Mbit/s | 121 | 112 | 218 | 394 | 2,984 |
+| Encoding one update, client on the same machine, median | 37 to 39 ms | 32 ms | 68 ms | 103 ms | 7 ms |
+| Encoding alone, nothing else running | 25.6 ms | 21.6 ms | 48.2 ms | 74.6 ms | – |
+| The trial of stage 1, alone | 21.8 ms | 17.0 ms | 48.5 ms | 77.2 ms | – |
+
+`text` and `desktop` with ZRLE ran for 10 s, the others for 8 s on the second machine; all with the client on the same machine for 10 s.
+
+- **The margin is small**, 3.7 updates a second for `text`. Encoding is the limit: the capture delivers more, and the network had room.
+- **On the same machine the client takes processor time away from the encoder**: unpacking and drawing `text` takes it 18 ms for each update. That is why `text` stays below 25 there. The target speaks of the local network.
+- **Under load encoding takes about half as long again** as alone. The four processors are probably two cores with two threads each, which capture, desktop and encoder share; that was not looked into.
+- **The gain of stage 2, with Raw:** 45 updates a second instead of 18.2 on the second machine, 51.8 instead of 19.6 on the same one. The helper reads a picture in 4 to 5 ms instead of 17, so keeping the memory (specifications §7) does what it was meant to do.
+- **Raw is faster than ZRLE where the network carries 3 Gbit/s.** On 1 Gbit/s it has no more than 15 updates a second.
+- No picture differed from its reference. That was checked with the client on the same machine, in all six runs.
+
+**`full` stops at 15**, where stage 1 expected about 20. Two things can change that, neither part of this stage: packing pieces apart on two threads (specifications §4.5, needs an approval), and JPEG for the wallpaper (stage 5), for clients that take it.
+
+Costs: the stack ran for about 16 minutes, below 1 USD. Afterwards: back to `t3.medium`, configuration, display adapter and log level as before, both instances stopped.
+
 ## Measured in the devcontainer
 
-arm64, 8 cores, release build. These figures do not say what C does: in stage 1 encoding took about twice as long there.
+arm64, 8 cores, release build. The processor of C takes about twice as long.
 
 **Encoding alone**, 1920×1080, every pixel, level 1, one thread, median of 31 (`rfb-measure bench`). The trial is that of stage 1:
 
@@ -84,5 +111,5 @@ In the devcontainer, on the code of this pull request:
 
 ## Next
 
-1. **Measure on C with a graphics card**: `text`, `desktop`, `full` and `video` with ZRLE at 1920×1080, and Raw beside it. The target is 25 updates a second or more with screen content. If it is missed, the next step is to pack pieces apart on two threads (specifications §4.5), which needs an approval of its own.
+1. **Recommended: go on without packing pieces apart.** The target is met, and it would take one more of the four processors of C for each client that gets a picture. Stage 5 measures again with Tight and JPEG.
 2. Stage 4, Views.
