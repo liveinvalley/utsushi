@@ -41,9 +41,9 @@ windows = { version = "=0.101.0", features = [
 ] }
 
 [dev-dependencies]
-# Another zlib than the product's: the test client unpacks with it (P5
+# Another zlib than the one that packs in the product: the test client unpacks with it (P5
 # instruction §4.4).
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The certificates of the X509Plain tests.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
