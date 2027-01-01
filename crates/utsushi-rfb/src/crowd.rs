@@ -312,13 +312,16 @@ impl Crowd {
     }
 }
 
-} // verus!
-
 impl Default for Crowd {
-    fn default() -> Self {
+    fn default() -> (r: Self)
+        ensures
+            r.wf(),
+    {
         Self::new()
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {
