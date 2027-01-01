@@ -672,7 +672,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 1. ZRLE first, then Tight.
 2. Of the two, a connection uses the one that comes first in the client's list. No rule names a client, and there is no setting.
 3. Tight uses JPEG only for parts with many colours, and only if the client gave a quality level.
-4. zlib stays `miniz_oxide`, at a low level.
+4. zlib stays `miniz_oxide`, at a low level. *Replaced for the encodings by [ADR-026](#adr-026-zlib-rs-packs-the-encodings).*
 5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
 6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
@@ -684,7 +684,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 |---|---|
 | ZRLE only | Less code and no new licence, but video stays out of reach for every client |
 | Tight without JPEG | For screen content it is close to ZRLE, so it would add little |
-| `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib |
+| `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib. Measured again with the pieces of P5 and taken: ADR-026 |
 | `libjpeg-turbo-rs` for `jpeg-encoder` | Four times as fast ([measured](p4/stage-7-report.md#jpeg-encoders)), but young, and with much `unsafe` code in a service that runs as SYSTEM. It is the first to look at if JPEG turns out too slow |
 | libjpeg-turbo, in C | As fast, but C code in the same service |
 | The server chooses, whatever the order | It would be a guess about the client |
@@ -764,3 +764,43 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
 | The tiles on one thread, zlib on another | At most 14% less time on C, where two threads that each do both take about 40% less ([measured](p5/specifications.md#45-sending-while-encoding-and-more-threads)) |
 | Two encodings at once | Three give 13 to 22% more updates on C and cost other connections nothing in all; their slowest updates take longer |
 | ZRLE with history for small updates, and alone for large ones | A packer cannot go on after data that it has not seen: the client's history is then another one |
+
+---
+
+## ADR-026: `zlib-rs` packs the encodings
+
+Status: Accepted (Owner, 2027-01-01).
+
+**Context.** After P5 stage 5, zlib is the largest part of the time of an update without JPEG. ADR-024 kept `miniz_oxide` because `zlib-rs` was not clearly faster at the low level. Measured again with the data that the server packs now (one frame of 1920×1080 as Tight, 17 pieces, each packed by itself, level 1; ms and KB; [all numbers](p5/results/zlib-rs.md)):
+
+| | | `text` | `full` | `video` |
+|---|---|---|---|---|
+| Platform C, x64 | `miniz_oxide` 0.9.1 | 14.3, 498 | 37.4, 1,635 | 68.9, 5,391 |
+| | `zlib-rs` 0.6.10 | 8.1, 503 | 24.4, 1,719 | 104.8, 6,383 |
+| Devcontainer, arm64 | `miniz_oxide` | 5.7, 498 | 16.5, 1,635 | 24.8, 5,391 |
+| | `zlib-rs` | 3.9, 503 | 12.5, 1,719 | 49.5, 6,383 |
+
+`zlib-rs` is a third faster where data repeats, and slower where it does not: its level 1 writes with the fixed codes of the format and builds none for the data. Data without repetitions, as of a photograph, then grows (6,220 KB become 6,383), and every byte is written by itself.
+
+`miniz_oxide` forbids `unsafe` code. `zlib-rs` has several hundred places with it.
+
+**Decision.**
+
+1. **The encodings are packed by `zlib-rs`**, behind the trait `packing::Pack` as before. The levels keep their numbers: 1 for a client's level 0 to 3 or none, 2 for 4 to 6, 3 for 7 to 9.
+2. **What a client sends is unpacked by `miniz_oxide`**, as before: the text of the extended clipboard messages. So the code that reads a format from the network has no `unsafe`. What `zlib-rs` reads are pixels of the screen that the server has already made into bytes of a known length. It unpacks nothing.
+3. **The data of a rectangle that does not shrink is stored**, at level 0 of zlib, at every level of the stream. Whether it shrinks is asked of a sample: eight runs of 512 bytes at even distances, packed at level 1; if that is not shorter than the sample, the data is stored. Data of less than 8,192 bytes is not asked. Stored and packed rectangles are valid in one stream, and a reader sees no difference.
+4. The feature `std` of `zlib-rs` stays on: with it, it asks the processor what it can do.
+
+**Consequences.** `video` without JPEG needs about 1 ms of zlib for a frame instead of 69 on C, and 6,221 KB instead of 5,391. A client that wants it smaller asks for JPEG. At levels 2 and 3 such data would shrink by 13% in 170 to 200 ms for a frame on C; it is stored there too. The product has two zlib libraries, each for one direction. The tests unpack what the server packs with `miniz_oxide`, which is not the one that packed it. Small updates: unchanged rules (ADR-025).
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Stay with `miniz_oxide` | No `unsafe`, one library. But a third slower for what the screen mostly shows |
+| `zlib-rs` also for unpacking | One library. But then code with `unsafe` would read what any client sends |
+| `zlib-rs` at its level 2 as the lowest | 26% smaller for `text` in the time of `miniz_oxide`'s level 1 (13.2 ms on C), 9% smaller for `full` but slower (42.4 ms). The Owner chose speed (2027-01-01); a client gets it with a level of 4 to 6 |
+| Pack what does not shrink with Huffman codes only | 55.5 ms and 5,453 KB for `video` on C: smaller than stored by 12%, but 50 times the time. And the strategy of a stream cannot be changed through the safe interface of `zlib-rs`, only its level, so Tight's streams could not use it |
+| Accept that `video` without JPEG is slower | 105 ms instead of 69 on C, and 18% more bytes |
+| Ask the rule of §3.3 (cells that are pictures) instead of a sample | It is only computed for clients with JPEG, and costs 3 to 9 ms for a frame on C |
+

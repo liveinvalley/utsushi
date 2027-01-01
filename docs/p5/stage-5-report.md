@@ -57,6 +57,8 @@ Later, without a change of approved text:
 - [The search for pictures made faster](results/C/search.md), with the same answers.
 - [The bytes of the pixels written faster](results/C/pixel-bytes.md), with the same bytes: 5.8 ms become 2.5 ms for a frame in the devcontainer, about a tenth less on C.
 
+And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib-rs` packs the encodings](results/zlib-rs.md), and what does not shrink is stored ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings), specifications version 1.5). `miniz_oxide` still unpacks what clients send.
+
 ## Measured on platform C
 
 After the merge of pull request 103, with the Owner's approval. `g4dn.xlarge`, 4 processors, console 1920×1080, every pixel changes 60 times a second, the client on a second machine; it reads everything and draws nothing. Updates a second, the mean of two runs of 5 s. All output and how it was measured: [results/C/tight.md](results/C/tight.md).

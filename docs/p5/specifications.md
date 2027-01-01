@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.4 (2027-01-01). Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.5 (2027-01-01). Version 1.5 packs with `zlib-rs` and stores what does not shrink (§3.1, §4.3; [ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)); the Owner asked for it on 2027-01-01. Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -39,7 +39,7 @@ The formal text needed answers that the instruction does not give. **These were 
 | # | Point | Where |
 |---|---|---|
 | 1 | The rule for JPEG: by cells of 64×64 on a grid of the frame, by the number of colours **and** by how many pixels are like their neighbours | §3.3 |
-| 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays | §3.1 |
+| 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays. *Version 1.5:* but the data of a rectangle that does not shrink is stored | §3.1 |
 | 3 | The run-length kinds of ZRLE: **left out at first**, but the formal decoder reads them. If stage 3 needs the gain, they can be added without a new approval | §3.2 |
 | 4 | A piece of ZRLE or Tight is at most 2048×64, cut on a grid of the frame. Raw keeps its strips of 2 MiB | §3.4 |
 | 5 | Tight uses one of its four streams. *Version 1.2:* the text covers all four and their resets; the server uses two for pieces without JPEG (version 1.3) | §3.2, §4.5 |
@@ -78,6 +78,18 @@ Measured, 1920×1080, every pixel, with the tiles:
 - **No hint leads above 3**: for screen content, level 6 takes about twice as long and saves 2 to 5% more.
 
 The level of a stream is set when it begins, with the first rectangle that needs it. No client of the recordings changed its list later.
+
+**Version 1.5: `zlib-rs`, and what does not shrink is stored** ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)). The table above and the times on C are those of `miniz_oxide`, which packed until then. With `zlib-rs` 0.6.10, one frame as Tight, each piece packed by itself, on C ([all numbers](results/zlib-rs.md)):
+
+| Level | `text` | `full` | `video` |
+|---|---|---|---|
+| 1 | 8.1 ms, 503 KB | 24.4 ms, 1.7 MB | stored: 1.0 ms, 6.2 MB |
+| 2 | 13.2 ms, 369 KB | 42.4 ms, 1.5 MB | |
+| 3 | 17.3 ms, 351 KB | 53.9 ms, 1.4 MB | |
+
+- The levels keep their numbers and their meaning for a client: 1 is the default, 2 and 3 are smaller and slower.
+- **The data of a rectangle that does not shrink is stored** (level 0 of zlib), at every level. It is asked of a sample of the data: eight runs of 512 bytes at even distances, packed at level 1. If the result is not shorter than the sample, the data is stored. Data of less than 8,192 bytes is not asked and is packed. Level 1 of `zlib-rs` uses the fixed codes of the format, so data without repetitions grows with it and takes the longest: `video` 105 ms and 6.4 MB on C.
+- So the level of a stream no longer stays in the strict sense: it is the stream's own or 0, rectangle by rectangle. A reader of zlib sees no difference.
 
 ### 3.2 The kinds of tiles
 
@@ -177,7 +189,9 @@ What was written are the first items of the log, and the slots have the rest. It
 
 **U-3** is `Outbox::bounded`: six rectangles (two before version 1.2, three before version 1.4) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
 
-**A finding for stage 3:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
+**Version 1.5:** the trait and its four promises are unchanged; `zlib-rs` stands behind it. It has zlib's own rule: a call that leaves room in its buffer has flushed. A call that has nothing left to do reads and writes nothing, and that is `Done` too. Tests unpack what it gives with `miniz_oxide`: streams of packed and stored rectangles in turn, with one packer and with packers that began apart.
+
+**A finding for stage 3** (about the packer until version 1.4)**:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
 
 ### 4.4 E-3 and E-4
 
