@@ -1,5 +1,5 @@
 //! Pictures whose every pixel is known from their number, so that a client can
-//! check what it got. Each has a stamp at the upper left: the number of the
+//! check what it got. Each has a stamp at the upper and at the lower left: the number of the
 //! frame, and the time at which it was drawn.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -148,19 +148,21 @@ impl Content {
             row.copy_from_slice(&self.sheet[from * 4..][..self.width * 4]);
         }
         let words = [stamp.number, stamp.ms, stamp.number ^ stamp.ms ^ CHECK];
-        for (y, row) in out
-            .chunks_exact_mut(self.width * 4)
-            .take(STAMP_HEIGHT)
-            .enumerate()
-        {
-            for (x, p) in row[..STAMP_WIDTH * 4]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
-                let bit = words[y / BLOCK] >> (x / BLOCK) & 1;
-                p.copy_from_slice(&[255 * bit as u8, 255 * bit as u8, 255 * bit as u8, 255]);
+        // At the top and at the bottom: if they are not the same, the picture is
+        // put together from two frames.
+        let bottom = (self.height - STAMP_HEIGHT) * self.width * 4;
+        for at in [0, bottom] {
+            let rows = out[at..].chunks_exact_mut(self.width * 4);
+            for (y, row) in rows.take(STAMP_HEIGHT).enumerate() {
+                for (x, p) in row[..STAMP_WIDTH * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let bit = words[y / BLOCK] >> (x / BLOCK) & 1;
+                    *p = [255 * bit as u8, 255 * bit as u8, 255 * bit as u8, 255];
+                }
             }
         }
     }

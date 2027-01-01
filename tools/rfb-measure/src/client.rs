@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use utsushi_rfb::des::des_encrypt;
 
-use crate::content::{Content, now_ms, stamp};
+use crate::content::{Content, Stamp, now_ms, stamp};
 use crate::decode::Canvas;
 use crate::wire::{self, PixelSize, invalid, read, u16_at, u32_at};
 
@@ -102,6 +102,41 @@ fn spread(values: &mut [f64]) -> String {
     format!("{:.1}/{:.1}/{:.1}", at(0.5), at(0.95), at(1.0))
 }
 
+/// Which rows of `got` are not those of the frame, and whether they are those of a
+/// frame shortly before or after it: then the screen was seen half drawn.
+fn differing(c: &Content, s: Stamp, want: &[u8], got: &[u8]) -> String {
+    let row = c.width * 4;
+    let same = |a: &[u8], b: &[u8]| {
+        let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+        a.iter().zip(b).all(|(a, b)| a[..3] == b[..3])
+    };
+    let rows = |want: &[u8]| -> Vec<usize> {
+        let pairs = want.chunks_exact(row).zip(got.chunks_exact(row));
+        let pairs = pairs.enumerate();
+        pairs
+            .filter(|(_, (a, b))| !same(a, b))
+            .map(|(y, _)| y)
+            .collect()
+    };
+    let off = rows(want);
+    let mut text = format!(
+        "frame {}: {} rows differ, {:?} to {:?}",
+        s.number,
+        off.len(),
+        off.first(),
+        off.last()
+    );
+    let mut other = vec![0; want.len()];
+    for d in [-2i32, -1, 1, 2] {
+        let number = s.number.wrapping_add_signed(d);
+        c.draw(Stamp { number, ..s }, &mut other);
+        let still = rows(&other);
+        let found = off.iter().filter(|y| still.binary_search(y).is_err());
+        text += &format!("; {} as in {d:+}", found.count());
+    }
+    text
+}
+
 pub fn run(o: &Options) -> io::Result<()> {
     let stream = TcpStream::connect(&o.address)?;
     stream.set_nodelay(true)?;
@@ -122,6 +157,7 @@ pub fn run(o: &Options) -> io::Result<()> {
     let mut reference: Option<(Content, Vec<u8>)> = None;
     let (mut waits, mut arrivals, mut draws, mut ages) = (vec![], vec![], vec![], vec![]);
     let (mut updates, mut pictures, mut last) = (0u32, 0u32, None);
+    let mut first = None;
     let (mut rects, mut wrong, mut worst, mut off, mut compared) = (0usize, 0u32, 0u8, 0u64, 0u64);
     // The first update, which is a whole frame, is not counted.
     let mut from = None;
@@ -170,6 +206,9 @@ pub fn run(o: &Options) -> io::Result<()> {
                 ages.push(f64::from(now_ms().wrapping_sub(s.ms) as i32));
             }
             last = Some(s.number);
+            if from.is_some() {
+                first.get_or_insert(s.number);
+            }
             if let Some(kind) = &o.content {
                 let (c, want) = match &mut reference {
                     Some(r) if (r.0.width, r.0.height) == (canvas.width, canvas.height) => r,
@@ -192,6 +231,9 @@ pub fn run(o: &Options) -> io::Result<()> {
                         .any(|(a, b)| differs(a, b))
                 {
                     wrong += 1;
+                    if from.is_some() && wrong <= 8 {
+                        println!("{}", differing(c, s, want, &canvas.pixels));
+                    }
                     for (a, b) in want
                         .as_chunks::<4>()
                         .0
@@ -212,6 +254,9 @@ pub fn run(o: &Options) -> io::Result<()> {
         }
         let start = *from.get_or_insert_with(|| {
             (updates, pictures, rects) = (0, 0, 0);
+            // The first picture may be from before the content was there: without a
+            // client, nothing is captured.
+            (wrong, worst, off, compared) = (0, 0, 0, 0);
             for v in [&mut waits, &mut arrivals, &mut draws, &mut ages] {
                 v.clear();
             }
@@ -222,12 +267,17 @@ pub fn run(o: &Options) -> io::Result<()> {
         if passed >= o.seconds {
             let (n, mb) = (f64::from(updates.max(1)), r.1 as f64 / 1e6);
             println!(
-                "{}x{} seconds={passed:.1} updates/s={:.1} pictures/s={:.1} rects/update={:.1} \
+                "{}x{} seconds={passed:.1} updates/s={:.1} pictures/s={:.1} of {} rects/update={:.1} \
                  KB/update={:.0} Mbit/s={:.0}",
                 canvas.width,
                 canvas.height,
                 f64::from(updates) / passed,
                 f64::from(pictures) / passed,
+                // What the content has drawn.
+                match (first, last) {
+                    (Some(a), Some(b)) => format!("{:.1}", f64::from(b.wrapping_sub(a)) / passed),
+                    _ => "?".into(),
+                },
                 rects as f64 / n,
                 mb * 1e3 / n,
                 mb * 8.0 / passed

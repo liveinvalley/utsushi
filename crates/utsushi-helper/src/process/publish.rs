@@ -70,7 +70,9 @@ struct Counts {
     publishes: u64,
     rects: u64,
     moves: u64,
-    /// The pixels of a frame, out of the graphics card.
+    /// Until the pixels of a frame were in memory.
+    waiting: Times,
+    /// That, and until they had been read.
     reading: Times,
     /// The same, into the frame of all outputs.
     drawing: Times,
@@ -419,6 +421,7 @@ impl State {
                 moves_as_damage = c.moves,
                 refused_inputs = refused,
                 retried_releases = retried,
+                wait_us = %c.waiting,
                 read_us = %c.reading,
                 draw_us = %c.drawing,
                 publish_us = %c.publishing,
@@ -541,8 +544,10 @@ impl Sink for Feed {
         self.shared.lock().draw(self.output, &shot, first)
     }
 
-    fn took(&mut self, reading: Duration) {
-        self.shared.lock().counts.reading.add(reading);
+    fn took(&mut self, waiting: Duration, reading: Duration) {
+        let mut state = self.shared.lock();
+        state.counts.waiting.add(waiting);
+        state.counts.reading.add(reading);
     }
 
     fn cursor(&mut self, shape: CursorShape) {

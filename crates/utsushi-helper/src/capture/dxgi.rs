@@ -119,6 +119,8 @@ pub struct Captured {
     /// Pointer position on the output and visibility, if it changed.
     pub position: Option<(i32, i32, bool)>,
     pub shape: Option<CursorShape>,
+    /// From the arrival of the frame until its pixels could be read.
+    pub waiting: Duration,
     /// From the arrival of the frame until its pixels had been read.
     pub reading: Duration,
 }
@@ -206,6 +208,7 @@ impl Duplication {
                 position: Cell::new(None),
                 shape: RefCell::new(None),
                 arrived: Cell::new(None),
+                waited: Cell::new(Duration::ZERO),
                 error: Cell::new(None),
             }),
         })
@@ -221,6 +224,7 @@ impl Duplication {
                 picture,
                 position: os.position.take(),
                 shape: os.shape.take(),
+                waiting: os.waited.take(),
                 reading: os.arrived.get().map_or(Duration::ZERO, |t| t.elapsed()),
             }),
             // Without a failed call: the check of the pitch (finding F25).
@@ -256,6 +260,8 @@ struct WinDuplication {
     shape: RefCell<Option<CursorShape>>,
     /// When the last frame came.
     arrived: Cell<Option<Instant>>,
+    /// How long it then took until `map` had returned.
+    waited: Cell<Duration>,
     /// The error of the call that failed last, for the log.
     error: Cell<Option<ApiError>>,
 }
@@ -560,6 +566,9 @@ impl DuplicationOs for WinDuplication {
     fn map(&mut self) -> Result<u32, CaptureError> {
         let mapped = self.noted(self.map_staging())?;
         self.mapped = Some(mapped);
+        let arrived = self.arrived.get();
+        self.waited
+            .set(arrived.map_or(Duration::ZERO, |t| t.elapsed()));
         Ok(mapped.1)
     }
 

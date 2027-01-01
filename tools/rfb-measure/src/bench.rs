@@ -69,6 +69,28 @@ pub fn run() {
                 black_box(copy.apply(&source, &[], &[size.full()]));
             }),
         );
+        // As the helper takes a picture out of the texture, but from plain memory.
+        say(
+            "rows into new memory",
+            time(|| {
+                let mut out = Vec::new();
+                for row in pixels.chunks_exact(width * 4) {
+                    out.extend_from_slice(row);
+                }
+                black_box(out);
+            }),
+        );
+        let mut again = Vec::new();
+        say(
+            "rows into memory that is there",
+            time(|| {
+                again.clear();
+                for row in pixels.chunks_exact(width * 4) {
+                    again.extend_from_slice(row);
+                }
+                black_box(&again);
+            }),
+        );
         for bits in [32, 16] {
             let format = format(bits).validate().expect("a valid format");
             let parts = strips(&[size.full()], size, u32::from(bits / 8));

@@ -199,6 +199,29 @@ case ${1:-} in
       "$change" "Restart-Service utsushi" \
       "'environment of the service: ' + (Get-ItemProperty $key).Environment"
     ;;
+  measure-install)
+    # $2: folder with utsushi.exe, utsushi-helper.exe and rfb-measure.exe for x64.
+    bucket=$(output BucketName)
+    for f in utsushi.exe utsushi-helper.exe rfb-measure.exe; do
+      aws s3 cp --only-show-errors "$2/$f" "s3://$bucket/measure/$f"
+    done
+    aws s3 cp --only-show-errors remote/measure.ps1 "s3://$bucket/remote/measure.ps1"
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "Read-S3Object -BucketName $bucket -Key remote/measure.ps1 -File C:\\setup\\measure.ps1 | Out-Null" \
+      "& C:\\setup\\measure.ps1 -Install -Bucket $bucket"
+    ;;
+  measure-remote)
+    # From the Linux instance, at once after "measure". $2: encoding, $3: port.
+    # The program is at /root/rfb-measure, the password at /root/vncpw.
+    ssm "$(output LinuxInstanceId)" AWS-RunShellScript \
+      "/root/rfb-measure client --address $(output WindowsPrivateIp):${3:-5903} --password-file /root/vncpw --encoding ${2:-raw} --seconds 8"
+    ;;
+  measure)
+    # $2: content, $3: encoding, $4: size, $5: tester, who has to be signed in at the
+    # console, or rdptester ("rdp 1920x1080").
+    ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
+      "& C:\\setup\\measure.ps1 -Content ${2:-text} -Encoding ${3:-raw} -Size ${4:-1920x1080} -User ${5:-tester}"
+    ;;
   probe)
     # $2: utsushi-probe.exe for x64, from the CI artefact utsushi-probe-x64.
     bucket=$(output BucketName)
@@ -212,7 +235,7 @@ case ${1:-} in
       "& \$probe service-install" "exit \$LASTEXITCODE"
     ;;
   rdp)
-    # Opens an RDP session as rdptester with FreeRDP and leaves it open.
+    # Opens an RDP session as rdptester with FreeRDP and leaves it open. $2: its size.
     # The client reads the password from Secrets Manager.
     online "$(output LinuxInstanceId)"
     ssm "$(output LinuxInstanceId)" AWS-RunShellScript \
@@ -221,7 +244,7 @@ case ${1:-} in
       "command -v aws >/dev/null || snap install aws-cli --classic" \
       "pkill xfreerdp3 || true" \
       "PW=\$(aws secretsmanager get-secret-value --secret-id $(output RdpSecret) --region $REGION --query SecretString --output text)" \
-      "nohup xvfb-run -a xfreerdp3 /v:$(output WindowsPrivateIp) /u:rdptester /p:\"\$PW\" /cert:ignore /size:1280x800 > /var/log/utsushi-rdp.log 2>&1 &" \
+      "nohup xvfb-run -a -s '-screen 0 1920x1080x24' xfreerdp3 /v:$(output WindowsPrivateIp) /u:rdptester /p:\"\$PW\" /cert:ignore /size:${2:-1280x800} > /var/log/utsushi-rdp.log 2>&1 &" \
       "sleep 25" \
       "pgrep -x xfreerdp3 > /dev/null && echo 'RDP client is running' || { echo 'RDP client has ended'; tail -n 5 /var/log/utsushi-rdp.log; exit 1; }"
     ;;
@@ -238,7 +261,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | measure-install <folder> | measure [<content> [<encoding> [<size> [tester|rdptester]]]] | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp [<size>] | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac
