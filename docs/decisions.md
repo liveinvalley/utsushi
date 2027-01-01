@@ -607,3 +607,40 @@ Of the clients of design §2, only TigerVNC supports it. By their sources (2026-
 | `ring` instead of AWS-LC | No post-quantum key exchange; `rustls` has deprecated it |
 | Schannel | Could use the certificate store of Windows, but could not be tested on Linux |
 | A TLS proxy in front of utsushi | The usual VNC clients cannot connect to one: they start TLS only through VeNCrypt |
+
+## ADR-023: `rdp:active` and `rdp:signin` need a declaration of trust
+
+**Context.** A listener with `rdp:active` shows the RDP session that connected last, and one with `rdp:signin` an RDP session that waits at its sign-in screen (ADR-004, design §6.1). So whoever opens such a session decides what the clients of the listener see and where their input goes. Both were done on Windows Server 2025 (2027-01-01):
+
+- `rdp:active`: a second user signed in by RDP. The operator's client moved to that session, and the text it cut next was on the clipboard of the second user.
+- `rdp:signin`, Network Level Authentication (NLA) off: an RDP client without credentials got a session at the sign-in screen, and 3 s later the operator's client showed it. The operator signed in there, and the session of that user was on the attacker's RDP client. The attacker needed no account.
+- `rdp:signin`, NLA on: a client without credentials and one with an account that may not sign in by RDP were refused, and no session appeared. Other ways to a session without a user were not tried.
+
+The samples of the documents used `rdp:active`, and nothing said whom it trusts.
+
+**Decision** (by the Owner, 2027-01-01).
+
+1. The selectors stay: on a machine whose RDP users are all trusted they do what is wanted.
+2. **A listener with `rdp:active` starts only with `trust_all_rdp_users = true`, and one with `rdp:signin` only with `trust_all_rdp_clients = true`.** The keys are for each listener, and one does not stand for the other. Each names whom the administrator trusts: every user who can sign in by RDP; everyone who can connect by RDP, without an account too.
+3. With the key the service starts and warns in the log. A key without its selector is a mistake, like every key that would be ignored.
+4. **The service does not read whether NLA is on.** The setting can change after the start, a policy can override the value that is read, and NLA is not known to be enough. It is a condition in [the configuration](configuration.md#selectors-that-follow-whoever-connects), for the administrator to keep.
+5. The samples use `rdp:user=<name>`. `["rdp:user=<name>", "console"]` with `rebind = "follow"` shows the console while that user is not signed in by RDP, their session while they are, and the console again after they sign out.
+
+**Consequences.**
+
+- A configuration with `rdp:active` or `rdp:signin` from before this decision no longer starts; the message names the key to add.
+- The selection itself (S-1) and the binding are unchanged, and so are their proofs: the check is in the reading of the configuration.
+- What `trust_all_rdp_clients` admits depends on settings of Windows that utsushi does not control.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Remove the two selectors | They have uses; see 1 |
+| A warning only, or the documents only | The default of a copied sample would stay a listener that any RDP user can take over |
+| Refuse `rdp:signin` at the start if NLA is off | See 4. A check that passes would read as a guarantee |
+| Warn at the start if NLA is off | The same: no warning would read as safe |
+| One key for both | The two trust different people: users with an account, and anyone who reaches the port |
+| A build option or a command-line flag | The declaration belongs next to the selector it is about, for each listener |
+| Close the clients when a `follow` listener moves to the session of another user | Considered and dropped: the client connects again and sees the new session all the same; with `rdp:user` there is nothing to close |
+

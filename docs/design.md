@@ -136,7 +136,7 @@ Each `[[listener]]` block is one TCP endpoint with one password and one presenta
 name        = "operate"
 bind        = "0.0.0.0:5900"
 password    = "..."                    # replaced by an encrypted value on first load
-select      = ["rdp:active", "console"]
+select      = ["rdp:user=alice", "console"]
 rebind      = "follow"                 # follow | on_connect
 monitor     = "all"                    # all | primary | <index>
 view_only   = false
@@ -149,7 +149,7 @@ keyboard    = "auto"                   # the only value; see also keysym_overrid
 name        = "overview"
 bind        = "0.0.0.0:5910"
 password    = "..."
-select      = ["rdp:active", "console"]
+select      = ["rdp:user=alice", "console"]
 scale       = 3                        # 1/3
 update      = { mode = "interval", ms = 1000 }   # or { mode = "on_change" }
 view_only   = true
@@ -166,6 +166,8 @@ An ordered list of selectors; the first one that matches a session wins.
 | `rdp:signin` | an RDP session that has waited for a sign-in for 3 s; if several, the most recently connected |
 | `rdp:user=<name>` | a connected RDP session of that user, signed in |
 | `session=<id>` | that session id |
+
+**`rdp:active` and `rdp:signin` follow whoever connects by RDP** (ADR-023): a user who signs in by RDP, or with `rdp:signin` anyone who reaches the RDP port, brings the clients of the listener to a session of their own. A listener with one of them starts only with `trust_all_rdp_users = true` or `trust_all_rdp_clients = true`, and then warns in the log; [the configuration](configuration.md#selectors-that-follow-whoever-connects) says when they are safe. `rdp:user=<name>` is the selector to prefer.
 
 `["rdp:active", "rdp:signin", "console"]` also shows the sign-in screen of an RDP session, and does not leave a session in use for one that is only being signed in to. The 3 s keep out the session that a reconnect creates for about a second (§5).
 
@@ -333,7 +335,7 @@ One per session.
   - Requires `SoftwareSASGeneration` = 3 (services and applications). The service reads the value at start and logs a warning if it is not 3, or if User Account Control is off, since the first path is not expected to work then. `SendSAS` reports no error either way; the service logs whether a `DesktopSwitched` message follows within 2 s.
 - Clipboard: text only (`ServerCutText` / `ClientCutText`), in Unicode with clients that have the Extended Clipboard pseudo-encoding, else in Latin-1 (ADR-020). Server clipboard is never sent to `view_only` listeners. Client clipboard is accepted only from a connection that currently has input rights.
 
-## 13. Security (ADR-012, ADR-022)
+## 13. Security (ADR-012, ADR-022, ADR-023)
 
 - VNC authentication is weak: 8 significant password characters, DES challenge-response, no encryption of the session (keystrokes travel in clear text). A listener with it is meant for trusted networks, an IPsec tunnel, or loopback behind a gateway.
 - X509Plain: TLS 1.2 or 1.3 with the certificate of the listener, and in it one user name and password for each listener, of which every byte counts. What the client sends before TLS starts is never used after it.
@@ -343,6 +345,7 @@ One per session.
 - No named kernel objects between service and helper. Every process the service starts gets an explicit list of the handles it inherits, or none; that includes the Ctrl+Alt+Del process of §12.3, which runs with the user's token.
 - The installer adds firewall rules for the Domain and Private profiles only.
 - Disconnecting the last client does not lock the workstation.
+- A listener follows only sessions that its administrator named or declared trust in: `rdp:active` and `rdp:signin` need a declaration (§6.1, ADR-023).
 
 ## 14. Verification strategy (ADR-011)
 

@@ -65,6 +65,7 @@ name = 'rdp'
 bind = '0.0.0.0:5901'
 password_file = '$data\password.txt'
 select = ['rdp:active']
+trust_all_rdp_users = true
 $overrides
 [[listener]]
 name = 'exclusive'

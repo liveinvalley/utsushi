@@ -9,8 +9,10 @@ The file is [TOML](https://toml.io/), in UTF-8. It has one `[[listener]]` block 
 name          = "operate"
 bind          = "127.0.0.1:5900"
 password_file = 'C:\ProgramData\utsushi\operate.pw'
-select        = ["rdp:active", "console"]
+select        = ["rdp:user=alice", "console"]
 ```
+
+This listener shows the RDP session of `alice` while she is signed in by RDP, and the console otherwise: the sign-in screen if nobody is signed in there.
 
 **By default, VNC traffic is not encrypted**, keystrokes and passwords typed in the session included. Then listen on `127.0.0.1` or on a network that you trust, or use [`security = "x509plain"`](#encryption-x509plain).
 
@@ -25,7 +27,9 @@ select        = ["rdp:active", "console"]
 | `username` | The user name that clients must give, at most 1024 bytes. Not a Windows account | required with `"x509plain"`, else not allowed |
 | `certificate_file` | The certificate of the server, in PEM form, followed by those that lead to its CA | required with `"x509plain"`, else not allowed |
 | `private_key_file` | The private key of the certificate, in PEM form, not encrypted | required with `"x509plain"`, else not allowed |
-| `select` | Which session to show: a list, and the first entry that matches counts. `console`, `rdp:active`, `rdp:signin`, `rdp:user=<name>`, `rdp:user=<domain>\<name>`, `session=<id>` ([meaning](design.md#61-select)) | `["console"]` |
+| `select` | Which session to show: a list, and the first entry that matches counts. `console`, `rdp:active`, `rdp:signin`, `rdp:user=<name>`, `rdp:user=<domain>\<name>`, `session=<id>` ([meaning](design.md#61-select)). `rdp:active` and `rdp:signin` need the next two keys | `["console"]` |
+| `trust_all_rdp_users` | `true`: you trust every user who can sign in by RDP. Required with `rdp:active`, not allowed without it; [see below](#selectors-that-follow-whoever-connects) | `false` |
+| `trust_all_rdp_clients` | `true`: you trust everyone who can connect by RDP, without an account too. Required with `rdp:signin`, not allowed without it; [see below](#selectors-that-follow-whoever-connects) | `false` |
 | `rebind` | `"follow"`: clients move to another session when `select` gives another one. `"on_connect"`: they stay until the last one leaves | `"follow"` |
 | `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
 | `max_clients` | Connections at once, at least 1 | 8 |
@@ -64,6 +68,31 @@ For Guacamole and noVNC, use another listener with `"vnc"`, on an address that o
 - Only SYSTEM and Administrators should be able to read the private key and the password file.
 - The files are read when the service starts. After you renew the certificate, restart the service.
 - TLS 1.2 and 1.3 are accepted.
+
+## Selectors that follow whoever connects
+
+`rdp:user=<name>` shows the session of one user. Prefer it: nobody else can change what the clients of the listener see and operate.
+
+`rdp:active` and `rdp:signin` show the RDP session that connected last, whoever opened it. **Whoever can open such a session takes the clients of the listener with them**: the clients then see that session, their keystrokes and their clipboard text go there, and a password typed next goes to it. Both were done on a test machine (Windows Server 2025, 2027-01-01). So the service does not start with one of them unless the listener declares whom you trust; with the declaration it starts and writes a warning to the log.
+
+| Selector | Key | You declare that you trust | Safe if |
+|---|---|---|---|
+| `rdp:active` | `trust_all_rdp_users = true` | every user who can sign in by RDP: the members of Remote Desktop Users, and the administrators | all of them are people who may see and operate whatever the clients of the listener do. For instance: a machine with one user, or one whose users are all its administrators |
+| `rdp:signin` | `trust_all_rdp_clients = true` | everyone who can connect to the RDP port (3389), **without an account too** | only trusted machines reach the RDP port (a firewall, a VPN), **and** Network Level Authentication is on |
+
+```toml
+[[listener]]
+name                  = "anyone"
+bind                  = "127.0.0.1:5901"
+password_file         = 'C:\ProgramData\utsushi\operate.pw'
+select                = ["rdp:active", "rdp:signin", "console"]
+trust_all_rdp_users   = true
+trust_all_rdp_clients = true
+```
+
+- **Without Network Level Authentication, `rdp:signin` gives a session to anyone.** An RDP client without credentials got a sign-in screen; 3 s later the clients of the listener saw it; the operator signed in there; the session of that user was then on the screen of the RDP client. With Network Level Authentication on, the two attempts that were made got no session (no credentials; an account without the right to sign in by RDP). Other ways were not tried, so do not rely on it alone.
+- utsushi does not read whether Network Level Authentication is on: the setting can change after the start, and it is not known to be enough.
+- The keys are for each listener, and one does not stand for the other.
 
 ## Clipboard
 
