@@ -244,6 +244,12 @@ pub fn append_pixels(
     let ghost row_bytes = cw * bytes;
     let as_it_is = is_that_of_frames(format.format());
     let mut y = y0;
+    proof {
+        // 0 * row_bytes and 0 * bytes, for the loops.
+        vstd::arithmetic::mul::lemma_mul_basics(row_bytes);
+        assert((y - y0) * row_bytes == 0);
+        assert(out@.len() == start + (y - y0) * row_bytes);
+    }
     while y < y1
         invariant
             y0 <= y <= y1,
@@ -272,6 +278,11 @@ pub fn append_pixels(
         }
         let row = y as usize * stride;
         let mut x = x0;
+        proof {
+            vstd::arithmetic::mul::lemma_mul_basics(bytes as int);
+            assert((x - x0) * bytes == 0);
+            assert(out@.len() == start + (y - y0) * row_bytes + (x - x0) * bytes);
+        }
         if as_it_is {
             copy_pixels(pixels, row + FRAME_BYTES_PER_PIXEL * x0 as usize, (x1 - x0) as usize, out);
             x = x1;
