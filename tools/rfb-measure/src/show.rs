@@ -25,12 +25,14 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, WM_QUIT, WNDCLASSW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    PeekMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYDOWN, WM_QUIT, WNDCLASSW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
+use crate::client::spread;
 use crate::content::{Content, Stamp, now_ms};
+use crate::typing::Typed;
 use crate::wire::invalid;
 
 extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -186,6 +188,7 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
     let every = Duration::from_secs_f64(1.0 / rate);
     let begin = Instant::now();
     let (mut next, mut number) = (begin, 0u32);
+    let mut typed = Typed::default();
     while begin.elapsed().as_secs_f64() < seconds {
         let mut message = MSG::default();
         // SAFETY: the message lives for the calls.
@@ -193,6 +196,9 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 if message.message == WM_QUIT {
                     return Ok(());
+                }
+                if message.message == WM_KEYDOWN {
+                    typed.key(message.wParam.0 as u32, now_ms());
                 }
                 DispatchMessageW(&message);
             }
@@ -211,5 +217,13 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
         "{width}x{height} frames/s={:.1}",
         f64::from(number) / begin.elapsed().as_secs_f64()
     );
+    if !typed.delays.is_empty() {
+        println!(
+            "times typed={} broken={} ms from the client to the window, median/95 %/most: {}",
+            typed.delays.len(),
+            typed.broken,
+            spread(&mut typed.delays)
+        );
+    }
     Ok(())
 }

@@ -11,6 +11,7 @@ mod serve;
 #[cfg(windows)]
 mod show;
 mod trial;
+mod typing;
 mod wire;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   rfb-measure client --address <host:port> --password-file <file> --encoding raw|zrle|tight|jpeg
               [--seconds 10] [--ahead] [--rtt-ms 0] [--content <kind>] [--save <png>]
+              [--no-draw] [--type <times a second>]
   rfb-measure record --listen <ip:port> --to <host:port> [--mbit <rate>]
   rfb-measure serve --listen <ip:port> --password-file <file> --content <kind>
               [--size 1920x1080] [--rate 60] [--debug]
@@ -36,7 +38,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Given, String> {
     let mut args = args;
     while let Some(a) = args.next() {
         let key = a.strip_prefix("--").ok_or(format!("unexpected: {a}"))?;
-        let value = if ["ahead", "debug"].contains(&key) {
+        let value = if ["ahead", "debug", "no-draw"].contains(&key) {
             String::new()
         } else {
             args.next().ok_or(format!("--{key} needs a value"))?
@@ -96,6 +98,11 @@ fn run() -> Result<(), String> {
             seconds: number(&given, "seconds", 10.0)?,
             ahead: given.contains_key("ahead"),
             rtt: Duration::from_secs_f64(number(&given, "rtt-ms", 0.0)? / 1e3),
+            no_draw: given.contains_key("no-draw"),
+            typing: given
+                .contains_key("type")
+                .then(|| number(&given, "type", 4.0))
+                .transpose()?,
             content: given.get("content").cloned(),
             save: given.get("save").cloned(),
         }),

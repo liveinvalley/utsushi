@@ -16,6 +16,7 @@ npm ci
 ./run.sh forward novnc      # leave running; open http://localhost:16080/vnc.html
 ./run.sh forward vnc        # leave running; TigerVNC to localhost::15900, without Guacamole: the console, listener "plain"
 ./run.sh forward vnc-exclusive   # the same for localhost::15902: listener "exclusive"
+./run.sh forward vnc-overview    # the same for localhost::15904: listener "overview", after "performance start"
 ./run.sh forward vnc-rdp    # the same for localhost::15901: the RDP session
 ./run.sh forward rdp        # leave running; Microsoft client to localhost:13389
 ./run.sh cad on             # the sign-in and lock screens ask for Ctrl+Alt+Del; "cad off": they do not
@@ -68,3 +69,16 @@ With [rfb-measure](../rfb-measure/README.md), cross-built by `scripts/xbuild.sh`
 - With a graphics card, disable the Basic Display Adapter and give the listener `plain` the line `monitor = "primary"`. Otherwise it shows a second, empty screen too.
 - `measure-remote` needs `/root/rfb-measure`, built for `x86_64-unknown-linux-gnu`, and the VNC password in `/root/vncpw`. Delete the password afterwards.
 - `./run.sh debug off` sets the log back.
+
+The checks of the [P5 test procedure](../../docs/p5/performance-test-procedure.md), on the graphics card and with the Linux instance as the client:
+
+```
+./run.sh performance start <folder>   # the files of measure-install, and rfb-measure for x86_64-unknown-linux-gnu
+./run.sh performance show full 300    # the content in the session of tester, for 300 s
+./run.sh performance targets [text]   # rates and sizes with each encoding; without a kind, all four
+./run.sh performance overview         # four clients that watch, and one that operates
+./run.sh performance slow-line        # a client on 2 Mbit/s types
+./run.sh performance end              # puts everything back
+```
+
+`start` disables the Basic Display Adapter, and writes the old configuration beside the new one. **Run `end` before `./run.sh deploy`**, and before `./run.sh windows`, which writes the configuration anew.

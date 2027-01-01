@@ -54,12 +54,27 @@ cat > /opt/guacamole-home/user-mapping.xml <<XML
             <param name="hostname">$WINDOWS_IP</param>
             <param name="port">5900</param>
             <param name="password">$(value "$VNC_SECRET")</param>
+            <param name="encodings">tight zrle copyrect raw</param>
+        </connection>
+        <connection name="utsushi, wrong password">
+            <protocol>vnc</protocol>
+            <param name="hostname">$WINDOWS_IP</param>
+            <param name="port">5900</param>
+            <param name="password">wrong</param>
+        </connection>
+        <connection name="utsushi overview">
+            <protocol>vnc</protocol>
+            <param name="hostname">$WINDOWS_IP</param>
+            <param name="port">5904</param>
+            <param name="password">$(value "$VNC_SECRET")</param>
+            <param name="encodings">tight zrle copyrect raw</param>
         </connection>
         <connection name="utsushi rdp">
             <protocol>vnc</protocol>
             <param name="hostname">$WINDOWS_IP</param>
             <param name="port">5901</param>
             <param name="password">$(value "$VNC_SECRET")</param>
+            <param name="encodings">tight zrle copyrect raw</param>
         </connection>
     </authorize>
 </user-mapping>

@@ -157,8 +157,9 @@ case ${1:-} in
       vnc) keep_forwarding "$(output WindowsInstanceId)" 5903 15900 ;;
       vnc-exclusive) keep_forwarding "$(output WindowsInstanceId)" 5902 15902 ;;
       vnc-rdp) keep_forwarding "$(output WindowsInstanceId)" 5901 15901 ;;
+      vnc-overview) keep_forwarding "$(output WindowsInstanceId)" 5904 15904 ;;
       rdp) keep_forwarding "$(output WindowsInstanceId)" 3389 13389 ;;
-      *) echo "forward: guacamole, novnc, vnc, vnc-exclusive, vnc-rdp or rdp" >&2; exit 2 ;;
+      *) echo "forward: guacamole, novnc, vnc, vnc-exclusive, vnc-overview, vnc-rdp or rdp" >&2; exit 2 ;;
     esac
     ;;
   keyboard)
@@ -222,6 +223,60 @@ case ${1:-} in
     ssm "$(output WindowsInstanceId)" AWS-RunPowerShellScript \
       "& C:\\setup\\measure.ps1 -Content ${2:-text} -Encoding ${3:-raw} -Size ${4:-1920x1080} -User ${5:-tester}"
     ;;
+  performance)
+    # The checks of docs/p5/performance-test-procedure.md. tester has to be signed in
+    # at the console for all but start and end.
+    windows=$(output WindowsInstanceId) linux=$(output LinuxInstanceId) address=$(output WindowsPrivateIp)
+    here() { ssm "$windows" AWS-RunPowerShellScript "& C:\\setup\\performance.ps1 $*"; }
+    there() { ssm "$linux" AWS-RunShellScript "bash /root/performance.sh $address $*"; }
+    case ${2:-} in
+      start)
+        # $3: folder with rfb-measure for x86_64-unknown-linux-gnu, and the build for
+        # x64 with rfb-measure.exe beside it.
+        bucket=$(output BucketName)
+        aws s3 cp --only-show-errors "$3/rfb-measure" "s3://$bucket/measure/rfb-measure"
+        for f in performance.ps1 performance.sh; do
+          aws s3 cp --only-show-errors "remote/$f" "s3://$bucket/remote/$f"
+        done
+        "$0" measure-install "$3"
+        ssm "$linux" AWS-RunShellScript \
+          "export HOME=/root PATH=\$PATH:/snap/bin AWS_DEFAULT_REGION=$REGION; umask 077; set -e" \
+          "aws s3 cp --only-show-errors s3://$bucket/measure/rfb-measure /root/rfb-measure" \
+          "aws s3 cp --only-show-errors s3://$bucket/remote/performance.sh /root/performance.sh" \
+          "chmod +x /root/rfb-measure" \
+          "aws secretsmanager get-secret-value --secret-id $(output VncSecret) --query SecretString --output text | cat > /root/vncpw"
+        ssm "$windows" AWS-RunPowerShellScript \
+          "Read-S3Object -BucketName $bucket -Key remote/performance.ps1 -File C:\\setup\\performance.ps1 | Out-Null"
+        here -Start
+        ;;
+      show) here "-Show ${3:-text} -Seconds ${4:-600} -Size ${5:-1920x1080}" ;;
+      targets)
+        # $3: the kinds of content, or all.
+        for content in ${3:-text desktop full video}; do
+          echo "== $content"
+          here "-Show $content -Seconds 110"
+          there targets "$content"
+        done
+        ;;
+      overview)
+        here "-Show text -Seconds 45"
+        there overview
+        here -Report
+        ;;
+      slow-line)
+        for how in typing typing-slow; do
+          here "-Show full -Seconds 60"
+          there $how
+          here -Report
+        done
+        ;;
+      end)
+        ssm "$linux" AWS-RunShellScript "pkill rfb-measure; rm -f /root/vncpw /root/rfb-measure /root/performance.sh"
+        here -End
+        ;;
+      *) echo "performance: start <folder> | show [<content> [<seconds> [<size>]]] | targets [<content>] | overview | slow-line | end" >&2; exit 2 ;;
+    esac
+    ;;
   probe)
     # $2: utsushi-probe.exe for x64, from the CI artefact utsushi-probe-x64.
     bucket=$(output BucketName)
@@ -261,7 +316,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-rdp|rdp] | second-client button|cut | measure-install <folder> | measure [<content> [<encoding> [<size> [tester|rdptester]]]] | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp [<size>] | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-overview|vnc-rdp|rdp] | second-client button|cut | measure-install <folder> | measure [<content> [<encoding> [<size> [tester|rdptester]]]] | performance start|show|targets|overview|slow-line|end | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp [<size>] | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

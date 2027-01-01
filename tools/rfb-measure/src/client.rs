@@ -11,7 +11,8 @@ use utsushi_rfb::des::des_encrypt;
 
 use crate::content::{Content, Stamp, now_ms, stamp};
 use crate::decode::Canvas;
-use crate::wire::{self, PixelSize, invalid, read, u16_at, u32_at};
+use crate::typing;
+use crate::wire::{self, Body, PixelSize, invalid, read, u16_at, u32_at};
 
 pub struct Options {
     pub address: String,
@@ -24,6 +25,11 @@ pub struct Options {
     pub ahead: bool,
     /// Waits so long before each request, as a longer way to the server would.
     pub rtt: Duration,
+    /// Reads the updates and does not draw them, so that the client does not limit the
+    /// rate. Then nothing is known of the pictures.
+    pub no_draw: bool,
+    /// Clicks into the middle, and types the time so many times a second ([`typing`]).
+    pub typing: Option<f64>,
     /// Compares each picture with this content.
     pub content: Option<String>,
     /// Writes the last picture there, as a PNG.
@@ -92,8 +98,36 @@ fn sender(mut w: TcpStream, delay: Duration) -> Sender<(Instant, Vec<u8>)> {
     give
 }
 
+/// Types as [`Options::typing`] says, until the connection ends.
+fn type_times(send: Sender<(Instant, Vec<u8>)>, rate: f64, (x, y): (u16, u16)) {
+    let pointer = move |buttons: u8| {
+        let [a, b] = x.to_be_bytes();
+        let [c, d] = y.to_be_bytes();
+        vec![5, buttons, a, b, c, d]
+    };
+    thread::spawn(move || {
+        for buttons in [0, 1, 0] {
+            let _ = send.send((Instant::now(), pointer(buttons)));
+            thread::sleep(Duration::from_millis(200));
+        }
+        loop {
+            let mut m = Vec::new();
+            for key in typing::keys(now_ms()) {
+                for down in [1, 0] {
+                    m.extend([4, down, 0, 0]);
+                    m.extend(key.to_be_bytes());
+                }
+            }
+            if send.send((Instant::now(), m)).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_secs_f64(1.0 / rate));
+        }
+    });
+}
+
 /// Milliseconds: the median, the 95th percentile and the largest.
-fn spread(values: &mut [f64]) -> String {
+pub fn spread(values: &mut [f64]) -> String {
     if values.is_empty() {
         return "-".into();
     }
@@ -167,6 +201,10 @@ pub fn run(o: &Options) -> io::Result<()> {
         let _ = send.send((Instant::now(), request(incremental, canvas)));
     };
     ask(false, &canvas);
+    if let Some(rate) = o.typing {
+        type_times(send.clone(), rate, (width as u16 / 2, height as u16 / 2));
+    }
+    let (mut before, mut gaps) = (None, vec![]);
     let mut asked = Instant::now();
     loop {
         let kind = read(&mut r, 1)?[0];
@@ -193,13 +231,19 @@ pub fn run(o: &Options) -> io::Result<()> {
                 break;
             };
             let start = Instant::now();
-            canvas.draw(header, &body)?;
+            if !o.no_draw || matches!(body, Body::DesktopSize) {
+                canvas.draw(header, &body)?;
+            }
             drawing += start.elapsed();
             rects += 1;
         }
         arrivals.push(begun.elapsed().as_secs_f64() * 1e3);
         draws.push(drawing.as_secs_f64() * 1e3);
         updates += 1;
+        let whole = Instant::now();
+        if let Some(before) = before.replace(whole) {
+            gaps.push((whole - before).as_secs_f64() * 1e3);
+        }
         if let Some(s) = stamp(&canvas.pixels, canvas.width) {
             if last != Some(s.number) {
                 pictures += 1;
@@ -257,7 +301,7 @@ pub fn run(o: &Options) -> io::Result<()> {
             // The first picture may be from before the content was there: without a
             // client, nothing is captured.
             (wrong, worst, off, compared) = (0, 0, 0, 0);
-            for v in [&mut waits, &mut arrivals, &mut draws, &mut ages] {
+            for v in [&mut waits, &mut arrivals, &mut draws, &mut ages, &mut gaps] {
                 v.clear();
             }
             r.1 = 0;
@@ -284,11 +328,12 @@ pub fn run(o: &Options) -> io::Result<()> {
             );
             println!(
                 "ms, median/95 %/most: request to answer {}, arrival {}, of it drawing {}, age of \
-                 the picture {}",
+                 the picture {}, between two updates {}",
                 spread(&mut waits),
                 spread(&mut arrivals),
                 spread(&mut draws),
-                spread(&mut ages)
+                spread(&mut ages),
+                spread(&mut gaps)
             );
             if o.content.is_some() {
                 let mean = off as f64 / compared.max(1) as f64;
