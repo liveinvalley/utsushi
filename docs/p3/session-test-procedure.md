@@ -73,17 +73,20 @@ Do them in the order of this table, one platform after the other.
    echo bind = '0.0.0.0:5901'
    echo password_file = 'C:\ProgramData\utsushi\password.txt'
    echo select = ['rdp:active']
+   echo trust_all_rdp_users = true
    echo [[listener]]
    echo name = 'operate'
    echo bind = '0.0.0.0:5902'
    echo password_file = 'C:\ProgramData\utsushi\password.txt'
    echo select = ['rdp:active', 'console']
+   echo trust_all_rdp_users = true
    echo rebind = 'follow'
    echo [[listener]]
    echo name = 'stay'
    echo bind = '0.0.0.0:5903'
    echo password_file = 'C:\ProgramData\utsushi\password.txt'
    echo select = ['rdp:active']
+   echo trust_all_rdp_users = true
    echo rebind = 'on_connect'
    )
    type C:\ProgramData\utsushi\utsushi.toml
@@ -287,6 +290,7 @@ If A has the second monitor, do section 5 now. Go on with section 6, then remove
    echo bind = '0.0.0.0:5901'
    echo password_file = 'C:\ProgramData\utsushi\password.txt'
    echo select = ['rdp:active']
+   echo trust_all_rdp_users = true
    echo [[listener]]
    echo name = 'first'
    echo bind = '0.0.0.0:5902'
@@ -297,6 +301,8 @@ If A has the second monitor, do section 5 now. Go on with section 6, then remove
    echo bind = '0.0.0.0:5903'
    echo password_file = 'C:\ProgramData\utsushi\password.txt'
    echo select = ['rdp:active', 'rdp:signin', 'console']
+   echo trust_all_rdp_users = true
+   echo trust_all_rdp_clients = true
    echo rebind = 'follow'
    )
    ```

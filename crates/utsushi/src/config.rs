@@ -108,6 +108,15 @@ pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
 pub fn warnings(listeners: &[Listener]) -> Vec<String> {
     let mut warnings = Vec::new();
     for l in listeners {
+        for (selector, _, who) in TRUSTED {
+            if l.select.contains(&selector) {
+                warnings.push(format!(
+                    "listener {:?}: {:?} is in select: {who} can bring the clients of this listener to a session of their own (docs/configuration.md)",
+                    l.name,
+                    selector_text(&selector)
+                ));
+            }
+        }
         // The rest is about VNC Authentication: X509Plain counts the whole password,
         // and encrypts.
         let Security::Vnc { password } = &l.security else {
@@ -189,7 +198,31 @@ fn clash(a: &Listener, b: &Listener) -> Option<&'static str> {
     }
 }
 
-const KEYS: [&str; 18] = [
+/// The selectors that follow whoever connects by RDP, each with the key that
+/// must declare the trust in them, and who they are (ADR-023).
+const TRUSTED: [(Selector, &str, &str); 2] = [
+    (
+        Selector::RdpActive,
+        "trust_all_rdp_users",
+        "every user who can sign in by RDP",
+    ),
+    (
+        Selector::RdpSignin,
+        "trust_all_rdp_clients",
+        "everyone who can connect by RDP, without an account too,",
+    ),
+];
+
+/// As the file writes it. Only for the selectors of [`TRUSTED`].
+fn selector_text(selector: &Selector) -> &'static str {
+    match selector {
+        Selector::RdpActive => "rdp:active",
+        Selector::RdpSignin => "rdp:signin",
+        _ => "",
+    }
+}
+
+const KEYS: [&str; 20] = [
     "name",
     "bind",
     "security",
@@ -198,6 +231,8 @@ const KEYS: [&str; 18] = [
     "private_key_file",
     "password_file",
     "select",
+    "trust_all_rdp_users",
+    "trust_all_rdp_clients",
     "rebind",
     "monitor",
     "max_clients",
@@ -233,6 +268,25 @@ fn parse_listener(
             .filter(|list: &Vec<Selector>| !list.is_empty())
             .ok_or("select: must be a list of one or more selectors")?,
     };
+    for (selector, key, who) in TRUSTED {
+        let trusted = match table.get(key) {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| format!("{key}: must be true or false"))?,
+        };
+        let text = selector_text(&selector);
+        match (select.contains(&selector), trusted) {
+            (true, false) => {
+                return Err(format!(
+                    "select: {text:?} needs {key} = true: {who} can bring the clients of this listener to a session of their own (docs/configuration.md)"
+                ));
+            }
+            // Not ignored: whoever reads the file would take the listener for one that follows them.
+            (false, true) => return Err(format!("{key}: only with {text:?} in select")),
+            _ => {}
+        }
+    }
     let rebind = match table.get("rebind").map(Value::as_str) {
         None | Some(Some("follow")) => Rebind::Follow,
         Some(Some("on_connect")) => Rebind::OnConnect,
@@ -468,8 +522,8 @@ mod tests {
 
     #[test]
     fn each_optional_key() {
-        let l = listener(r#"select = ["rdp:active", "console"]"#);
-        assert_eq!(l.select, [Selector::RdpActive, Selector::Console]);
+        let l = listener(r#"select = ["rdp:user=alice", "console"]"#);
+        assert_eq!(l.select, [user(None, "alice"), Selector::Console]);
         assert_eq!(listener("rebind = 'follow'").rebind, Rebind::Follow);
         assert_eq!(listener("rebind = 'on_connect'").rebind, Rebind::OnConnect);
         assert_eq!(listener("monitor = 'all'").monitor, Monitor::All);
@@ -497,6 +551,46 @@ mod tests {
         assert_eq!(listener("keysym_toggle_debounce_ms = 0").debounce, 0);
         let l = listener("[listener.keysym_overrides]\nMuhenkan = 'VK_NONCONVERT'");
         assert_eq!(l.keysym_overrides.len(), 1);
+    }
+
+    #[test]
+    fn selectors_that_follow_anyone_need_the_declaration() {
+        let both = "trust_all_rdp_users = true\ntrust_all_rdp_clients = true\n";
+        let l = listener(&format!(
+            "select = ['rdp:active', 'rdp:signin', 'console']\n{both}"
+        ));
+        assert_eq!(
+            l.select,
+            [Selector::RdpActive, Selector::RdpSignin, Selector::Console]
+        );
+        let w = warnings(&[l]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with(r#"listener "operate": "rdp:active" is in select"#));
+        assert!(w[1].starts_with(r#"listener "operate": "rdp:signin" is in select"#));
+        assert!(warnings(&[listener("select = ['rdp:user=alice', 'console']")]).is_empty());
+        listener("trust_all_rdp_users = false\ntrust_all_rdp_clients = false");
+
+        let of = |extra: &str| error(&format!("[[listener]]\n{REQUIRED}{extra}"));
+        for (selector, key, other) in [
+            ("rdp:active", "trust_all_rdp_users", "trust_all_rdp_clients"),
+            ("rdp:signin", "trust_all_rdp_clients", "trust_all_rdp_users"),
+        ] {
+            let needs = format!(r#"listener "operate": select: "{selector}" needs {key} = true"#);
+            let select = format!("select = ['{selector}', 'console']\n");
+            assert!(of(&select).starts_with(&needs));
+            assert!(of(&format!("{select}{key} = false")).starts_with(&needs));
+            // The declaration of one does not count for the other.
+            let message = of(&format!("{select}{other} = true"));
+            let only = format!(r#"listener "operate": {other}: only with"#);
+            assert!(message.starts_with(&needs) || message.starts_with(&only));
+            assert!(of(&format!("{key} = true")).starts_with(&format!(
+                r#"listener "operate": {key}: only with "{selector}" in select"#
+            )));
+            assert_eq!(
+                of(&format!("{select}{key} = 'yes'")),
+                format!(r#"listener "operate": {key}: must be true or false"#)
+            );
+        }
     }
 
     #[test]

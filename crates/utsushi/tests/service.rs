@@ -414,8 +414,14 @@ fn install(dir: &Path, log_path: &Path) -> (Installed, SocketAddr, SocketAddr) {
     drop((first, second));
     let listener = |name: &str, bind: SocketAddr, select: &str| {
         format!(
-            "[[listener]]\nname = '{name}'\nbind = '{bind}'\npassword_file = '{}'\nselect = ['{select}']\n",
-            password_file.display()
+            "[[listener]]\nname = '{name}'\nbind = '{bind}'\npassword_file = '{}'\nselect = ['{select}']\n{}",
+            password_file.display(),
+            // The service refuses `rdp:active` without it.
+            if select == "rdp:active" {
+                "trust_all_rdp_users = true\n"
+            } else {
+                ""
+            }
         )
     };
     let config = dir.join("utsushi.toml");

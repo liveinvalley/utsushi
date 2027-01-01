@@ -32,7 +32,7 @@ npm ci
 ```
 
 - **`jis`** sets four values under `i8042prt\Parameters`, as the [AppStream documentation](https://docs.aws.amazon.com/appstream2/latest/developerguide/special-considerations-japanese-language-settings.html) gives them. [Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/ps-2--i8042prt--driver) documents only that type and subtype can be overridden there. **Check with `./run.sh keyboard` that it says type 7** before testing.
-- utsushi has four listeners. 5900 (the console) and 5901 (the RDP session, `rdp:active`) have the [sample for Japanese](../../docs/configuration.md#sample-for-japanese); Guacamole has a connection for each. 5902 (`exclusive`) and 5903 (`plain`) show the console without it, so that TigerVNC's Japanese keys go by scan code.
+- utsushi has four listeners. 5900 (the console) and 5901 (the RDP session, `rdp:active`, with `trust_all_rdp_users`: every account of this machine is the tester's own) have the [sample for Japanese](../../docs/configuration.md#sample-for-japanese); Guacamole has a connection for each. 5902 (`exclusive`) and 5903 (`plain`) show the console without it, so that TigerVNC's Japanese keys go by scan code.
 - `guacamole` is needed only for tests with Guacamole.
 - The sign-in screen does not ask for Ctrl+Alt+Del (`DisableCAD`) until `./run.sh cad on`.
 - The passwords are generated in Secrets Manager. That of `tester` can be typed by hand and has symbols that sit on different keys of a JIS and a US keyboard.
