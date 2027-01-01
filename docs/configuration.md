@@ -57,8 +57,8 @@ Only the folder that holds a file is checked, not the folders above it. A link i
 | `trust_all_rdp_clients` | `true`: you trust everyone who can connect by RDP, without an account too. Required with `rdp:signin`, not allowed without it; [see below](#selectors-that-follow-whoever-connects) | `false` |
 | `rebind` | `"follow"`: clients move to another session when `select` gives another one. `"on_connect"`: they stay until the last one leaves | `"follow"` |
 | `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
-| `max_clients` | Connections at once, at least 1 | 8 |
-| `trusted_sources` | List of IP addresses whose failed logins are never delayed | `[]` |
+| `max_clients` | Clients at once that have logged in, at least 1. Connections that have not logged in yet do not count, [see below](#connections-that-have-not-logged-in) | 8 |
+| `trusted_sources` | List of IP addresses whose failed logins are never delayed, and that have no limit of their own for connections that have not logged in. For a gateway such as guacd | `[]` |
 | `view_only` | `true`: clients only watch. They send no input and have no clipboard | `false` |
 | `input` | Who may operate: `"shared"`, everyone; `"exclusive"`, the client that operated last; `"first"`, the one that has been connected longest | `"shared"` |
 | `shared_flag` | What happens if a client asks for exclusive access: `"always_shared"`, nothing; `"honor"`, the other clients of the listener are closed; `"refuse_exclusive"`, it is refused while others are connected | `"always_shared"` |
@@ -118,6 +118,18 @@ trust_all_rdp_clients = true
 - **Without Network Level Authentication, `rdp:signin` gives a session to anyone.** An RDP client without credentials got a sign-in screen; 3 s later the clients of the listener saw it; the operator signed in there; the session of that user was then on the screen of the RDP client. With Network Level Authentication on, the two attempts that were made got no session (no credentials; an account without the right to sign in by RDP). Other ways were not tried, so do not rely on it alone.
 - utsushi does not read whether Network Level Authentication is on: the setting can change after the start, and it is not known to be enough.
 - The keys are for each listener, and one does not stand for the other.
+
+## Connections that have not logged in
+
+Somebody who can reach a listener can open connections without the password. So that they keep nobody out:
+
+- Such connections never take one of the `max_clients` places. Each listener has 64 places for them.
+- One address has 8 of these at most; one more closes its oldest. All of `127.0.0.0/8` counts as one address, and so does an IPv6 `/64`. Addresses in `trusted_sources` have no such limit.
+- If all 64 are taken, a new connection closes the oldest one that has not logged in.
+- A client has 30 s in all to send its protocol version (with `x509plain`: to choose the security type, and 30 s more for TLS), and then 2 minutes in all to log in. The delay after failed logins is not counted.
+- With `x509plain`, one address starts 30 connections in 10 s at most; further ones are closed at once.
+
+A gateway that opens many connections at once from one address, such as guacd, belongs in `trusted_sources`.
 
 ## Clipboard
 

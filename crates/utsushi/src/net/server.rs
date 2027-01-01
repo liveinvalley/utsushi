@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,6 +18,7 @@ use utsushi_rfb::keys::{Millis, Override};
 
 use super::handshake::Passed;
 use super::input::{ConnectionId, ConnectionIds};
+use super::pending::{self, Arrival, Places, Rates};
 use super::seat::{Bound, Stills};
 use super::security::Security;
 use super::{connection, handshake};
@@ -27,17 +27,24 @@ use crate::config::{DEFAULT_DEBOUNCE, Monitor, SharedFlag};
 /// `--max-clients` default.
 pub const DEFAULT_MAX_CLIENTS: usize = 8;
 
-/// How long the handshake waits for each read from the client. Without it, a
-/// client that sends nothing would hold one of the `max_clients` places for
-/// ever. The failed-authentication delay is not counted.
-pub const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a client has, in all, for what comes before it may guess: its
+/// ProtocolVersion, and with X509Plain the choice of it; as long again for
+/// TLS. A client that sends a byte now and then gets no more.
+pub const OPENING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a client then has, in all, until the handshake ends. A viewer asks
+/// for the password only now, and with X509Plain it may show the certificate
+/// first. The failed-authentication delay is not counted.
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub security: Security,
     /// The desktop name sent in ServerInit.
     pub name: String,
-    /// Connections beyond this number are closed at once.
+    /// The places for clients that have authenticated. A connection that comes
+    /// while all are taken is closed at once. Those that have not authenticated
+    /// have places of their own (`pending`).
     pub max_clients: usize,
     /// Sources whose failed authentications are never recorded.
     pub trusted_sources: Vec<IpAddr>,
@@ -98,8 +105,18 @@ pub(crate) struct Shared {
     gates: Mutex<HashMap<u128, Arc<tokio::sync::Mutex<()>>>>,
     trusted: Vec<Source>,
     epoch: Instant,
-    active: AtomicUsize,
+    seats: Mutex<Seats>,
     clients: Clients,
+}
+
+/// Who has a place on the listener, and how to close those that have not
+/// authenticated.
+#[derive(Debug)]
+struct Seats {
+    places: Places,
+    /// One for each pending connection. Sending closes it.
+    closers: HashMap<u64, oneshot::Sender<()>>,
+    rates: Rates,
 }
 
 impl Shared {
@@ -109,6 +126,7 @@ impl Shared {
             .iter()
             .map(|ip| source_of(*ip))
             .collect();
+        let places = Places::new(config.max_clients);
         Self {
             config,
             bound,
@@ -117,7 +135,11 @@ impl Shared {
             gates: Mutex::new(HashMap::new()),
             trusted,
             epoch: Instant::now(),
-            active: AtomicUsize::new(0),
+            seats: Mutex::new(Seats {
+                places,
+                closers: HashMap::new(),
+                rates: Rates::default(),
+            }),
             clients: Clients::default(),
         }
     }
@@ -135,6 +157,42 @@ impl Shared {
 
     fn gates(&self) -> MutexGuard<'_, HashMap<u128, Arc<tokio::sync::Mutex<()>>>> {
         self.gates.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn seats(&self) -> MutexGuard<'_, Seats> {
+        self.seats.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connection was accepted. `Ok`: it has a place until the [`Place`] is
+    /// dropped, and is to be closed if the receiver gets something. `Err`: why
+    /// it is closed at once.
+    fn arrive(
+        self: &Arc<Self>,
+        id: ConnectionId,
+        ip: IpAddr,
+    ) -> Result<(Place, oneshot::Receiver<()>), &'static str> {
+        let group = pending::limited(ip, &self.config.trusted_sources);
+        let mut seats = self.seats();
+        if let (Some(group), Security::X509Plain(_)) = (group, &self.config.security)
+            && !seats.rates.counted(group, self.now_ms())
+        {
+            return Err("too many connections from its source");
+        }
+        let Arrival::Admitted { evicted } = seats.places.arrive(id.0, group) else {
+            return Err("too many clients");
+        };
+        if let Some(close) = evicted.and_then(|id| seats.closers.remove(&id)) {
+            // It may have ended by itself just now.
+            let _ = close.send(());
+        }
+        let (close, closed) = oneshot::channel();
+        seats.closers.insert(id.0, close);
+        let place = Place {
+            shared: Arc::clone(self),
+            id: id.0,
+            state: Seat::Pending,
+        };
+        Ok((place, closed))
     }
 
     /// Asks for a turn of `source` now.
@@ -302,12 +360,46 @@ impl Drop for Admitted<'_> {
     }
 }
 
-/// Decrements the number of active connections when a connection ends.
-struct Slot(Arc<Shared>);
+/// The place of a connection on its listener, given up when dropped.
+struct Place {
+    shared: Arc<Shared>,
+    id: u64,
+    state: Seat,
+}
 
-impl Drop for Slot {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seat {
+    /// Has not authenticated.
+    Pending,
+    Client,
+    /// Has no place any more.
+    Gone,
+}
+
+impl Place {
+    /// The connection has passed its handshake. `false`: it is to be closed,
+    /// since newer connections took its place meanwhile, or clients all the
+    /// places for them.
+    fn authenticated(&mut self) -> bool {
+        let mut seats = self.shared.seats();
+        seats.closers.remove(&self.id);
+        let admitted = self.state == Seat::Pending && seats.places.authenticated(self.id);
+        self.state = if admitted { Seat::Client } else { Seat::Gone };
+        admitted
+    }
+}
+
+impl Drop for Place {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::AcqRel);
+        let mut seats = self.shared.seats();
+        match self.state {
+            Seat::Pending => {
+                seats.closers.remove(&self.id);
+                seats.places.pending_left(self.id);
+            }
+            Seat::Client => seats.places.client_left(),
+            Seat::Gone => {}
+        }
     }
 }
 
@@ -355,22 +447,17 @@ pub async fn serve(
                 continue;
             }
         };
-        if shared.active.fetch_add(1, Ordering::AcqRel) >= shared.config.max_clients {
-            shared.active.fetch_sub(1, Ordering::AcqRel);
-            warn!(%peer, listener = ?name, "connection refused: too many clients");
-            drop(stream);
-            continue;
-        }
-        let slot = Slot(Arc::clone(&shared));
         let id = ids.next();
-        let span = info_span!("connection", id = id.0, %peer, listener = ?name);
-        tokio::spawn(
-            async move {
-                handle(&slot.0, id, stream, peer).await;
-                drop(slot);
+        let (place, closed) = match shared.arrive(id, peer.ip()) {
+            Ok(arrived) => arrived,
+            Err(reason) => {
+                warn!(%peer, listener = ?name, "connection refused: {reason}");
+                drop(stream);
+                continue;
             }
-            .instrument(span),
-        );
+        };
+        let span = info_span!("connection", id = id.0, %peer, listener = ?name);
+        tokio::spawn(handle(place, closed, id, stream, peer).instrument(span));
     }
 }
 
@@ -385,27 +472,62 @@ fn is_per_connection(e: &io::Error) -> bool {
     )
 }
 
-async fn handle(shared: &Arc<Shared>, id: ConnectionId, mut stream: TcpStream, peer: SocketAddr) {
+async fn handle(
+    mut place: Place,
+    mut closed: oneshot::Receiver<()>,
+    id: ConnectionId,
+    mut stream: TcpStream,
+    peer: SocketAddr,
+) {
+    let shared = &Arc::clone(&place.shared);
+    // Until it has authenticated, newer connections may need its place.
+    macro_rules! unless_closed {
+        ($handshake:expr) => {
+            tokio::select! {
+                biased;
+                _ = &mut closed => {
+                    info!("closed: it had not authenticated, and newer connections needed its place");
+                    return;
+                }
+                result = $handshake => result,
+            }
+        };
+    }
     info!("connected");
     if let Err(e) = stream.set_nodelay(true) {
         debug!(error = %e, "set_nodelay failed");
     }
     match &shared.config.security {
         Security::Vnc { password } => {
-            let result = handshake::run(shared, password, &mut stream, peer.ip()).await;
-            if let Some(passed) = passed(result) {
+            let result = unless_closed!(handshake::run(shared, password, &mut stream, peer.ip()));
+            if let Some(passed) = passed(result).filter(|_| admitted(&mut place)) {
                 let (reader, writer) = stream.into_split();
                 serve_client(shared, id, reader, writer, passed).await;
             }
         }
         Security::X509Plain(security) => {
-            let result = handshake::run_x509plain(shared, security, stream, peer.ip()).await;
-            if let Some((stream, passed)) = passed(result) {
+            let result = unless_closed!(handshake::run_x509plain(
+                shared,
+                security,
+                stream,
+                peer.ip()
+            ));
+            if let Some((stream, passed)) = passed(result).filter(|_| admitted(&mut place)) {
                 let (reader, writer) = tokio::io::split(stream);
                 serve_client(shared, id, reader, writer, passed).await;
             }
         }
     }
+}
+
+/// Whether a connection that has passed its handshake has a place as a client.
+/// If not, with a note in the log.
+fn admitted(place: &mut Place) -> bool {
+    let admitted = place.authenticated();
+    if !admitted {
+        warn!("refused after the handshake: too many clients");
+    }
+    admitted
 }
 
 /// What a handshake gave, or `None` with a note in the log.
