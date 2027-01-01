@@ -12,6 +12,9 @@ des = "0.9.0"
 # zlib of the extended clipboard messages, used only in src/zlib.rs. The limit
 # on what it unpacks is `clipboard::unpack_text`.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# What the encodings of pixels are made of: their constants, and the lengths of
+# Tight, which U-2 speaks of.
+utsushi-fb = { path = "../utsushi-fb" }
 # The key of the control pipe that a key event becomes.
 utsushi-ipc = { path = "../utsushi-ipc" }
 # Must match the Verus release in .devcontainer/install-verification-tools.sh.

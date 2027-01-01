@@ -1069,6 +1069,7 @@ dependencies = [
  "des",
  "miniz_oxide 0.9.1",
  "proptest",
+ "utsushi-fb",
  "utsushi-ipc",
  "vstd",
 ]

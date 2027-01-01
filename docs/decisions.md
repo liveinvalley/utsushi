@@ -676,7 +676,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
 6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
-**Consequences.** Guacamole gets no JPEG as long as it does not list Tight. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
+**Consequences.** Guacamole gets no JPEG as long as it does not list Tight. It does list it, with a quality, if its connection has the parameter `encodings` set to `tight zrle copyrect raw` (recorded in P5 stage 1, [report](p5/stage-1-report.md)); its parameters `compress-level` and `quality-level` have no effect. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
 
 **Alternatives.**
 
