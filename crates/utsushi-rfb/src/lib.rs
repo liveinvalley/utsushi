@@ -10,6 +10,7 @@ pub mod guess;
 pub mod handshake;
 pub mod keys;
 pub mod messages;
+pub mod order;
 pub mod outbox;
 pub mod packing;
 pub mod parse;
@@ -18,12 +19,14 @@ pub mod serialize;
 pub mod server;
 pub mod stream;
 pub mod update;
-// Verus knows its trait only.
+// Verus knows the traits of these two only.
+#[cfg(not(verus_only))]
+pub mod jpeg;
 #[cfg(not(verus_only))]
 pub mod zlib;
-// Else the dependency counts as unused there.
+// Else the dependencies count as unused there.
 #[cfg(verus_only)]
-use miniz_oxide as _;
+use {jpeg_encoder as _, miniz_oxide as _};
 
 #[cfg(test)]
 mod properties;

@@ -676,7 +676,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
 6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
-**Consequences.** Guacamole gets no JPEG as long as it does not list Tight. It does list it, with a quality, if its connection has the parameter `encodings` set to `tight zrle copyrect raw` (recorded in P5 stage 1, [report](p5/stage-1-report.md)); its parameters `compress-level` and `quality-level` have no effect. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
+**Consequences.** Guacamole gets no JPEG as long as it does not list Tight. The Owner's connections have it on (2027-01-01). It does list it, with a quality, if its connection has the parameter `encodings` set to `tight zrle copyrect raw` (recorded in P5 stage 1, [report](p5/stage-1-report.md)); its parameters `compress-level` and `quality-level` have no effect. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
 
 **Alternatives.**
 
@@ -691,3 +691,63 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 | H.264, which noVNC and TigerVNC list | Needs an encoder in C or one of Windows, and patents to look at |
 | Point 6: no source of any client, as in P1 | Also clean. But facts such as what guacd refuses would cost a test each |
 | Point 6: source of every client | Against ADR-013 |
+
+---
+
+## ADR-025: Several encodings at once, and the zlib streams
+
+Status: Proposed (2027-01-01) with P5 stage 5; the Owner asked for it and accepts it by merging that pull request.
+
+**Context.** Until P5 stage 4 a connection had one encoding at a time, and that was what limited the picture rate on C ([P5 stage 3 report](p5/stage-3-report.md#measured-on-platform-c)). zlib stands in the way of more: what it packs refers to up to 32 KB of what went through the same stream before, so the next piece has to wait for the last one.
+
+- ZRLE has one stream for the life of the connection, and no way to reset it (RFC 6143 §7.7.6).
+- Tight has four streams. Each rectangle names one, and may reset any of them (community specification).
+
+**The ways.** "With history": the packer goes on from the last piece of its stream. "Alone": the piece refers to nothing before it. In Tight its rectangle resets the stream; in ZRLE its data is put into the middle of the stream, which zlib allows after a flush.
+
+| | Way | Encodings at once | Small updates | A thread needs |
+|---|---|---|---|---|
+| **A** | One stream, with history | 1 | Smallest | The packer |
+| **B** | Several streams, each with history | 4 in Tight, 1 in ZRLE | A little larger than A, as the history is spread | The packer of its stream; the pieces of a stream in order |
+| **C** | One stream, every piece alone | No limit | Largest | Nothing |
+| **D** | Several streams, every piece alone | No limit | Largest | Nothing. For the server the same as C |
+| **E** | Stream 0 with history for small updates; the pieces of large ones alone, on another stream | No limit | Smallest | Nothing for large updates. Tight only: in ZRLE the two cannot be mixed |
+
+**Measured** (devcontainer, arm64, 8 cores, release build, `rfb-measure bench`, 1920×1080, every pixel, level 1, median of 31, ms; the second of two runs differed by at most 5%):
+
+| | Threads | `text` | `desktop` | `full` | `video` |
+|---|---|---|---|---|---|
+| ZRLE, C | 1 | 13.7 | 10.6 | 24.6 | 37.3 |
+| | 2 | 7.1 | 5.9 | 13.4 | 20.9 |
+| | 3 | 5.4 | 4.5 | 9.3 | 14.4 |
+| Tight, A | 1 | 14.4 | 13.2 | 22.4 | 32.0 |
+| Tight, B | 2 | 7.5 | 7.6 | 12.7 | 17.4 |
+| | 3 | 5.4 | 5.5 | 8.8 | 12.0 |
+| Tight, C, D, E | 2 | 7.3 | 7.3 | 12.6 | 17.4 |
+| | 3 | 5.2 | 5.5 | 8.8 | 11.9 |
+
+For whole frames the bytes of Tight are the same within 0.5% in every way. They differ for small updates (bytes for each of 100 updates of a text, each at another place):
+
+| Update | ZRLE alone (C) | ZRLE with history (A) | Tight with history (A) | Tight alone (C, D) |
+|---|---|---|---|---|
+| 10×20 | 118 | 117 | 126 | 130 |
+| 100×20 | 727 | 533 | 669 | 777 |
+| 600×20 | 3,364 | 2,831 | 2,321 | 3,096 |
+| 600×200 | 36,680 | 36,554 | 33,192 | 33,410 |
+
+**Decision.**
+
+1. A connection may have **two** encodings at once, the second only if a processor is free.
+2. **ZRLE: C.** It is the only way to have more than one at once. Small updates grow by up to 36%, which is 0.2 KB for 100×20 pixels.
+3. **Tight: A for now**, with JPEG beside it. The formal text, the encoder and the `Outbox` take the stream and the reset for each rectangle, and all of A to E are proved and tested there. Which one is used is decided in one function, `need` in `sending.rs`.
+4. **Which of B and E Tight gets is open.** Both halve the time here. It is to be measured on C under load. E has no order to keep between threads, and nothing that limits it to four; B needs no threshold between small and large.
+
+**Consequences.** Until point 4 is decided, a client that lists Tight first gets large changes more slowly than one with ZRLE. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| The tiles on one thread, zlib on another | At most 14% less time on C, where two threads that each do both take about 40% less ([measured](p5/specifications.md#45-sending-while-encoding-and-more-threads)) |
+| Three encodings at once | Faster still, but C has four processors, and the capture and other connections need them. To be measured with point 4 |
+| ZRLE with history for small updates, and alone for large ones | A packer cannot go on after data that it has not seen: the client's history is then another one |

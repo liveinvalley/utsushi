@@ -78,3 +78,10 @@ path = "fuzz_targets/zrle.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tight"
+path = "fuzz_targets/tight.rs"
+test = false
+doc = false
+bench = false

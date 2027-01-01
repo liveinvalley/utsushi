@@ -48,6 +48,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # The certificates of the X509Plain tests.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
+# Another JPEG implementation than the product's, as with zlib.
+zune-jpeg = "0.5"
 
 # The CI test of the installed service (tests/service.rs).
 [target.'cfg(windows)'.dev-dependencies]

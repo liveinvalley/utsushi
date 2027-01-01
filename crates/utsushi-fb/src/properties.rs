@@ -13,6 +13,7 @@ use crate::pixel::{PixelFormat, convert};
 use crate::pointer::Pointer;
 use crate::rect::{FrameSize, Rect};
 use crate::region::{MAX_REGION_RECTS, Region};
+use crate::tight::{self, Parts};
 use crate::tile::{TILE_SIZE, changed_tiles};
 use crate::view::Shared;
 use crate::zrle::{MAX_ZRLE, encode};
@@ -419,30 +420,83 @@ fn decode_zrle(mut b: &[u8], w: usize, h: usize, len: usize) -> Vec<Vec<u8>> {
     picture
 }
 
+/// One of two has three bytes for 32 bits, which [`valid_format`] hardly ever gives.
+fn short_or_any() -> impl Strategy<Value = PixelFormat> {
+    prop_oneof![
+        1 => valid_format(),
+        // The one above hardly ever has a CPIXEL of 3 bytes.
+        1 => (any::<bool>(), 1u8..=24, prop_oneof![Just(0u8), Just(8)]).prop_map(
+            |(big_endian, depth, up)| PixelFormat {
+                bits_per_pixel: 32,
+                depth,
+                big_endian,
+                true_colour: true,
+                red_max: 255,
+                green_max: 255,
+                blue_max: 255,
+                red_shift: up,
+                green_shift: up + 8,
+                blue_shift: up + 16,
+            },
+        ),
+    ]
+}
+
+// ---- E-2 --------------------------------------------------------------------
+
+/// The TPIXEL of one BGRA pixel: red, green and blue, if each has 8 of 24 bits.
+fn reference_tpixel(bgra: &[u8], f: &PixelFormat) -> Vec<u8> {
+    let maxima = [f.red_max, f.green_max, f.blue_max];
+    if f.bits_per_pixel == 32 && f.depth == 24 && maxima == [255; 3] {
+        vec![bgra[2], bgra[1], bgra[0]]
+    } else {
+        reference_pixel(bgra, f)
+    }
+}
+
+/// The pixels of Tight without JPEG, each `len` bytes, and the control byte.
+fn decode_tight(p: &Parts, w: usize, h: usize, len: usize) -> (u8, Vec<Vec<u8>>) {
+    let control = p.head[0];
+    let pixels = |b: &[u8]| b.chunks(len).map(<[u8]>::to_vec).collect::<Vec<_>>();
+    let all = match control >> 4 {
+        8 => {
+            assert!(p.data.is_empty());
+            vec![p.head[1..].to_vec(); w * h]
+        }
+        0..4 => {
+            assert_eq!(p.head.len(), 1);
+            pixels(&p.data)
+        }
+        4..8 => {
+            assert_eq!(p.head[1], 1);
+            let colours = pixels(&p.head[3..]);
+            assert_eq!(colours.len(), usize::from(p.head[2]) + 1);
+            let places: Vec<u8> = if colours.len() == 2 {
+                let row = |r: &[u8]| (0..w).map(|i| r[i / 8] >> (7 - i % 8) & 1).collect();
+                p.data
+                    .chunks(w.div_ceil(8))
+                    .flat_map(|r| -> Vec<u8> { row(r) })
+                    .collect()
+            } else {
+                p.data.clone()
+            };
+            places
+                .iter()
+                .map(|&i| colours[usize::from(i)].clone())
+                .collect()
+        }
+        kind => panic!("kind {kind}"),
+    };
+    (control, all)
+}
+
 proptest! {
     /// E-1: for every format that `validate` takes, rectangles of up to 150×64 (three
     /// tiles) at any place of a frame, and 1 to 20 colours, so that every kind of
     /// tile and every width of an index is met.
     #[test]
     fn e1_zrle_reads_back(
-        format in prop_oneof![
-            1 => valid_format(),
-            // The one above hardly ever has a CPIXEL of 3 bytes.
-            1 => (any::<bool>(), 1u8..=24, prop_oneof![Just(0u8), Just(8)]).prop_map(
-                |(big_endian, depth, up)| PixelFormat {
-                    bits_per_pixel: 32,
-                    depth,
-                    big_endian,
-                    true_colour: true,
-                    red_max: 255,
-                    green_max: 255,
-                    blue_max: 255,
-                    red_shift: up,
-                    green_shift: up + 8,
-                    blue_shift: up + 16,
-                },
-            ),
-        ],
+        format in short_or_any(),
         (x, y, w, h) in (0u32..=3, 0u32..=70, 1u32..=150, 1u32..=64),
         colours in vec(any::<[u8; 4]>(), 1..=20),
         seed in any::<u32>(),
@@ -625,5 +679,53 @@ proptest! {
                 }
             }
         }
+    }
+
+    /// E-2: as E-1, with up to 300 colours, and any stream.
+    #[test]
+    fn e2_tight_reads_back(
+        format in short_or_any(),
+        (x, y, w, h) in (0u32..=3, 0u32..=70, 1u32..=150, 1u32..=64),
+        colours in prop_oneof![
+            vec(any::<[u8; 4]>(), 1..=3),
+            vec(any::<[u8; 4]>(), 4..=300),
+        ],
+        seed in any::<u32>(),
+        pad in 0usize..=8,
+        (stream, reset) in (0u8..4, any::<bool>()),
+    ) {
+        let valid = format.validate().expect("valid");
+        let size = FrameSize::new(x + w + 1, y + h + 1);
+        let stride = 4 * size.width as usize + pad;
+        let mut state = seed;
+        let mut pixels = Vec::new();
+        for _ in 0..size.height {
+            for _ in 0..size.width {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                pixels.extend(colours[(state >> 16) as usize % colours.len()]);
+            }
+            pixels.extend(std::iter::repeat_n(7, pad));
+        }
+        let frame = FrameRef::new(&pixels, size, stride).expect("complete");
+        let r = Rect::new(x, y, w, h);
+        let parts = tight::encode(&frame, r, &valid, stream, reset);
+        let (mut expected, mut red_green_blue) = (Vec::new(), Vec::new());
+        for py in y..y + h {
+            for px in x..x + w {
+                let i = py as usize * stride + 4 * px as usize;
+                expected.push(reference_tpixel(&pixels[i..i + 4], &format));
+                red_green_blue.extend([pixels[i + 2], pixels[i + 1], pixels[i]]);
+            }
+        }
+        let (control, got) = decode_tight(&parts, w as usize, h as usize, expected[0].len());
+        prop_assert!(got == expected);
+        if control < 0x80 {
+            prop_assert_eq!(control >> 4 & 3, stream);
+            let packed = parts.data.len() >= tight::MIN_PACKED;
+            prop_assert_eq!(control & 15, u8::from(reset && packed) << stream);
+        } else {
+            prop_assert_eq!(control, 0x80);
+        }
+        prop_assert!(tight::rgb(&frame, r) == red_green_blue);
     }
 }

@@ -18,6 +18,8 @@ use crate::messages::{
     ENCODING_RAW, PixelFormat,
 };
 use crate::outbox::MAX_RECTANGLE;
+#[cfg(verus_only)]
+use crate::outbox::lemma_length_read;
 use crate::update::{Header, push16, push32, write_header};
 #[cfg(verus_only)]
 use crate::update::{PixelLengths, be16, be32, body_ok, header_wire};
@@ -26,6 +28,7 @@ use utsushi_fb::frame::FrameRef;
 use utsushi_fb::pixel::{ValidPixelFormat, append_pixels};
 #[allow(unused_imports)]
 use utsushi_fb::rect::*;
+use utsushi_fb::tight::{self, Jpeg};
 use vstd::prelude::*;
 
 /// The server's pixel format (P1 instruction 3.1): 32 bits per pixel, depth
@@ -373,6 +376,56 @@ pub fn raw_rectangle(
         assert(out@.take(12) =~= head);
         assert(r.w * 0 == 0 && 0 * r.h == 0);
         assert(out@.len() == 12 + bytes);
+    }
+    Some(out)
+}
+
+/// A rectangle of Tight as JPEG. `None`: the encoder failed, or the picture would be
+/// too long; then the rectangle goes without JPEG.
+pub fn jpeg_rectangle<J: Jpeg>(
+    h: Header,
+    frame: &FrameRef<'_>,
+    r: Rect,
+    quality: u8,
+    jpeg: &mut J,
+) -> (o: Option<Vec<u8>>)
+    requires
+        h.encoding == utsushi_fb::encoding::ENCODING_TIGHT,
+        h.width == r.w,
+        h.height == r.h,
+        !empty(r),
+        inside_frame(r, frame.size_spec()),
+        r.w <= utsushi_fb::pieces::MAX_PIECE_WIDTH,
+        r.h <= utsushi_fb::pieces::CELL,
+        quality <= 9,
+    ensures
+        o matches Some(b) ==> {
+            &&& b@.len() <= MAX_RECTANGLE
+            &&& forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@)
+        },
+{
+    let rgb = tight::rgb(frame, r);
+    let mut picture: Vec<u8> = Vec::new();
+    // The header, the control byte and the length take at most 16 bytes.
+    if !jpeg.encode(&rgb, h.width, h.height, quality, MAX_RECTANGLE - 16, &mut picture) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(16 + picture.len());
+    write_header(h, &mut out);
+    out.push(tight::JPEG);
+    let ghost head = out@;
+    tight::write_length(picture.len(), &mut out);
+    let ghost length = out@.skip(13);
+    proof {
+        assert(out@ =~= head + length);
+    }
+    out.extend_from_slice(&picture);
+    proof {
+        let body = out@.skip(12);
+        assert(out@.take(12) =~= header_wire(h));
+        assert(body[0] == tight::JPEG);
+        assert(body.skip(1) =~= length + picture@);
+        lemma_length_read(length, picture@);
     }
     Some(out)
 }

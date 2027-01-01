@@ -3,8 +3,8 @@
 //!
 //! Third-party code behind the traits [`Unpack`] and [`Pack`], which say what is
 //! taken from it: the limits are in [`crate::clipboard::unpack_text`] and
-//! [`crate::packing::Stream::pack`], not in this file. Verus does not see it (`verus-coverage-allowlist.txt`), and no
-//! proof relies on more than the trait says.
+//! [`crate::packing::pack`], not in this file. Verus does not see it
+//! (`verus-coverage-allowlist.txt`), and no proof relies on more than the trait says.
 
 use crate::clipboard::{Step, UNPACK_STEP, Unpack};
 use crate::packing::{PACK_STEP, Pack, Packed};
@@ -78,7 +78,8 @@ pub fn pack_text(text: &str) -> Vec<u8> {
     pack(&long)
 }
 
-/// The zlib stream of an encoding, which goes on for the whole connection.
+/// zlib for an encoding: one stream that goes on over many rectangles, or a part of
+/// one that stands by itself.
 ///
 /// `full`: the last call filled its buffer. Then the next one may give only what
 /// was left over, without a flush, and still leave room in its own buffer. So
@@ -88,13 +89,24 @@ pub struct Deflate {
     full: bool,
 }
 
-impl Pack for Deflate {
-    fn begin(level: u8) -> Self {
-        let flags = create_comp_flags_from_zip_params(i32::from(level), 15, 0);
+impl Deflate {
+    /// `window` below 0: without the two bytes that begin a zlib stream.
+    fn new(level: u8, window: i32) -> Self {
+        let flags = create_comp_flags_from_zip_params(i32::from(level), window, 0);
         Deflate {
             state: Box::new(CompressorOxide::new(flags)),
             full: false,
         }
+    }
+}
+
+impl Pack for Deflate {
+    fn begin(level: u8) -> Self {
+        Deflate::new(level, 15)
+    }
+
+    fn begin_apart(level: u8) -> Self {
+        Deflate::new(level, -15)
     }
 
     fn step(&mut self, data: &[u8], from: usize, out: &mut Vec<u8>) -> Packed {

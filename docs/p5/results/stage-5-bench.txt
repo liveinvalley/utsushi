@@ -1,0 +1,56 @@
+1920x1080 text, ZRLE, 1 threads: 13.7 16.9, of it cutting 0.0; 549 KB
+1920x1080 text, ZRLE, 2 threads: 7.1 7.8, of it cutting 0.0; 549 KB
+1920x1080 text, ZRLE, 3 threads: 5.4 8.8, of it cutting 0.0; 549 KB
+1920x1080 text, Tight, one stream (A), 1 threads: 14.4 16.5, of it cutting 0.0; 498 KB
+1920x1080 text, Tight, several streams (B), 1 threads: 14.2 16.2, of it cutting 0.0; 498 KB
+1920x1080 text, Tight, several streams (B), 2 threads: 7.5 10.0, of it cutting 0.0; 499 KB
+1920x1080 text, Tight, several streams (B), 3 threads: 5.4 9.7, of it cutting 0.0; 499 KB
+1920x1080 text, Tight, each piece alone (C, D, E), 1 threads: 13.7 15.1, of it cutting 0.0; 499 KB
+1920x1080 text, Tight, each piece alone (C, D, E), 2 threads: 7.3 9.3, of it cutting 0.0; 499 KB
+1920x1080 text, Tight, each piece alone (C, D, E), 3 threads: 5.2 8.2, of it cutting 0.0; 499 KB
+1920x1080 text, Tight, one stream, and JPEG, 1 threads: 18.5 19.7, of it cutting 4.5; 498 KB
+1920x1080 text, Tight, one stream, and JPEG, 2 threads: 19.4 20.5, of it cutting 4.5; 498 KB
+1920x1080 text, Tight, one stream, and JPEG, 3 threads: 19.6 20.3, of it cutting 4.5; 498 KB
+1920x1080 desktop, ZRLE, 1 threads: 10.6 11.4, of it cutting 0.0; 402 KB
+1920x1080 desktop, ZRLE, 2 threads: 5.9 6.4, of it cutting 0.0; 402 KB
+1920x1080 desktop, ZRLE, 3 threads: 4.5 6.5, of it cutting 0.0; 402 KB
+1920x1080 desktop, Tight, one stream (A), 1 threads: 13.2 14.2, of it cutting 0.0; 422 KB
+1920x1080 desktop, Tight, several streams (B), 1 threads: 13.3 15.5, of it cutting 0.0; 422 KB
+1920x1080 desktop, Tight, several streams (B), 2 threads: 7.6 7.9, of it cutting 0.0; 424 KB
+1920x1080 desktop, Tight, several streams (B), 3 threads: 5.5 7.4, of it cutting 0.0; 424 KB
+1920x1080 desktop, Tight, each piece alone (C, D, E), 1 threads: 13.2 13.7, of it cutting 0.0; 424 KB
+1920x1080 desktop, Tight, each piece alone (C, D, E), 2 threads: 7.3 10.1, of it cutting 0.0; 424 KB
+1920x1080 desktop, Tight, each piece alone (C, D, E), 3 threads: 5.5 7.9, of it cutting 0.0; 424 KB
+1920x1080 desktop, Tight, one stream, and JPEG, 1 threads: 18.4 20.5, of it cutting 4.4; 304 KB
+1920x1080 desktop, Tight, one stream, and JPEG, 2 threads: 17.8 20.8, of it cutting 4.4; 304 KB
+1920x1080 desktop, Tight, one stream, and JPEG, 3 threads: 18.3 19.2, of it cutting 4.4; 304 KB
+1920x1080 full, ZRLE, 1 threads: 24.6 26.5, of it cutting 0.0; 1726 KB
+1920x1080 full, ZRLE, 2 threads: 13.4 15.7, of it cutting 0.0; 1726 KB
+1920x1080 full, ZRLE, 3 threads: 9.3 13.6, of it cutting 0.0; 1726 KB
+1920x1080 full, Tight, one stream (A), 1 threads: 22.4 24.5, of it cutting 0.0; 1632 KB
+1920x1080 full, Tight, several streams (B), 1 threads: 23.2 24.9, of it cutting 0.0; 1632 KB
+1920x1080 full, Tight, several streams (B), 2 threads: 12.7 20.5, of it cutting 0.0; 1636 KB
+1920x1080 full, Tight, several streams (B), 3 threads: 8.8 13.7, of it cutting 0.0; 1636 KB
+1920x1080 full, Tight, each piece alone (C, D, E), 1 threads: 23.2 31.9, of it cutting 0.0; 1636 KB
+1920x1080 full, Tight, each piece alone (C, D, E), 2 threads: 12.6 16.4, of it cutting 0.0; 1636 KB
+1920x1080 full, Tight, each piece alone (C, D, E), 3 threads: 8.8 17.7, of it cutting 0.0; 1636 KB
+1920x1080 full, Tight, one stream, and JPEG, 1 threads: 37.3 43.9, of it cutting 7.7; 1333 KB
+1920x1080 full, Tight, one stream, and JPEG, 2 threads: 33.0 34.4, of it cutting 7.7; 1333 KB
+1920x1080 full, Tight, one stream, and JPEG, 3 threads: 33.5 36.5, of it cutting 7.7; 1333 KB
+1920x1080 video, ZRLE, 1 threads: 37.3 44.3, of it cutting 0.0; 5058 KB
+1920x1080 video, ZRLE, 2 threads: 20.9 29.2, of it cutting 0.0; 5058 KB
+1920x1080 video, ZRLE, 3 threads: 14.4 21.2, of it cutting 0.0; 5058 KB
+1920x1080 video, Tight, one stream (A), 1 threads: 32.0 40.7, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, several streams (B), 1 threads: 31.3 44.3, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, several streams (B), 2 threads: 17.4 18.3, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, several streams (B), 3 threads: 12.0 24.7, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, each piece alone (C, D, E), 1 threads: 32.7 34.3, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, each piece alone (C, D, E), 2 threads: 17.4 22.1, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, each piece alone (C, D, E), 3 threads: 11.9 19.8, of it cutting 0.0; 5393 KB
+1920x1080 video, Tight, one stream, and JPEG, 1 threads: 29.0 31.8, of it cutting 6.1; 270 KB
+1920x1080 video, Tight, one stream, and JPEG, 2 threads: 19.1 25.4, of it cutting 6.1; 270 KB
+1920x1080 video, Tight, one stream, and JPEG, 3 threads: 15.2 20.1, of it cutting 6.1; 270 KB
+text 10x20, each of 100 updates: ZRLE apart 118 bytes, 11 us; with history 117 bytes, 4 us; Tight 126 bytes, 3 us; Tight alone 130 bytes
+text 100x20, each of 100 updates: ZRLE apart 727 bytes, 20 us; with history 533 bytes, 14 us; Tight 669 bytes, 16 us; Tight alone 777 bytes
+text 600x20, each of 100 updates: ZRLE apart 3364 bytes, 80 us; with history 2831 bytes, 68 us; Tight 2321 bytes, 78 us; Tight alone 3096 bytes
+text 600x200, each of 100 updates: ZRLE apart 36680 bytes, 767 us; with history 36554 bytes, 739 us; Tight 33192 bytes, 776 us; Tight alone 33410 bytes

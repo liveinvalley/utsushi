@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.2 (2027-01-01). Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -15,7 +15,8 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | Module | Holds | Bodies and proofs in |
 |---|---|---|
 | `utsushi-rfb/src/update.rs` | U-1, U-2 | Here; in use from stage 2 |
-| `utsushi-rfb/src/outbox.rs` | U-3, U-4 | Here (the trial of §10); in use from stage 2 |
+| `utsushi-rfb/src/outbox.rs` | U-3, U-4 | Here (the trial of §10); in use from stage 2; written anew in stage 5 |
+| `utsushi-rfb/src/order.rs` | U-4: what a client reads of each stream | Stage 5 |
 | `utsushi-rfb/src/server.rs` | U-2 for the rectangles without compression; the other messages | Stage 2 |
 | `utsushi-rfb/src/packing.rs` | The packing trait; U-4, the packer's half | Here; zlib behind it in stage 3 |
 | `utsushi-fb/src/encoding.rs` | E-3 | Here; in use from stage 3 |
@@ -29,7 +30,7 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-fb/src/pointer.rs` | W-5 | Stage 4 |
 | `utsushi-os/src/helper/spare.rs` | The helper's memory (§7) | Here; in use from stage 2 |
 
-`scripts/verify.sh` proves every module but `tight`, for which it checks the specifications only (`proofs-pending-modules`).
+`scripts/verify.sh` proves every module; since stage 5 none has the mark `proofs-pending-modules`.
 
 ### 1.1 Beyond the instruction
 
@@ -41,7 +42,7 @@ The formal text needed answers that the instruction does not give. **These were 
 | 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays | §3.1 |
 | 3 | The run-length kinds of ZRLE: **left out at first**, but the formal decoder reads them. If stage 3 needs the gain, they can be added without a new approval | §3.2 |
 | 4 | A piece of ZRLE or Tight is at most 2048×64, cut on a grid of the frame. Raw keeps its strips of 2 MiB | §3.4 |
-| 5 | Tight uses one of its four streams | §3.2 |
+| 5 | Tight uses one of its four streams. *Version 1.2:* the text covers all four and their resets; the server still uses one for pieces without JPEG | §3.2, §4.5 |
 | 6 | A rectangle with more than 1 MiB after zlib closes the connection. That cannot happen with a zlib that works; the limit is there so that nothing rests on it | §4.3 |
 | 7 | The pointer is drawn at full size and scaled with the picture. A colour pointer is mixed by its alpha | §6 |
 | 8 | `utsushi-rfb` depends on `utsushi-fb`, for the constants and the lengths of Tight | – |
@@ -55,7 +56,7 @@ E-1 and E-2 say that what was written, **read as the specification says**, gives
 - CPIXEL has 3 bytes if the pixel has 32 bits, a depth of at most 24, and all channels lie in the lower or in the upper 3 bytes. If both hold, the lower ones are taken; the RFC does not say which.
 - TPIXEL has 3 bytes, red first, if the pixel has 32 bits, a depth of 24 and 8 bits for each channel.
 - `zrle::reads` reads tile after tile, and nothing may be left over. It knows all kinds of the RFC.
-- `tight::reads` reads the kinds that utsushi writes: fill, palette, copy.
+- `tight::reads` reads the kinds that utsushi writes: fill, palette, copy, on any of the four streams. `stream_of`, `resets` and `filtered` say what the control byte means.
 
 What the real decoders make of it is shown by check 3 of stage 7. That our reading of the specifications is right is also supported by the measuring client: its decoder, written from the same documents, gave the same pixels as Raw with TigerVNC's server ([report](stage-1-report.md#the-measuring-client)).
 
@@ -91,7 +92,7 @@ Level 1, without and with the two run-length kinds:
 
 **They save bytes, but hardly any time**: 4 to 14% of the bytes for screen content, nothing for video. On C they are 9% faster for `desktop`, 7% slower for `full`, and the same for `text`. Against it stand two more kinds to prove. **Recommended:** stage 3 begins without them. `zrle::reads` reads them already, so adding them changes a body and a proof, and no approved text.
 
-For Tight one palette for each piece is as good as one for each cell of 64×64 (556 against 557 KB, 427 against 383, 1,630 against 1,620), and 17 to 25% faster. All zlib data of Tight goes through stream 0.
+For Tight one palette for each piece is as good as one for each cell of 64×64 (556 against 557 KB, 427 against 383, 1,630 against 1,620), and 17 to 25% faster. All zlib data of Tight goes through stream 0, but for a picture that the JPEG encoder refuses (§4.5).
 
 ### 3.3 What goes as JPEG
 
@@ -105,6 +106,8 @@ For Tight one palette for each piece is as good as one for each cell of 64×64 (
 - The cells lie on a grid of the frame. So it does not depend on the damage whether a part of the screen looks sharp.
 
 Neighbours in a row that go as JPEG become one rectangle of up to 2048×64: in parts of 64×64 a picture took 458 KB, in rows 148 KB, and as a whole 138 KB.
+
+**Quality and colours** (stage 5; `utsushi-rfb/src/jpeg.rs`). The client's level 0 to 9 becomes the quality 15 to 96 of the standard's tables, in steps of 9: 69 for level 6, 87 for level 8. From level 8 on colours have the full resolution (4:4:4), below it half of it each way (4:2:0). The community specification leaves both to the server. They are ours and not copied from another server.
 
 No property rests on `is_picture`. Its arguments show that it depends on the pixels of the cell only; what it answers is tested.
 
@@ -134,12 +137,14 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
        │
        ├─▶ next_header ─▶ Outbox::lend ─▶ thread that encodes ─▶ Outbox::take_back ─┐
        │                                                                           │
-       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 2 held ◀──────────┘
+       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 3 held ◀──────────┘
                     reads the client's messages all the time
 ```
 
 - The list has the acknowledgement of the scan codes, the size, the pointer, the moves and the pieces, in that order, as today.
 - **A new pixel format, a new list of encodings and a new request count from the next update on.** The running one keeps what it began with. TigerVNC asks again while an update arrives, so a request that comes in the meantime is kept.
+- **Each rectangle has a slot** in the `Outbox`, opened by `lend` in the order of the list. Two may be with threads at once, and come back in any order; they are written in the order of the slots.
+- **For a client that takes JPEG the damage is cut on a thread first**, since that looks at every pixel (2.6 to 8.7 ms on C for a whole frame). The list is fixed after it.
 - The update keeps its frame (`Arc`) until its last piece is encoded, and no other.
 - In stage 2 the rows of Raw are copied as they are if the client's format is the server's. That is a matter of the body; F-5 stays.
 
@@ -149,21 +154,28 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
 
 `body_ok` says for each encoding what has to follow its header. For ZRLE that is a length and as many bytes; for Tight what the control byte, the filter and the palette ask for (`tight_ok`).
 
-Which body is given to which header is a matter of the code that puts them together, in `utsushi`, which Verus does not see. `Streams::zrle` builds the whole rectangle from the header, and its `ensures` say `body_ok`. `Streams::tight` says it of its data (`tight_data_ok`); that the first bytes fit the data is E-2. For the others, `server.rs` does the same since stage 2: `bare_rectangle`, `copy_rectangle`, `cursor_rectangle` and `raw_rectangle` build the whole rectangle, and their `ensures` say `rectangle_ok`: the header, and a body for which `body_ok` holds. They give `None` if header and body do not fit, and the connection ends.
+Which body is given to which header is a matter of the code that puts them together, in `utsushi`, which Verus does not see. `Ticket::zrle` and `Ticket::tight` build the whole rectangle from the header, and their `ensures` say `rectangle_ok`; for Tight that joins E-2 and the lengths. `jpeg_rectangle` does so for JPEG. For the others, `server.rs` does the same since stage 2: `bare_rectangle`, `copy_rectangle`, `cursor_rectangle` and `raw_rectangle` build the whole rectangle, and their `ensures` say `rectangle_ok`: the header, and a body for which `body_ok` holds. They give `None` if header and body do not fit, and the connection ends.
 
 ### 4.3 U-3 and U-4
 
-**The packing trait** (`packing::Pack`) promises three things of zlib:
+**The packing trait** (`packing::Pack`) promises four things of zlib:
 
 1. what it has read and what it has given, as sequences that only grow;
 2. that one step gives at most 16 KiB;
-3. that after `Done` all that it has read can be unpacked from what it has given.
+3. that after `Done` all that it has read can be unpacked from what it has given;
+4. (version 1.2) that a packer which began apart (`begin_apart`) gives no zlib header and refers to nothing before it. So what it gives can be read after anything else that was flushed, in any stream that has begun.
 
-That the bytes are valid zlib is not in it; tests unpack them. Every limit is ours: `Stream::pack` stops beyond 1 MiB. A piece has at most 524,320 bytes before zlib.
+That the bytes are valid zlib is not in it; tests unpack them. Every limit is ours: `packing::pack` stops beyond 1 MiB. A piece has at most 524,320 bytes before zlib.
 
-**U-4** is `Outbox::in_order`: for each stream, what was written and then what is held is all that the packer has given. It holds after every operation. There is no operation that drops a rectangle: one that was encoded is written, or the connection ends. A stream that failed stays closed (`is_open`).
+**U-4** is `Outbox::in_order`, and `order::valid` inside it. The log has one item for each rectangle of the connection, those in work included, and every item fits what the client has read of its stream before it. There are three ways to fit:
 
-**U-3** is `Outbox::bounded`: two rectangles of at most 2 MiB and 4 KiB, the one in work included, since the streams are lent only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
+- **It begins** the stream, from a new packer: nothing has come before, or the rectangle resets the stream.
+- **It follows:** the stream is all that one packer has given, and this is what the same packer gave next.
+- **It is apart:** the stream has begun, and the data stands by itself. After it nobody can follow.
+
+What was written are the first items of the log, and the slots have the rest. It holds after every operation, also while several rectangles are in work (`lemma_answered`: what comes for one changes nothing about those after it). There is no operation that drops a rectangle: one that was encoded is written, or the connection ends. If a packer fails, no rectangle comes back, and the connection ends.
+
+**U-3** is `Outbox::bounded`: three rectangles (two before version 1.2) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
 
 **A finding for stage 3:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
 
@@ -191,13 +203,18 @@ Asked by the Owner on 2027-01-01. Measured on C: the time until a reader has the
 - **On a slow line the bytes decide**, whatever the threads do.
 - **What makes encoding faster is packing pieces apart**: two threads take about 40% less time, three 55%. Each piece then begins without what came before, and ends with a flush; in order they are still the one stream that the RFC asks for. For whole frames the bytes stayed the same within 1%. For many small rectangles they would grow; that was not measured.
 
-**Recommended: stay with §4.1, and keep "packed apart" in reserve.**
+**Recommended in version 1.1, and replaced below: stay with §4.1, and keep "packed apart" in reserve.**
 
 - For the target, text that scrolls, one thread is likely enough (§11).
 - It takes changes to text that is approved here: the promise of `Pack` about one stream, `Outbox::lend`, which gives the streams to one thread, and "one encoding at a time for each connection" in the instruction §3.4.
 - C has 4 processors, and the capture and the other connections need them too. In these measurements they were idle.
 
-Stage 3 measures the whole way. If it falls short of 25 frames a second, this is the first thing to add, with an approval of its own.
+**Version 1.2, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
+
+- **A connection may have two encodings at once** (`AT_ONCE` in `sending.rs`). The second one begins only if a processor is free at that moment, under the limit of §8 for all connections together. So it never makes another connection wait for its turn longer than one piece.
+- **ZRLE:** the first piece of a connection begins the stream, and every other one is packed apart. None of them can use history, also in small updates: one that did would point into what its packer has not seen.
+- **Tight:** pieces without JPEG go through stream 0 with history, one at a time. JPEG needs no stream, so it can be in work beside them. If the encoder refuses a picture, the piece goes through stream 3, which it begins anew.
+- **`need` in `sending.rs` is the one place that decides this.** `Outbox::lend` takes any of the ways of ADR-025, in any order, and resets a stream where that is needed. So another way is a change of `need` alone.
 
 ## 5. Views
 
@@ -283,7 +300,7 @@ New are the threads that encode, and one for each View.
                                  │                                            │
                             connections ◀──── one of the two ────▶ connections
                                  │  ▲
-                    streams, frame│  │one rectangle
+                    ticket, frame │  │one rectangle
                                  ▼  │
                           threads that encode
 ```
@@ -295,13 +312,13 @@ S and V are the locks of the two hubs.
 | Pump | The section of the helper; S | Nothing |
 | View | A wake-up or the time; S; V | At no time two locks. While it draws, a frame (`Arc`), no lock |
 | Connection | Its client, its hub's wake-up, a rectangle that is being encoded; S or V for a moment | Its frame and its place. No lock |
-| A thread that encodes | Nothing. It has all it needs when it begins: the frame, the streams, the header | Nothing that another thread waits for with a lock |
+| A thread that encodes | Nothing. It has all it needs when it begins: the frame, the header, and a ticket with the packer if it goes on with one | Nothing that another thread waits for with a lock |
 | The list of Views | Its lock; inside it, S for a moment, to register a new View. As built in stage 4, a View takes its place on its own thread instead, so nothing is waited for inside this lock | – |
 
-**No edge closes a cycle.** A thread that encodes waits for nobody, so it always ends. The waits for locks go in one direction: list of Views, then S, or V alone. No thread that has S or V asks for another lock. A View waits for the session's hub and never the other way round: the pump wakes a View and goes on. And a client that does not read holds up only its own connection, which holds two rectangles and one frame.
+**No edge closes a cycle.** A thread that encodes waits for nobody, so it always ends. The waits for locks go in one direction: list of Views, then S, or V alone. No thread that has S or V asks for another lock. A View waits for the session's hub and never the other way round: the pump wakes a View and goes on. And a client that does not read holds up only its own connection, which holds three rectangles and one frame.
 
-- **At most as many encodings at once as there are processors, less one**, and at least one. The others wait in the order in which they came. A connection has one at a time, and gives up its turn after each piece. So a large update does not keep the others waiting, and one processor is left for the capture.
-- If a connection ends while its piece is being encoded, the result is thrown away together with the streams.
+- **At most as many encodings at once as there are processors, less one**, and at least one. The others wait in the order in which they came. A connection has at most two at a time, the second only if a processor is free, and gives up its turn after each piece. So a large update does not keep the others waiting, and one processor is left for the capture.
+- If a connection ends while its piece is being encoded, the result is thrown away together with the ticket.
 - On a move, what the client holds is released at once, as today, whatever is being sent.
 
 ## 9. Properties
@@ -309,11 +326,11 @@ S and V are the locks of the two hubs.
 | Id | Formal text |
 |---|---|
 | U-1 | `Running::begin`, `next_header` |
-| U-2 | `body_ok`, `tight_ok`; `rectangle_ok` and the four functions of `server.rs`; `Streams::zrle`, `Streams::tight`; `tight::write_length` |
-| U-3 | `Outbox::bounded`; `Stream::pack` |
-| U-4 | `Pack`; `Stream::pack`; `Streams::went_on`; `Outbox::in_order` |
+| U-2 | `body_ok`, `tight_ok`; `rectangle_ok` and the five functions of `server.rs`; `Ticket::zrle`, `Ticket::tight`; `tight::write_length` |
+| U-3 | `Outbox::bounded`; `packing::pack` |
+| U-4 | `Pack`; `packing::pack`; `order::valid`; `Done::is_for`; `Outbox::in_order`, `awaits` |
 | E-1 | `zrle::encode`, `zrle::reads`, `cpixel_wire` |
-| E-2 | `tight::encode`, `tight::reads`, `tpixel_wire`; `write_length`, `length_read` |
+| E-2 | `tight::encode`, `tight::reads`, `through`, `tpixel_wire`; `write_length`, `length_read`; `tight::rgb` for JPEG |
 | E-3 | `encoding::choose`; the last `ensures` of `pieces` |
 | E-4 | `pieces`, `cut`, `partition`, `pieces_partition` |
 | W-1 | `scaled`, `scale::draw`, `blocks_inside` |
@@ -323,6 +340,8 @@ S and V are the locks of the two hubs.
 | W-5 | `with_pointer`, `pointer_damage`, `place` |
 
 ## 10. The trial bodies
+
+This is the state of stage 1. The names `Stream::pack` and the two streams of the first bullet are those of then.
 
 The instruction asks for U-4 and W-3, as the contracts likeliest to contradict themselves. Both have whole bodies, and Verus proves them:
 
@@ -335,11 +354,11 @@ E-3, W-4, U-1 and the helper's memory had short bodies, so they are written and 
 
 ## 11. What the text does not say
 
-- **That zlib and JPEG are valid.** Tests unpack them with another implementation.
+- **That zlib and JPEG are valid**, and that data packed apart can be read in the middle of a stream (point 4 of §4.3). Tests unpack them with another implementation.
 - **That the connection follows the order of §4.1.** `utsushi` is not verified. It gets its streams and headers from verified code, and tests over TCP look at the rest.
 - **Anything about speed.** On C, encoding and sending `text` takes about 22 ms on one thread, of the 33 that a frame has. **So 30 frames a second are in reach for text that scrolls, which is the target, and not certain**: the trial encoder stands for the real one, the client has to unpack and draw, and the capture works at the same time. For `full` (49 ms) about 20 a second are the most on one thread. Stage 3 measures it, and stops to report if the target is missed. What is left then is §4.5.
-- **What a JPEG part looks like.** The mapping from the client's quality level and the subsampling are settled in stage 5.
+- **What a JPEG part looks like.** §3.3 has the quality; a test bounds the mean difference.
 
 ## 12. Proposed addition to ADR-024
 
-Recorded in [decisions.md](../decisions.md) with this pull request: Guacamole lists Tight, with a JPEG quality, if the connection has the parameter `encodings` set to `tight zrle copyrect raw`. Nothing changes in utsushi. [configuration.md](../configuration.md) gets the hint in stage 5, when there is Tight.
+Recorded in [decisions.md](../decisions.md) with this pull request: Guacamole lists Tight, with a JPEG quality, if the connection has the parameter `encodings` set to `tight zrle copyrect raw`. Nothing changes in utsushi. [configuration.md](../configuration.md#pictures-through-guacamole) has the hint since stage 5.

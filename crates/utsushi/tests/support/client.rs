@@ -166,6 +166,11 @@ pub struct Client<S = TcpStream> {
     pub zrle_bytes: usize,
     /// The one stream of ZRLE, unpacked by another zlib than the server's.
     zrle: Decompress,
+    pub tight_rects: usize,
+    /// The streams of Tight.
+    tight: [Decompress; 4],
+    /// Where the last update had JPEG: x, y, width and height.
+    pub jpegs: Vec<[usize; 4]>,
     pub updates: usize,
 }
 
@@ -201,6 +206,7 @@ pub struct UpdateInfo {
     pub raw: usize,
     pub copy: usize,
     pub zrle: usize,
+    pub tight: usize,
     pub desktop_size: Option<(u16, u16)>,
     pub cursor: bool,
     pub ext_key_ack: bool,
@@ -358,6 +364,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             zrle_rects: 0,
             zrle_bytes: 0,
             zrle: Decompress::new(true),
+            tight_rects: 0,
+            tight: [(); 4].map(|()| Decompress::new(true)),
+            jpegs: Vec::new(),
             updates: 0,
         })
     }
@@ -487,6 +496,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         assert_eq!(header[0], 0, "FramebufferUpdate");
         let count = u16_at(&header, 2);
         let mut info = UpdateInfo::default();
+        self.jpegs.clear();
         let bpp = self.format.bytes();
         for _ in 0..count {
             let r = read_exact(&mut self.stream, 12).await?;
@@ -530,6 +540,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     self.zrle_bytes += n;
                     info.zrle += 1;
                 }
+                7 => {
+                    assert!(x + w <= self.width as usize && y + h <= self.height as usize);
+                    assert!(w <= 2048);
+                    self.read_tight(x, y, w, h).await?;
+                    info.tight += 1;
+                }
                 -223 => {
                     assert_eq!((x, y), (0, 0));
                     self.width = w as u32;
@@ -560,8 +576,102 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self.copy_rects += info.copy;
         self.raw_rects += info.raw;
         self.zrle_rects += info.zrle;
+        self.tight_rects += info.tight;
         self.updates += 1;
         Ok(info)
+    }
+
+    async fn byte(&mut self) -> std::io::Result<usize> {
+        Ok(usize::from(read_exact(&mut self.stream, 1).await?[0]))
+    }
+
+    /// A length of 1 to 3 bytes, and as many bytes.
+    async fn with_length(&mut self) -> std::io::Result<Vec<u8>> {
+        let mut n = self.byte().await?;
+        if n >= 0x80 {
+            n = n - 0x80 + (self.byte().await? << 7);
+            if n >= 0x4000 {
+                n = n - 0x4000 + (self.byte().await? << 14);
+            }
+        }
+        read_exact(&mut self.stream, n).await
+    }
+
+    /// Reads and draws a rectangle of Tight (community specification).
+    async fn read_tight(&mut self, x: usize, y: usize, w: usize, h: usize) -> std::io::Result<()> {
+        let (format, bytes) = (self.format, self.format.bytes());
+        let short = bytes == 4 && format.depth == 24 && format.max == [255; 3];
+        let len = if short { 3 } else { bytes };
+        // Red, green and blue as a pixel of the format.
+        let whole = |p: &[u8]| {
+            if short {
+                format.pixel(&[p[2], p[1], p[0], 0])
+            } else {
+                p.to_vec()
+            }
+        };
+        let control = self.byte().await?;
+        for (i, stream) in self.tight.iter_mut().enumerate() {
+            if control >> i & 1 == 1 {
+                stream.reset(true);
+            }
+        }
+        let pixels: Vec<Vec<u8>> = match control >> 4 {
+            8 => {
+                let p = read_exact(&mut self.stream, len).await?;
+                vec![whole(&p); w * h]
+            }
+            9 => {
+                assert!(bytes != 1, "JPEG needs 16 or 32 bits");
+                let picture = self.with_length().await?;
+                let cursor = std::io::Cursor::new(picture);
+                let mut decoder = zune_jpeg::JpegDecoder::new(cursor);
+                let rgb = decoder.decode().expect("a JPEG picture");
+                assert_eq!(decoder.dimensions(), Some((w, h)));
+                self.jpegs.push([x, y, w, h]);
+                let pixel = |p: &[u8]| format.pixel(&[p[2], p[1], p[0], 0]);
+                rgb.chunks(3).map(pixel).collect()
+            }
+            kind @ 0..8 => {
+                let mut colours = None;
+                if kind & 4 != 0 {
+                    assert_eq!(self.byte().await?, 1, "the filter with a palette");
+                    let n = self.byte().await? + 1;
+                    let list = read_exact(&mut self.stream, n * len).await?;
+                    colours = Some(list.chunks(len).map(whole).collect::<Vec<_>>());
+                }
+                let bits = match &colours {
+                    None => 8 * len,
+                    Some(c) if c.len() == 2 => 1,
+                    Some(_) => 8,
+                };
+                let n = (w * bits).div_ceil(8) * h;
+                let data = if n < 12 {
+                    read_exact(&mut self.stream, n).await?
+                } else {
+                    let packed = self.with_length().await?;
+                    unpack(&mut self.tight[kind & 3], &packed)
+                };
+                assert_eq!(data.len(), n);
+                match colours {
+                    None => data.chunks(len).map(whole).collect(),
+                    Some(c) if bits == 8 => {
+                        data.iter().map(|&i| c[usize::from(i)].clone()).collect()
+                    }
+                    Some(c) => data
+                        .chunks(w.div_ceil(8))
+                        .flat_map(|row| (0..w).map(|i| usize::from(row[i / 8] >> (7 - i % 8) & 1)))
+                        .map(|i| c[i].clone())
+                        .collect(),
+                }
+            }
+            other => panic!("Tight of kind {other}"),
+        };
+        for (row, line) in pixels.chunks(w).enumerate() {
+            let to = ((y + row) * self.width as usize + x) * bytes;
+            self.frame[to..to + w * bytes].copy_from_slice(&line.concat());
+        }
+        Ok(())
     }
 
     /// Draws the tiles of a rectangle (RFC 6143 §7.7.6), as far as the server writes

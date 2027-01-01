@@ -26,13 +26,13 @@ use utsushi_rfb::server::{
     write_clipboard_request, write_cut_text, write_server_init,
 };
 use utsushi_rfb::stream::MAX_READ;
-use utsushi_rfb::update::{Header, Running};
+use utsushi_rfb::update::Header;
 use utsushi_rfb::zlib::{Zlib, pack_text};
 
 use super::hub::{CursorUpdate, Taken};
 use super::input::ConnectionId;
 use super::seat::Seat;
-use super::sending::{Body, Sending, Update, header};
+use super::sending::{Body, Sending, Uncut, Update, header};
 use super::server::Shared;
 
 /// The client's format as `utsushi-fb` checks it.
@@ -240,7 +240,7 @@ pub(crate) async fn run(
                 {
                     // One that comes from now on is for the next update.
                     connection.requested = false;
-                    sending.begin(update)?;
+                    sending.begin(update, &connection.auth)?;
                 }
             }
             let notify = connection.seat().notify();
@@ -256,7 +256,8 @@ pub(crate) async fn run(
                     connection.catch_up();
                     connection.handle_input(&mut input, &chunk[..n])?;
                 }
-                done = sending.progress(&mut writer, &shared.sent), if !sending.idle() => done?,
+                done = sending.progress(&mut writer, &shared.sent, &connection.auth),
+                    if !sending.idle() => done?,
                 // Also when no request waits: what the client holds is released
                 // as soon as it no longer sees the output.
                 () = notify.notified() => connection.refresh(),
@@ -473,7 +474,6 @@ impl Connection<'_> {
                 self.encodings = new;
                 self.due.caps = self.peer.encodings(&list);
                 self.list = list;
-                self.list.retain(|&e| e != ENCODING_TIGHT);
             }
             ClientMessage::FramebufferUpdateRequest { incremental, .. } => {
                 // The whole frame is served whatever area the client asks for.
@@ -592,6 +592,7 @@ impl Connection<'_> {
         }
         let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
         // The hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
+        let mut uncut = None;
         match choose(&self.list, self.format.format().bits_per_pixel) {
             Coding::Zrle { level } => {
                 for p in pieces(&update.damage, frame.size(), None) {
@@ -599,8 +600,25 @@ impl Connection<'_> {
                     add(h, Body::Zrle(p.rect, level));
                 }
             }
-            // Tight is not in the list.
-            Coding::Raw | Coding::Tight { .. } => {
+            Coding::Tight { level, jpeg: None } => {
+                for p in pieces(&update.damage, frame.size(), None) {
+                    let h = header(shown(p.rect), ENCODING_TIGHT);
+                    add(h, Body::Tight(p.rect, level));
+                }
+            }
+            Coding::Tight {
+                level,
+                jpeg: Some(quality),
+            } => {
+                let damage = update.damage;
+                uncut = damage.iter().any(|r| !r.is_empty()).then_some(Uncut {
+                    damage,
+                    corner: (part.x, part.y),
+                    level,
+                    quality,
+                });
+            }
+            Coding::Raw => {
                 // Some clients read a whole Raw rectangle into memory, with a limit.
                 let bytes_per_pixel = self.format.bytes_per_pixel() as u32;
                 for r in strips(&update.damage, frame.size(), bytes_per_pixel) {
@@ -608,22 +626,17 @@ impl Connection<'_> {
                 }
             }
         }
-        if headers.is_empty() {
+        if headers.is_empty() && uncut.is_none() {
             return Ok(None);
         }
-        // At most 3 + 16 moves + `MAX_STRIPS`, which a `u16` counts.
-        let mut head = Vec::new();
-        let Some(running) = Running::begin(&self.auth, headers, &mut head) else {
-            return Err(Close::Protocol("too many rectangles".into()));
-        };
         if self.ack_due {
             self.ack_due = false;
             self.parser.enable_extended_key_event();
         }
         Ok(Some(Update {
-            head,
-            running,
-            bodies: bodies.into_iter(),
+            headers,
+            bodies,
+            uncut,
             frame,
             format: self.format,
         }))

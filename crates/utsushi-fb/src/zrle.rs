@@ -202,20 +202,20 @@ pub open spec fn reads(b: Seq<u8>, w: int, h: int, len: nat, p: Read) -> bool {
 
 // ---- Pixels ---------------------------------------------------------------------
 
-/// Which bytes of a pixel value make a CPIXEL.
+/// Which bytes of a pixel value make a CPIXEL, or a TPIXEL.
 #[derive(Clone, Copy)]
-struct Cut {
-    low: u8,
-    len: usize,
-    big_endian: bool,
+pub(crate) struct Cut {
+    pub low: u8,
+    pub len: usize,
+    pub big_endian: bool,
 }
 
 impl Cut {
-    spec fn wf(self) -> bool {
+    pub open(crate) spec fn wf(self) -> bool {
         1 <= self.len <= 4 && self.low + self.len <= 4
     }
 
-    spec fn of(self, v: u32) -> Seq<u8> {
+    pub open(crate) spec fn of(self, v: u32) -> Seq<u8> {
         value_bytes(v, self.low as nat, self.len as nat, self.big_endian)
     }
 
@@ -246,7 +246,7 @@ impl Cut {
 
     /// Appends the bytes of one pixel value.
     #[inline(always)]
-    fn put(self, v: u32, out: &mut Vec<u8>)
+    pub(crate) fn put(self, v: u32, out: &mut Vec<u8>)
         requires
             self.wf(),
         ensures
@@ -275,7 +275,7 @@ impl Cut {
     }
 
     /// Appends the bytes of all these values.
-    fn put_all(self, values: &[u32], out: &mut Vec<u8>)
+    pub(crate) fn put_all(self, values: &[u32], out: &mut Vec<u8>)
         requires
             self.wf(),
         ensures
@@ -373,7 +373,7 @@ fn byte_of(v: u32, k: u8) -> (r: u8)
 }
 
 /// The pixel `i` of `t`, counted row by row, as a value in the client's format.
-spec fn value_at(frame: FrameRef, t: Rect, f: PixelFormat, i: int) -> u32 {
+pub(crate) open spec fn value_at(frame: FrameRef, t: Rect, f: PixelFormat, i: int) -> u32 {
     let (x, y) = (t.x + i % (t.w as int), t.y + i / (t.w as int));
     pixel_value(
         source_byte(frame, x, y, 0),
@@ -384,7 +384,7 @@ spec fn value_at(frame: FrameRef, t: Rect, f: PixelFormat, i: int) -> u32 {
 }
 
 /// A channel with 255 as its largest value stays as it is.
-proof fn lemma_whole_channel(v: u8)
+pub(crate) proof fn lemma_whole_channel(v: u8)
     ensures
         channel_value(v, 255) == v,
 {
@@ -392,11 +392,11 @@ proof fn lemma_whole_channel(v: u8)
 }
 
 /// The pixels of `t` in the client's format, row by row.
-fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, values: &mut Vec<u32>)
+pub(crate) fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, values: &mut Vec<u32>)
     requires
         !empty(t),
         inside_frame(t, frame.size_spec()),
-        t.w <= TILE,
+        t.w <= MAX_PIECE_WIDTH,
         t.h <= TILE,
     ensures
         final(values)@.len() == t.w * t.h,
@@ -514,7 +514,7 @@ fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, values: &mut V
 }
 
 /// Column and row of the pixel `y * w + x`.
-proof fn lemma_place(w: int, x: int, y: int)
+pub(crate) proof fn lemma_place(w: int, x: int, y: int)
     requires
         0 <= x < w,
         0 <= y,
@@ -526,7 +526,7 @@ proof fn lemma_place(w: int, x: int, y: int)
 }
 
 /// The other way round: where pixel `i` of `w` × `h` is.
-proof fn lemma_column_and_row(w: int, h: int, i: int)
+pub(crate) proof fn lemma_column_and_row(w: int, h: int, i: int)
     requires
         0 < w,
         0 <= i < w * h,
@@ -548,7 +548,7 @@ proof fn lemma_column_and_row(w: int, h: int, i: int)
 const MOST_COLOURS: usize = 16;
 
 /// Every value is the colour at its place.
-spec fn placed(values: Seq<u32>, colours: Seq<u32>, places: Seq<u8>) -> bool {
+pub(crate) open spec fn placed(values: Seq<u32>, colours: Seq<u32>, places: Seq<u8>) -> bool {
     &&& places.len() == values.len()
     &&& forall|i: int|
         0 <= i < values.len() ==> (#[trigger] places[i]) < colours.len() && colours[places[i] as int]
@@ -702,10 +702,10 @@ proof fn lemma_bits(bits: int, per: int, j: int, s: int)
 }
 
 /// Appends one row of places with `bits` bits each.
-fn pack_row(places: &[u8], from: usize, w: usize, bits: u8, out: &mut Vec<u8>)
+pub(crate) fn pack_row(places: &[u8], from: usize, w: usize, bits: u8, out: &mut Vec<u8>)
     requires
         bits == 1 || bits == 2 || bits == 4,
-        0 < w <= TILE,
+        0 < w <= MAX_PIECE_WIDTH,
         from + w <= places@.len(),
         forall|i: int| 0 <= i < places@.len() ==> (#[trigger] places@[i]) < (1u8 << bits),
     ensures
@@ -728,7 +728,7 @@ fn pack_row(places: &[u8], from: usize, w: usize, bits: u8, out: &mut Vec<u8>)
         invariant
             bits == 1 && per == 8 || bits == 2 && per == 4 || bits == 4 && per == 2,
             n == bits,
-            0 < w <= TILE,
+            0 < w <= MAX_PIECE_WIDTH,
             from + w <= places@.len(),
             forall|i: int| 0 <= i < places@.len() ==> (#[trigger] places@[i]) < (1u8 << bits),
             had == old(out)@.len(),
@@ -752,7 +752,7 @@ fn pack_row(places: &[u8], from: usize, w: usize, bits: u8, out: &mut Vec<u8>)
             invariant
                 bits == 1 && per == 8 || bits == 2 && per == 4 || bits == 4 && per == 2,
                 n == bits,
-                0 < w <= TILE,
+                0 < w <= MAX_PIECE_WIDTH,
                 from + w <= places@.len(),
                 forall|i: int| 0 <= i < places@.len() ==> (#[trigger] places@[i]) < (1u8 << bits),
                 start == j * per,
