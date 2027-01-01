@@ -4,7 +4,7 @@ Date: 2027-01-01. Stage 1 has two pull requests; each adds its part here.
 
 | Part | Status |
 |---|---|
-| 1. What the clients do, and where the time goes | **In part.** Clients recorded and everything measured that needs no Windows. Open: platform C, [below](#open-platform-c) |
+| 1. What the clients do, and where the time goes | **Done** |
 | 2. Specifications | Not started |
 
 # Part 1: measurements
@@ -13,7 +13,9 @@ Date: 2027-01-01. Stage 1 has two pull requests; each adds its part here.
 
 1. **Guacamole still lists ZRLE and no Tight, with its default settings** (design §17 item 22). So the order of stages 3 and 5 stays. **But a connection can change it:** with the parameter `encodings` set to `tight zrle copyrect raw`, guacd lists Tight first and gives a JPEG quality. So JPEG through Guacamole needs one setting of the connection. ADR-024 does not know this yet.
 2. **Only TigerVNC asks for the next update while the last one arrives.** noVNC and guacd ask when it is there.
-3. **The conversion of the pixels is the longest step on the server that was measured**: 6.6 ms of a Full HD frame, although the format does not change. The hub's copies take 0.2 to 0.4 ms.
+3. **With Raw, 1920×1080 on C reaches 20 updates a second with a graphics card and 17 without one.** Two steps take most of the time, and neither is the capture itself:
+   - **The conversion of the pixels: 30 ms** for each frame and client, although the format does not change.
+   - **New memory for each picture in the helper: about 11 of the 17 ms** that reading it takes. The graphics card is done after 2 ms. Copying into memory that is there already takes 0.7 ms.
 4. **The round trip limits the rate.** Without any limit of bandwidth, a round trip of 20 ms leaves about 30 updates a second, and 40 ms about 19. On a local network it does not matter.
 
 ## What the clients send
@@ -51,6 +53,8 @@ Checked against a server that is not ours, TigerVNC's Xvnc 1.15, with one still 
 Against utsushi with Raw, no picture differed from its reference.
 
 ## Where the time goes, without Windows
+
+The devcontainer shows the steps of the service; platform C, [below](#platform-c), shows them all.
 
 In the devcontainer (arm64, 8 cores), release build. Content `text`, every pixel changes. Milliseconds.
 
@@ -97,6 +101,47 @@ Only log lines, so that C can be measured:
 - The helper's line `capture summary` has the mean and the largest time, in microseconds, for reading a picture (`read_us`), drawing it into the frame (`draw_us`) and publishing it (`publish_us`).
 - At the level `debug`, the lines of the service for each frame, each update and each reading of the section have `us`. That of a frame also says whether a connection held it (`held`).
 
-## Open: platform C
+## Platform C
 
-Starting the stack on EC2 costs money, so the instruction asks the Owner first. To measure there, without and with a graphics card: capture, the copy into the section, the service's copy out of it, the hub and the conversion, at 1920×1080.
+Raw, 1920×1080, every pixel changes. All output: [results/C/baseline.md](results/C/baseline.md). Milliseconds; the helper's are means, the service's are medians.
+
+| Step | Thread | Graphics card (`g4dn.xlarge`) | None (`t3.medium`, RDP session) |
+|---|---|---|---|
+| Until the pixels are in memory | Helper, capture | 2.3 | Not measured apart |
+| Reading them out, with the step above | The same | 16.9 | 28 |
+| Into the frame of all outputs | The same | 1.7 | 1.9 |
+| Into the section | The same | 1.6 | 2.1 |
+| Out of the section | Hub | 1.4 | 1.8 |
+| Into the hub's frame, nobody holds it | Hub | 1.8 | 1.7 |
+| The same, a connection holds it | Hub, under its lock | 8.3, in half of the frames | 7.7, in 3 of 10 |
+| **Conversion, the whole update in memory** | Connection | **30** | **42** |
+| Until it has arrived, same machine | | 11 | 11 |
+| Until it has arrived, second machine | | 17 | 16 |
+| **Updates a second at the client** | | **19.6** (18.2 from the second machine) | **16.6** (17.5) |
+| Pictures a second that the content drew | | 59 | 16 |
+| Age of a picture when it is there | | 124 | 152 |
+
+On the console of `t3.medium`, which has 800×600 only, the client got 25.6 updates a second of the 29.5 that were drawn.
+
+What follows from it:
+
+- **The helper can deliver about 45 pictures a second now** (20 ms for each), the connection about 24 before the network. So the connection is what has to get faster first, and the targets of the instruction, §0, leave it 33 ms for everything, the encoding included.
+- **Recommended for stage 2: the helper keeps its memory for the pictures.** By the bench, 11.5 ms of a frame become 0.7 ms. It is not in the instruction. It changes `read_rect` in the verified `utsushi-os/src/helper/capture.rs`, so the formal text of that function has to be looked at, and it belongs into the specifications of part 2.
+- **Also new memory:** the update of 8.3 MB that is built for each client. Sending piece by piece (§3.4) ends that.
+- **A copy of the hub's frame for a connection that holds it** costs 4 ms at 1920×1080 and 26 ms at 5760×2160 by the bench; the whole step took 8 ms. It is bearable, as §3.4 assumes.
+- **On `t3.medium` the target of 30 is not in reach for reasons outside utsushi too**: the session drew only 16 pictures a second.
+- **Not known: why a picture is 124 ms old.** The steps add up to about 70 ms. A part is waiting: the age counts from the moment at which the content began to draw, and its four buffers hold up to three frames. Stage 3 measures again, and only differences between two runs of the same content should be compared.
+
+The processor is the same in both machines, and slow: the same bench took a quarter of the time in the devcontainer.
+
+**No fault of utsushi was seen in the pictures.** At first some were put together from two frames; that came from the measuring content ([how it was found](results/C/baseline.md#pictures-put-together-from-two-frames)).
+
+## Not measured
+
+- Several clients at once, and the three other kinds of content: with Raw, neither the size nor the work depends on the content.
+- 5760×2160 on Windows, but for the bench.
+- utsushi with `UTSUSHI_LOG=debug` against the normal level. The runs had `debug`, which adds a few lines for each frame.
+
+## Costs
+
+The stack ran for less than an hour, of that about half an hour as `g4dn.xlarge`: below 1 USD by the price in the [README](../../tools/p4-ec2/README.md). Afterwards: back to `t3.medium`, the configuration and the log level as before, both instances stopped.
