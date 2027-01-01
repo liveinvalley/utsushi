@@ -10,7 +10,6 @@
 
 mod keys;
 
-use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
@@ -23,6 +22,7 @@ use utsushi_session::select::Selector;
 
 use crate::cli;
 use crate::net::{DEFAULT_MAX_CLIENTS, Security, X509Plain};
+use crate::rights::{self, Kind, Unread};
 
 pub use utsushi_os::service::monitor::Monitor;
 
@@ -64,26 +64,43 @@ pub struct Listener {
     pub debounce: Millis,
 }
 
+/// Reads a file of the given kind, or says why not. [`rights::read`] for the
+/// service: it refuses a file that others than SYSTEM and Administrators can
+/// change, or read where that matters (design §13).
+trait Read: Fn(&Path, Kind) -> Result<Vec<u8>, Unread> {}
+
+impl<F: Fn(&Path, Kind) -> Result<Vec<u8>, Unread>> Read for F {}
+
 /// Reads the configuration file and the files it names. `Err` carries
 /// the message to print; the service then does not start.
 pub fn load(path: &Path) -> Result<Vec<Listener>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("the configuration file cannot be read: {}", e.kind()))?;
+    load_with(path, rights::read)
+}
+
+fn load_with(path: &Path, read: impl Read) -> Result<Vec<Listener>, String> {
+    let bytes = read(path, Kind::Config).map_err(|e| match e {
+        Unread::Io(e) => format!("the configuration file cannot be read: {}", e.kind()),
+        Unread::TooOpen(open) => format!("the configuration file: {open}"),
+    })?;
     let text = str::from_utf8(&bytes).map_err(|_| "the configuration file is not UTF-8")?;
-    parse(text, |path| std::fs::read(path))
+    parse(text, read)
 }
 
 /// The listeners of a command line.
 pub fn listeners(from: &cli::Listeners) -> Result<Vec<Listener>, String> {
+    listeners_with(from, rights::read)
+}
+
+fn listeners_with(from: &cli::Listeners, read: impl Read) -> Result<Vec<Listener>, String> {
     let one = match from {
-        cli::Listeners::File(path) => return load(path),
+        cli::Listeners::File(path) => return load_with(path, read),
         cli::Listeners::One(one) => one,
     };
-    let contents = std::fs::read(&one.password_file).map_err(|e| {
-        format!(
-            "cannot read the password file {}: {e}",
-            one.password_file.display()
-        )
+    // The path is of the command line, and not of a file.
+    let named = one.password_file.display();
+    let contents = read(&one.password_file, Kind::Secret).map_err(|e| match e {
+        Unread::Io(e) => format!("cannot read the password file {named}: {e}"),
+        Unread::TooOpen(open) => format!("the password file {named}: {open}"),
     })?;
     Ok(vec![Listener {
         name: one.name.clone(),
@@ -139,7 +156,7 @@ pub fn warnings(listeners: &[Listener]) -> Vec<String> {
 }
 
 /// [`load`] from the text of the file. `read` reads a file that it names.
-fn parse(text: &str, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> Result<Vec<Listener>, String> {
+fn parse(text: &str, read: impl Read) -> Result<Vec<Listener>, String> {
     let file: Table = text
         .parse()
         .map_err(|e: toml::de::Error| syntax_error(text, e.span().map_or(0, |s| s.start)))?;
@@ -246,10 +263,7 @@ const KEYS: [&str; 20] = [
 ];
 
 /// `Err`: the key, and what is wrong with it.
-fn parse_listener(
-    table: &Table,
-    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
-) -> Result<Listener, String> {
+fn parse_listener(table: &Table, read: impl Read) -> Result<Listener, String> {
     if let Some(key) = table.keys().find(|key| !KEYS.contains(&key.as_str())) {
         return Err(format!("{key:?}: unknown key"));
     }
@@ -369,16 +383,15 @@ fn parse_listener(
 }
 
 /// `security`, and the keys that depend on it.
-fn parse_security(
-    table: &Table,
-    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
-) -> Result<Security, String> {
-    let file = |key: &str| {
-        read(Path::new(required_string(table, key)?))
-            .map_err(|e| format!("{key}: cannot be read: {}", e.kind()))
+fn parse_security(table: &Table, read: impl Read) -> Result<Security, String> {
+    let file = |key: &str, kind: Kind| {
+        read(Path::new(required_string(table, key)?), kind).map_err(|e| match e {
+            Unread::Io(e) => format!("{key}: cannot be read: {}", e.kind()),
+            Unread::TooOpen(open) => format!("{key}: {open}"),
+        })
     };
     let password = || {
-        cli::password(&file("password_file")?)
+        cli::password(&file("password_file", Kind::Secret)?)
             .map_err(|message| format!("password_file: {message}"))
     };
     match table.get("security").map(Value::as_str) {
@@ -396,8 +409,10 @@ fn parse_security(
         Some(Some("x509plain")) => X509Plain::new(
             required_string(table, "username")?.into(),
             password()?,
-            &file("certificate_file")?,
-            &file("private_key_file")?,
+            // Public, so anybody may read it. Who can replace it can only make the
+            // clients refuse the listener.
+            &file("certificate_file", Kind::Public)?,
+            &file("private_key_file", Kind::Secret)?,
         )
         .map(Security::X509Plain),
         Some(_) => Err("security: must be \"vnc\" or \"x509plain\"".into()),
@@ -448,6 +463,8 @@ fn parse_selector(text: &str) -> Option<Selector> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
 
     const REQUIRED: &str =
@@ -461,15 +478,20 @@ mod tests {
 
     /// Fake files. The key is not that of the certificate, since each call makes
     /// new ones.
-    fn read(path: &Path) -> io::Result<Vec<u8>> {
+    fn read(path: &Path, _: Kind) -> Result<Vec<u8>, Unread> {
         match path.to_str() {
             Some("good.pw") => Ok(b"secret\r\n".to_vec()),
             Some("empty.pw") => Ok(b"\r\nhidden".to_vec()),
             Some("long.pw") => Ok(vec![b'x'; 1025]),
             Some("server.pem") => Ok(certificate().0.into_bytes()),
             Some("server.key") => Ok(certificate().1.into_bytes()),
-            _ => Err(io::ErrorKind::NotFound.into()),
+            _ => Err(Unread::Io(io::ErrorKind::NotFound.into())),
         }
+    }
+
+    /// Without the check: the folder of a test belongs to whoever runs it.
+    fn unchecked(path: &Path, _: Kind) -> Result<Vec<u8>, Unread> {
+        Ok(std::fs::read(path)?)
     }
 
     fn listeners(text: &str) -> Vec<Listener> {
@@ -823,10 +845,10 @@ mod tests {
     #[test]
     fn x509plain() {
         let (certificate, key) = certificate();
-        let read = |path: &Path| match path.to_str() {
+        let read = |path: &Path, kind: Kind| match path.to_str() {
             Some("server.pem") => Ok(certificate.clone().into_bytes()),
             Some("server.key") => Ok(key.clone().into_bytes()),
-            _ => read(path),
+            _ => read(path, kind),
         };
         let text = format!("[[listener]]\n{REQUIRED}{X509PLAIN}");
         let mut l = parse(&text, read).ok().unwrap().remove(0);
@@ -912,6 +934,83 @@ mod tests {
     }
 
     #[test]
+    fn each_file_is_read_as_what_it_is() {
+        let (certificate, key) = certificate();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |path: &Path, kind: Kind| {
+            asked.borrow_mut().push((path.to_owned(), kind));
+            match path.to_str() {
+                Some("server.pem") => Ok(certificate.clone().into_bytes()),
+                Some("server.key") => Ok(key.clone().into_bytes()),
+                _ => read(path, kind),
+            }
+        };
+        let text = format!("[[listener]]\n{REQUIRED}{X509PLAIN}");
+        assert!(parse(&text, read).is_ok());
+        let asked = asked.into_inner();
+        let kind = |name: &str| {
+            let of_name: Vec<Kind> = asked
+                .iter()
+                .filter(|(path, _)| path == Path::new(name))
+                .map(|(_, kind)| *kind)
+                .collect();
+            assert_eq!(of_name.len(), 1, "{name}");
+            of_name[0]
+        };
+        assert_eq!(kind("good.pw"), Kind::Secret);
+        assert_eq!(kind("server.key"), Kind::Secret);
+        assert_eq!(kind("server.pem"), Kind::Public);
+    }
+
+    #[test]
+    fn a_file_that_is_too_open_stops_the_start() {
+        use crate::rights::{Reason, TooOpen};
+        let too_open = |kind_refused: Kind| {
+            move |path: &Path, kind: Kind| {
+                if kind == kind_refused {
+                    Err(Unread::TooOpen(TooOpen {
+                        folder: false,
+                        reason: Reason::Changes("S-1-5-32-545".into()),
+                    }))
+                } else {
+                    unchecked(path, kind)
+                }
+            }
+        };
+        let text = format!("[[listener]]\n{REQUIRED}");
+        let message = parse(&text, too_open(Kind::Secret)).err().unwrap();
+        assert!(
+            message.starts_with(
+                "listener \"operate\": password_file: S-1-5-32-545 may change the file; "
+            ),
+            "{message}"
+        );
+        assert!(message.contains("icacls"), "{message}");
+        assert!(!message.contains("good.pw"), "no value of the file");
+
+        let config = Path::new("utsushi.toml");
+        let message = load_with(config, too_open(Kind::Config)).err().unwrap();
+        assert!(
+            message.starts_with("the configuration file: S-1-5-32-545 may change the file; "),
+            "{message}"
+        );
+        let one = cli::One {
+            bind: "127.0.0.1:5900".parse().unwrap(),
+            password_file: "password.txt".into(),
+            name: "desk".into(),
+            max_clients: 3,
+            trusted_sources: Vec::new(),
+        };
+        let message = listeners_with(&cli::Listeners::One(one), too_open(Kind::Secret))
+            .err()
+            .unwrap();
+        assert!(
+            message.starts_with("the password file password.txt: S-1-5-32-545 may change"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn load_reads_the_files() {
         let dir = std::env::temp_dir().join(format!("utsushi-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -924,8 +1023,9 @@ mod tests {
             password.display()
         );
         std::fs::write(&config, &text).unwrap();
+        let load = |path: &Path| load_with(path, unchecked);
         let loaded = load(&config);
-        let from_options = super::listeners(&cli::Listeners::File(config.clone()));
+        let from_options = listeners_with(&cli::Listeners::File(config.clone()), unchecked);
         let mut monitors = Vec::new();
         for value in ["'all'", "'primary'", "0"] {
             std::fs::write(&config, format!("{text}monitor = {value}\n")).unwrap();
@@ -938,7 +1038,7 @@ mod tests {
             max_clients: 3,
             trusted_sources: vec!["::1".parse().unwrap()],
         };
-        let one = super::listeners(&cli::Listeners::One(one));
+        let one = listeners_with(&cli::Listeners::One(one), unchecked);
         std::fs::write(&config, b"name = '\xFF'").unwrap();
         let not_utf8 = load(&config);
         std::fs::remove_dir_all(&dir).unwrap();

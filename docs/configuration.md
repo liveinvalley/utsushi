@@ -1,6 +1,6 @@
 # Configuration file
 
-For administrators of utsushi. The service reads the file named by `--config` when it starts. A mistake in the file stops the start; the message names the listener and the key, or the line if the file is not TOML.
+For administrators of utsushi. The service reads the file named by `--config` when it starts. A mistake in the file stops the start; the message names the listener and the key, or the line if the file is not TOML. So do [access rights](#access-rights-of-the-files) that are too open.
 
 The file is [TOML](https://toml.io/), in UTF-8. It has one `[[listener]]` block for each address that clients connect to:
 
@@ -15,6 +15,31 @@ select        = ["rdp:user=alice", "console"]
 This listener shows the RDP session of `alice` while she is signed in by RDP, and the console otherwise: the sign-in screen if nobody is signed in there.
 
 **By default, VNC traffic is not encrypted**, keystrokes and passwords typed in the session included. Then listen on `127.0.0.1` or on a network that you trust, or use [`security = "x509plain"`](#encryption-x509plain).
+
+## Access rights of the files
+
+The service runs as SYSTEM. Whoever can change the configuration file, or a file that it names, decides what the service does; whoever can read a password file or a private key can log in, or pose as the server. So the service checks these files when it starts, and **does not start** if one is too open. The message in the log names the listener and the key, and the account by its SID.
+
+| What | Rule |
+|---|---|
+| The configuration file | Others may read it, and not change it |
+| A `password_file` or `private_key_file`, and the file of `--password-file` | Others may neither read nor change it |
+| The folder of each of them | Others may list it, and not create, delete or replace anything in it |
+| A `certificate_file` | Not checked: it is public |
+| The log file | Only a warning in the log if others can read or change it |
+
+"Others" is everybody but SYSTEM (`S-1-5-18`), the group Administrators (`S-1-5-32-544`) and TrustedInstaller, which is Windows itself. The owner must be one of the three as well, since an owner can always change the rights. An administrator's own account does not count as the group: files made in a Command Prompt **as administrator** belong to the group.
+
+A new folder under `C:\ProgramData` does not pass: every user may create files in it and read them. Restrict it before you put files in it, in a Command Prompt as administrator:
+
+```
+mkdir C:\ProgramData\utsushi
+icacls C:\ProgramData\utsushi /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F
+```
+
+If the message names an owner, also `icacls C:\ProgramData\utsushi /setowner *S-1-5-32-544 /T`.
+
+Only the folder that holds a file is checked, not the folders above it. A link is followed.
 
 ## Keys of a listener
 
@@ -65,7 +90,7 @@ The client must support the VeNCrypt security type `X509Plain`:
 For Guacamole and noVNC, use another listener with `"vnc"`, on an address that only the gateway reaches. One listener never offers both: an attacker on the network could lead a client to the weaker one.
 
 - **The client must check the certificate**, or it may give the password to someone else. The name or address that the client connects to must be in the certificate as a subject alternative name. If the certificate is not from a CA that the client knows, give the client the certificate itself or that of your CA (TigerVNC: `X509CA`), instead of accepting a warning.
-- Only SYSTEM and Administrators should be able to read the private key and the password file.
+- Only SYSTEM and Administrators may be able to read the private key and the password file: see [access rights of the files](#access-rights-of-the-files).
 - The files are read when the service starts. After you renew the certificate, restart the service.
 - TLS 1.2 and 1.3 are accepted.
 
