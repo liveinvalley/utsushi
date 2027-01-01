@@ -26,7 +26,7 @@ pub mod jpeg;
 pub mod zlib;
 // Else the dependencies count as unused there.
 #[cfg(verus_only)]
-use {jpeg_encoder as _, miniz_oxide as _, zlib_rs as _};
+use {libjpeg_turbo_rs as _, miniz_oxide as _, zlib_rs as _};
 
 #[cfg(test)]
 mod properties;

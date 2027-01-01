@@ -1,33 +1,16 @@
-//! JPEG for Tight, by `jpeg-encoder`.
+//! JPEG for Tight, by `libjpeg-turbo-rs` (ADR-027).
 //!
 //! Third-party code behind the trait [`Jpeg`], which says what is taken from it: that
-//! it appends, and no more than the limit, which the buffer here enforces. Verus does
-//! not see this file (`verus-coverage-allowlist.txt`), and no proof relies on more
-//! than the trait says.
+//! it appends, and no more than the limit, which is checked here before anything is
+//! appended. Verus does not see this file (`verus-coverage-allowlist.txt`), and no
+//! proof relies on more than the trait says.
 
-use jpeg_encoder::{ColorType, Encoder, EncodingError, JfifWrite, SamplingFactor};
+use libjpeg_turbo_rs::{PixelFormat, Subsampling, compress};
 use utsushi_fb::tight::Jpeg;
 
 /// Needs nothing between two pictures.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pictures;
-
-/// Takes no more than `left` bytes.
-struct Limited<'a> {
-    out: &'a mut Vec<u8>,
-    left: usize,
-}
-
-impl JfifWrite for Limited<'_> {
-    fn write_all(&mut self, buf: &[u8]) -> Result<(), EncodingError> {
-        self.left = self
-            .left
-            .checked_sub(buf.len())
-            .ok_or_else(|| EncodingError::Write("too long".into()))?;
-        self.out.extend_from_slice(buf);
-        Ok(())
-    }
-}
 
 /// The quality of the JPEG standard's tables, 1 to 100, for a level of 0 to 9: even
 /// steps from 15 to 96 (P5 specifications §3.3).
@@ -49,13 +32,21 @@ impl Jpeg for Pictures {
         limit: usize,
         out: &mut Vec<u8>,
     ) -> bool {
-        let mut encoder = Encoder::new(Limited { out, left: limit }, table_quality(quality));
-        encoder.set_sampling_factor(if quality >= FULL_COLOUR {
-            SamplingFactor::R_4_4_4
+        let colours = if quality >= FULL_COLOUR {
+            Subsampling::S444
         } else {
-            SamplingFactor::R_4_2_0
-        });
-        encoder.encode(rgb, w, h, ColorType::Rgb).is_ok()
+            Subsampling::S420
+        };
+        let (w, h) = (usize::from(w), usize::from(h));
+        // The library gives the picture as a whole. A piece has at most 2048×64
+        // pixels, so it is small; what is longer than the limit is dropped here.
+        match compress(rgb, w, h, PixelFormat::Rgb, table_quality(quality), colours) {
+            Ok(jpeg) if jpeg.len() <= limit => {
+                out.extend_from_slice(&jpeg);
+                true
+            }
+            _ => false,
+        }
     }
 }
 

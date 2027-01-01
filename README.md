@@ -16,4 +16,4 @@ See [docs/design.md](docs/design.md). The configuration file is described in [do
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
 
-This software is based in part on the work of the Independent JPEG Group (through the crate `jpeg-encoder`).
+This software is based in part on the work of the Independent JPEG Group (through the crate `libjpeg-turbo-rs`, which follows libjpeg-turbo).

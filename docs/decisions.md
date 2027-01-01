@@ -673,7 +673,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 2. Of the two, a connection uses the one that comes first in the client's list. No rule names a client, and there is no setting.
 3. Tight uses JPEG only for parts with many colours, and only if the client gave a quality level.
 4. zlib stays `miniz_oxide`, at a low level. *Replaced for the encodings by [ADR-026](#adr-026-zlib-rs-packs-the-encodings).*
-5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
+5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone. *Replaced by [ADR-027](#adr-027-libjpeg-turbo-rs-makes-the-jpeg).*
 6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
 **Consequences.** Guacamole gets no JPEG as long as it does not list Tight. The Owner's connections have it on (2027-01-01). It does list it, with a quality, if its connection has the parameter `encodings` set to `tight zrle copyrect raw` (recorded in P5 stage 1, [report](p5/stage-1-report.md)); its parameters `compress-level` and `quality-level` have no effect. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
@@ -803,4 +803,31 @@ Status: Accepted (Owner, 2027-01-01).
 | Pack what does not shrink with Huffman codes only | 55.5 ms and 5,453 KB for `video` on C: smaller than stored by 12%, but 50 times the time. And the strategy of a stream cannot be changed through the safe interface of `zlib-rs`, only its level, so Tight's streams could not use it |
 | Accept that `video` without JPEG is slower | 105 ms instead of 69 on C, and 18% more bytes |
 | Ask the rule of §3.3 (cells that are pictures) instead of a sample | It is only computed for clients with JPEG, and costs 3 to 9 ms for a frame on C |
+
+---
+
+## ADR-027: `libjpeg-turbo-rs` makes the JPEG
+
+Status: Accepted (Owner, 2027-01-01).
+
+**Context.** ADR-024 took `jpeg-encoder` and named `libjpeg-turbo-rs` as "the first to look at if JPEG turns out too slow". It did: after P5 stage 5, JPEG is most of the time of an update of `video`, 52 ms of one processor for a frame on C ([measured](p5/results/jpeg-turbo.md)). `jpeg-encoder` has SIMD for AVX2 only, behind a feature with `unsafe` code, and it gains a fifth on C. `libjpeg-turbo-rs` has SIMD for x64 and arm64 in every step, and takes the pixels of a frame as they are (blue, green, red and a fourth byte).
+
+**Decision.**
+
+1. **JPEG comes from `libjpeg-turbo-rs`**, version 0.10.3, with its features `std` and `simd`, behind the trait `tight::Jpeg` as before. Its licence is MIT or Apache-2.0.
+2. Quality and colours are unchanged (specifications §3.3): the standard's tables at 15 to 96, 4:4:4 from level 8 on and 4:2:0 below.
+3. **In two steps.** First the library alone, which still gets red, green and blue. Then the pixels of the frame go to it as they are, which changes the trait and the proved encoder of Tight, and is a pull request of its own.
+4. The library returns the whole picture, and has no limit for it. The limit of the trait is checked before anything is appended. A piece has at most 2048×64 pixels.
+
+**Consequences.** `video` with JPEG needs about half the time in the devcontainer, with the same bytes. **Code with `unsafe` now makes the JPEG**, in a service that runs as SYSTEM: about 300 places, most of them SIMD. The library says of itself that it gives no guarantee of memory safety; it lists every `unsafe` with its reason and checks that list in its CI. It is young. What it reads are pixels of the screen and three numbers that the server sets; it unpacks nothing in the product. The sentence that the licence of the Independent JPEG Group asks for stays in README.md, as the library follows libjpeg-turbo. The exception for IJG in `deny.toml` is gone.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Stay with `jpeg-encoder` | No `unsafe`. But 2.8 times the time for `video` on C |
+| `jpeg-encoder` with its feature `simd` | A fifth faster on x64, nothing on arm64, and `unsafe` code too |
+| `libjpeg-turbo-rs` without its feature `simd` | Not measured. The speed is what it is taken for |
+| libjpeg-turbo, in C | As fast, and old and much used. But C code in the same service, and a C compiler for every target |
+| JPEG in a process of its own, without rights | It would keep a fault in the library away from SYSTEM. It costs a copy of every piece both ways and a new kind of process; to look at if the library shows faults |
 

@@ -28,12 +28,11 @@ allow = [
 unused-allowed-license = "allow"
 # libFuzzer (part of LLVM) is under NCSA, a permissive licence. It is used only
 # by the fuzz targets in fuzz/, which are never shipped (P1 instruction 3.5).
-# jpeg-encoder goes back to code of the Independent JPEG Group, whose licence is
-# permissive; it asks for a sentence in the documentation, which README.md has
-# (ADR-024, P5 instruction stage 5).
+# libjpeg-turbo-rs is under MIT or Apache-2.0 and needs no exception. It goes back
+# to code of the Independent JPEG Group; README.md has the sentence that their
+# licence asks for (ADR-027).
 exceptions = [
     { name = "libfuzzer-sys", allow = ["NCSA"] },
-    { name = "jpeg-encoder", allow = ["IJG"] },
 ]
 
 [sources]
