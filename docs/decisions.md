@@ -625,7 +625,7 @@ Of the clients of design §2, only TigerVNC supports it. By their sources (2026-
 
 ## ADR-023: `rdp:active` and `rdp:signin` need a declaration of trust
 
-**Context.** A listener with `rdp:active` shows the RDP session that connected last, and one with `rdp:signin` an RDP session that waits at its sign-in screen (ADR-004, design §6.1). So whoever opens such a session decides what the clients of the listener see and where their input goes. Both were done on Windows Server 2025 (2027-01-01):
+**Context.** A listener with `rdp:active` shows the RDP session that connected last, and one with `rdp:signin` an RDP session that waits at its sign-in screen (ADR-004, design §6.1). So whoever opens such a session decides what the clients of the listener see and where their input goes. Both were done on Windows Server 2025 (2027-01-01, [P4 security test](p4/security-test.md)):
 
 - `rdp:active`: a second user signed in by RDP. The operator's client moved to that session, and the text it cut next was on the clipboard of the second user.
 - `rdp:signin`, Network Level Authentication (NLA) off: an RDP client without credentials got a session at the sign-in screen, and 3 s later the operator's client showed it. The operator signed in there, and the session of that user was on the attacker's RDP client. The attacker needed no account.
