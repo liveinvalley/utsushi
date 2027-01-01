@@ -12,6 +12,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedMutexGuard, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
 use utsushi_os::service::desk::{Member, Policy};
+use utsushi_rfb::crowd::{Admission, Crowd};
 use utsushi_rfb::failure::Source;
 use utsushi_rfb::guess::{Entered, Guesses, Turn};
 use utsushi_rfb::handshake::x509plain::{Answer, Verdict};
@@ -102,6 +103,8 @@ pub(crate) struct Shared {
     pub(crate) stills: Stills,
     /// Who may guess at the password, and when (D-4).
     guesses: Mutex<Guesses>,
+    /// The same for all the sources together that have never logged in (D-5).
+    crowd: Mutex<Crowd>,
     /// One gate per untrusted source with a handshake that waits for its turn
     /// or has it. Only for the order: the connections of one source get their
     /// turns as they came. That there is one turn at a time is ensured by
@@ -179,6 +182,7 @@ impl Shared {
             bound,
             stills: Stills::new(),
             guesses: Mutex::new(Guesses::new(trusted.clone())),
+            crowd: Mutex::new(Crowd::new()),
             gates: Mutex::new(HashMap::new()),
             trusted,
             epoch: Instant::now(),
@@ -275,12 +279,14 @@ impl Shared {
     /// Waits until the source may be sent a challenge: after the connections of
     /// it that came before, and after the delay for its failures.
     pub(crate) async fn guess(self: &Arc<Self>, source: Source) -> Guess {
+        self.wait_for_the_crowd(source).await;
         let gate = self.enter_gate(source).await;
         loop {
             let wait_ms = match self.enter(source) {
                 (Entered::Turn(turn), _) => {
                     return Guess {
                         shared: Arc::clone(self),
+                        source,
                         turn: Some(turn),
                         _gate: gate,
                     };
@@ -297,6 +303,48 @@ impl Shared {
                 (Entered::Busy, _) => 100,
             };
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+    }
+
+    fn crowd(&self) -> MutexGuard<'_, Crowd> {
+        self.crowd.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until `source` may guess by D-5: at once if it is trusted, has
+    /// logged in before, or few sources without a login have failed lately.
+    async fn wait_for_the_crowd(&self, source: Source) {
+        if self.trusted.contains(&source) {
+            return;
+        }
+        loop {
+            let wait_ms = {
+                let mut crowd = self.crowd();
+                let now = self.now_ms();
+                match crowd.enter(source, now) {
+                    Admission::Now => return,
+                    // At least a millisecond: at the end of the clock the time
+                    // is not later.
+                    Admission::NotBefore(t) => t.saturating_sub(now).max(1),
+                }
+            };
+            debug!(
+                wait_ms,
+                "delaying the challenge: many sources without a login have failed"
+            );
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+    }
+
+    /// The result of a guess, for D-5. Trusted sources are not counted.
+    fn tell_the_crowd(&self, source: Source, right: bool) {
+        if self.trusted.contains(&source) {
+            return;
+        }
+        let mut crowd = self.crowd();
+        if right {
+            crowd.succeeded(source);
+        } else {
+            crowd.failed(source, self.now_ms());
         }
     }
 
@@ -322,6 +370,7 @@ impl Shared {
 /// the guess has a result, no guess was made.
 pub(crate) struct Guess {
     shared: Arc<Shared>,
+    source: Source,
     /// `None` once the result is recorded.
     turn: Option<Turn>,
     /// Dropped after the turn has ended.
@@ -332,9 +381,12 @@ impl Guess {
     /// The client's response was read, and it was wrong.
     pub(crate) fn failed(&mut self) {
         if let Some(turn) = self.turn.take() {
-            let mut guesses = self.shared.guesses();
-            let now = self.shared.now_ms();
-            guesses.failed(turn, now);
+            {
+                let mut guesses = self.shared.guesses();
+                let now = self.shared.now_ms();
+                guesses.failed(turn, now);
+            }
+            self.shared.tell_the_crowd(self.source, false);
         }
     }
 
@@ -342,14 +394,20 @@ impl Guess {
     /// the source gets its turn after that.
     pub(crate) fn reveal(mut self, verdict: Verdict) -> Answer {
         let turn = self.turn.take().expect("only a result takes it");
-        let mut guesses = self.shared.guesses();
-        let now = self.shared.now_ms();
-        verdict.reveal(&mut guesses, turn, now)
+        let answer = {
+            let mut guesses = self.shared.guesses();
+            let now = self.shared.now_ms();
+            verdict.reveal(&mut guesses, turn, now)
+        };
+        let right = matches!(answer, Answer::Right { .. });
+        self.shared.tell_the_crowd(self.source, right);
+        answer
     }
 
     pub(crate) fn succeeded(&mut self) {
         if let Some(turn) = self.turn.take() {
             self.shared.guesses().succeeded(turn);
+            self.shared.tell_the_crowd(self.source, true);
         }
     }
 }

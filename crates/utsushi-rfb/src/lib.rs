@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clipboard;
+pub mod crowd;
 pub mod des;
 pub mod failure;
 pub mod guess;
