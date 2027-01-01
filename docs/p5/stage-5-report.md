@@ -61,6 +61,8 @@ And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib
 
 Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), in two steps: first the library, then the pixels go to it as they are in the frame (specifications version 1.6). It has `unsafe` code, which `jpeg-encoder` as built before had not.
 
+Both measured on C with the server: [results/C/libraries.md](results/C/libraries.md). `video` with JPEG: 23 → 58 updates a second; `video` without: 18 → 33 to 37; `full` without JPEG: 31 → 38.
+
 ## Measured on platform C
 
 After the merge of pull request 103, with the Owner's approval. `g4dn.xlarge`, 4 processors, console 1920×1080, every pixel changes 60 times a second, the client on a second machine; it reads everything and draws nothing. Updates a second, the mean of two runs of 5 s. All output and how it was measured: [results/C/tight.md](results/C/tight.md).

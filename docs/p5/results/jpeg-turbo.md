@@ -126,4 +126,4 @@ The second step:
 
 - **`video`: 13.2 ms become 10.3 ms on one thread** (of it 4.7 ms the search for pictures), 5.2 become 4.5 ms on three. Before both steps: 26.7 and 10.8 ms.
 
-On C the server is not measured yet.
+On C, with the server: [results/C/libraries.md](C/libraries.md). `video` with JPEG went from 23 to 58 updates a second.
