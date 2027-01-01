@@ -274,7 +274,51 @@ impl Cut {
         assert(out@ =~= old(out)@ + self.of(v));
     }
 
-    /// Appends the bytes of all these values.
+    /// The first `k` of `values` stand behind `before`.
+    spec fn written(self, before: Seq<u8>, now: Seq<u8>, values: Seq<u32>, k: int) -> bool {
+        &&& now.len() == before.len() + k * self.len
+        &&& before.is_prefix_of(now)
+        &&& forall|i: int|
+            0 <= i < k ==> #[trigger] listed(now, before.len() as int, self.len as nat, i)
+                == self.of(values[i])
+    }
+
+    /// One more value is written.
+    proof fn lemma_written_next(self, before: Seq<u8>, now: Seq<u8>, values: Seq<u32>, k: int)
+        requires
+            self.wf(),
+            0 <= k < values.len(),
+            self.written(before, now, values, k),
+        ensures
+            self.written(before, now + self.of(values[k]), values, k + 1),
+    {
+        let (had, n) = (before.len() as int, self.len as nat);
+        let next = now + self.of(values[k]);
+        assert((k + 1) * n == k * n + n) by (nonlinear_arith);
+        assert forall|i: int| 0 <= i < k + 1 implies #[trigger] listed(next, had, n, i) == self.of(
+            values[i],
+        ) by {
+            assert((i + 1) * n == i * n + n) by (nonlinear_arith);
+            assert(0 <= i * n) by (nonlinear_arith)
+                requires
+                    0 <= i,
+                    0 <= n,
+            ;
+            if i < k {
+                assert((i + 1) * n <= k * n) by (nonlinear_arith)
+                    requires
+                        i + 1 <= k,
+                        0 <= n,
+                ;
+                assert(listed(next, had, n, i) =~= listed(now, had, n, i));
+            } else {
+                assert(listed(next, had, n, i) =~= self.of(values[i]));
+            }
+        }
+    }
+
+    /// Appends the bytes of all these values. There is a loop for each length, so
+    /// that none asks for the length at every value.
     pub(crate) fn put_all(self, values: &[u32], out: &mut Vec<u8>)
         requires
             self.wf(),
@@ -289,50 +333,105 @@ impl Cut {
                     i,
                 ) == self.of(values@[i]),
     {
-        let ghost (had, n) = (out@.len() as int, self.len as nat);
+        let ghost before = out@;
+        let low = self.low;
         let mut k: usize = 0;
-        assert(0 * n == 0);
-        while k < values.len()
-            invariant
-                self.wf(),
-                k <= values@.len(),
-                had == old(out)@.len(),
-                n == self.len,
-                out@.len() == had + k * n,
-                old(out)@.is_prefix_of(out@),
-                forall|i: int|
-                    0 <= i < k ==> #[trigger] listed(out@, had, n, i) == self.of(values@[i]),
-            decreases values@.len() - k,
-        {
-            let ghost before = out@;
-            self.put(values[k], out);
-            proof {
-                assert((k + 1) * n == k * n + n) by (nonlinear_arith);
-                assert forall|i: int| 0 <= i < k + 1 implies #[trigger] listed(
-                    out@,
-                    had,
-                    n,
-                    i,
-                ) == self.of(values@[i]) by {
-                    assert((i + 1) * n == i * n + n) by (nonlinear_arith);
-                    assert(0 <= i * n) by (nonlinear_arith)
-                        requires
-                            0 <= i,
-                            0 <= n,
-                    ;
-                    if i < k {
-                        assert((i + 1) * n <= k * n) by (nonlinear_arith)
-                            requires
-                                i + 1 <= k,
-                                0 <= n,
-                        ;
-                        assert(listed(out@, had, n, i) =~= listed(before, had, n, i));
-                    } else {
-                        assert(listed(out@, had, n, i) =~= self.of(values@[i]));
-                    }
+        assert(0 * self.len == 0);
+        if self.len == 1 {
+            let a = low;
+            while k < values.len()
+                invariant
+                    self.wf(),
+                    self.len == 1,
+                    low == self.low,
+                    k <= values@.len(),
+                    a == low,
+                    self.written(before, out@, values@, k as int),
+                decreases values@.len() - k,
+            {
+                let v = values[k];
+                let ghost had = out@;
+                out.push(byte_of(v, a));
+                proof {
+                    assert(out@ =~= had + self.of(v));
+                    self.lemma_written_next(before, had, values@, k as int);
                 }
+                k += 1;
             }
-            k += 1;
+        } else if self.len == 2 {
+            let (a, b) = if self.big_endian { (low + 1, low) } else { (low, low + 1) };
+            while k < values.len()
+                invariant
+                    self.wf(),
+                    self.len == 2,
+                    low == self.low,
+                    k <= values@.len(),
+                    a as int == (if self.big_endian { low + 1 } else { low as int }),
+                    b as int == (if self.big_endian { low as int } else { low + 1 }),
+                    self.written(before, out@, values@, k as int),
+                decreases values@.len() - k,
+            {
+                let v = values[k];
+                let ghost had = out@;
+                out.extend_from_slice([byte_of(v, a), byte_of(v, b)].as_slice());
+                proof {
+                    assert(out@ =~= had + self.of(v));
+                    self.lemma_written_next(before, had, values@, k as int);
+                }
+                k += 1;
+            }
+        } else if self.len == 3 {
+            let (a, b, c) = if self.big_endian { (low + 2, low + 1, low) } else { (low, low + 1, low + 2) };
+            while k < values.len()
+                invariant
+                    self.wf(),
+                    self.len == 3,
+                    low == self.low,
+                    k <= values@.len(),
+                    a as int == (if self.big_endian { low + 2 } else { low as int }),
+                    b as int == (if self.big_endian { low + 1 } else { low + 1 }),
+                    c as int == (if self.big_endian { low as int } else { low + 2 }),
+                    self.written(before, out@, values@, k as int),
+                decreases values@.len() - k,
+            {
+                let v = values[k];
+                let ghost had = out@;
+                out.extend_from_slice([byte_of(v, a), byte_of(v, b), byte_of(v, c)].as_slice());
+                proof {
+                    assert(out@ =~= had + self.of(v));
+                    self.lemma_written_next(before, had, values@, k as int);
+                }
+                k += 1;
+            }
+        } else {
+            assert(self.len == 4);
+            if self.len == 4 {
+            let (a, b, c, d) = if self.big_endian { (low + 3, low + 2, low + 1, low) } else { (low, low + 1, low + 2, low + 3) };
+            while k < values.len()
+                invariant
+                    self.wf(),
+                    self.len == 4,
+                    low == self.low,
+                    k <= values@.len(),
+                    a as int == (if self.big_endian { low + 3 } else { low as int }),
+                    b as int == (if self.big_endian { low + 2 } else { low + 1 }),
+                    c as int == (if self.big_endian { low + 1 } else { low + 2 }),
+                    d as int == (if self.big_endian { low as int } else { low + 3 }),
+                    self.written(before, out@, values@, k as int),
+                decreases values@.len() - k,
+            {
+                let v = values[k];
+                let ghost had = out@;
+                out.extend_from_slice(
+                    [byte_of(v, a), byte_of(v, b), byte_of(v, c), byte_of(v, d)].as_slice(),
+                );
+                proof {
+                    assert(out@ =~= had + self.of(v));
+                    self.lemma_written_next(before, had, values@, k as int);
+                }
+                k += 1;
+            }
+        }
         }
     }
 }
