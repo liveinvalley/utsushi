@@ -12,6 +12,7 @@ use crate::pixel::{PixelFormat, convert};
 use crate::rect::{FrameSize, Rect};
 use crate::region::{MAX_REGION_RECTS, Region};
 use crate::tile::{TILE_SIZE, changed_tiles};
+use crate::zrle::{MAX_ZRLE, encode};
 
 fn right(r: &Rect) -> u64 {
     u64::from(r.x) + u64::from(r.w)
@@ -343,5 +344,134 @@ proptest! {
         }
         tiles.sort_by_key(|t| (t.y, t.x));
         prop_assert_eq!(tiles, expected);
+    }
+}
+
+// ---- E-1 --------------------------------------------------------------------
+
+/// The CPIXEL of one BGRA pixel (RFC 6143 §7.7.5): without the byte that no channel
+/// uses, if that is the highest or the lowest of four.
+fn reference_cpixel(bgra: &[u8], f: &PixelFormat) -> Vec<u8> {
+    let mut pixel = reference_pixel(bgra, f);
+    let channels = [
+        (f.red_max, f.red_shift),
+        (f.green_max, f.green_shift),
+        (f.blue_max, f.blue_shift),
+    ];
+    let used = channels
+        .iter()
+        .fold(0, |u, (max, shift)| u | u32::from(*max) << shift);
+    // By the shift: a value below `max` can have bits that `max` does not.
+    let low_byte = channels.iter().any(|(max, shift)| *max > 0 && *shift < 8);
+    if f.bits_per_pixel == 32 && f.depth <= 24 {
+        let (highest, lowest) = if f.big_endian { (0, 3) } else { (3, 0) };
+        if used < 1 << 24 {
+            pixel.remove(highest);
+        } else if !low_byte {
+            pixel.remove(lowest);
+        }
+    }
+    pixel
+}
+
+/// Decodes ZRLE that was not packed, as far as utsushi writes it: pixels of `len`
+/// bytes, row by row. Written from RFC 6143 §7.7.6.
+fn decode_zrle(mut b: &[u8], w: usize, h: usize, len: usize) -> Vec<Vec<u8>> {
+    let mut picture = vec![Vec::new(); w * h];
+    for ty in (0..h).step_by(64) {
+        for tx in (0..w).step_by(64) {
+            let (tw, th) = (64.min(w - tx), 64.min(h - ty));
+            let kind = usize::from(b[0]);
+            b = &b[1..];
+            let colours: Vec<&[u8]>;
+            (colours, b) = match kind {
+                0 => (
+                    b[..tw * th * len].chunks(len).collect(),
+                    &b[tw * th * len..],
+                ),
+                1..=16 => (b[..kind * len].chunks(len).collect(), &b[kind * len..]),
+                _ => panic!("tile of kind {kind}"),
+            };
+            let bits = [0, 0, 1, 2, 2].get(kind).copied().unwrap_or(4);
+            for y in 0..th {
+                let mut line = Vec::new();
+                for byte in &b[..(tw * bits).div_ceil(8)] {
+                    line.extend((0..8).rev().map(|i| usize::from(byte >> i & 1)));
+                }
+                b = &b[(tw * bits).div_ceil(8)..];
+                for x in 0..tw {
+                    let i = if kind == 0 {
+                        y * tw + x
+                    } else {
+                        line[x * bits..][..bits]
+                            .iter()
+                            .fold(0, |v, bit| 2 * v + bit)
+                    };
+                    picture[(ty + y) * w + tx + x] = colours[i].to_vec();
+                }
+            }
+        }
+    }
+    assert!(b.is_empty(), "{} bytes left over", b.len());
+    picture
+}
+
+proptest! {
+    /// E-1: for every format that `validate` takes, rectangles of up to 150×64 (three
+    /// tiles) at any place of a frame, and 1 to 20 colours, so that every kind of
+    /// tile and every width of an index is met.
+    #[test]
+    fn e1_zrle_reads_back(
+        format in prop_oneof![
+            1 => valid_format(),
+            // The one above hardly ever has a CPIXEL of 3 bytes.
+            1 => (any::<bool>(), 1u8..=24, prop_oneof![Just(0u8), Just(8)]).prop_map(
+                |(big_endian, depth, up)| PixelFormat {
+                    bits_per_pixel: 32,
+                    depth,
+                    big_endian,
+                    true_colour: true,
+                    red_max: 255,
+                    green_max: 255,
+                    blue_max: 255,
+                    red_shift: up,
+                    green_shift: up + 8,
+                    blue_shift: up + 16,
+                },
+            ),
+        ],
+        (x, y, w, h) in (0u32..=3, 0u32..=70, 1u32..=150, 1u32..=64),
+        colours in vec(any::<[u8; 4]>(), 1..=20),
+        seed in any::<u32>(),
+        pad in 0usize..=8,
+        prefix in vec(any::<u8>(), 0..=3),
+    ) {
+        let valid = format.validate().expect("valid");
+        let size = FrameSize::new(x + w + 1, y + h + 1);
+        let stride = 4 * size.width as usize + pad;
+        let mut state = seed;
+        let mut pixels = Vec::new();
+        for _ in 0..size.height {
+            for _ in 0..size.width {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                pixels.extend(colours[(state >> 16) as usize % colours.len()]);
+            }
+            pixels.extend(std::iter::repeat_n(7, pad));
+        }
+        let frame = FrameRef::new(&pixels, size, stride).expect("complete");
+        let mut out = prefix.clone();
+        encode(&frame, Rect::new(x, y, w, h), &valid, &mut out);
+        prop_assert!(out.starts_with(&prefix));
+        let body = &out[prefix.len()..];
+        prop_assert!(body.len() <= MAX_ZRLE);
+        let mut expected = Vec::new();
+        for py in y..y + h {
+            for px in x..x + w {
+                let i = py as usize * stride + 4 * px as usize;
+                expected.push(reference_cpixel(&pixels[i..i + 4], &format));
+            }
+        }
+        let got = decode_zrle(body, w as usize, h as usize, expected[0].len());
+        prop_assert!(got == expected);
     }
 }

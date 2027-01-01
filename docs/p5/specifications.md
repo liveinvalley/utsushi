@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule.
+Version 1.1 (2027-01-01; 1.1 adds the measurements on platform C and §4.5). Approved by the Owner on 2027-01-01. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -20,7 +20,7 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-rfb/src/packing.rs` | The packing trait; U-4, the packer's half | Here; zlib behind it in stage 3 |
 | `utsushi-fb/src/encoding.rs` | E-3 | Here; in use from stage 3 |
 | `utsushi-fb/src/wire.rs` | PIXEL, CPIXEL and TPIXEL | Definitions only |
-| `utsushi-fb/src/pieces.rs` | E-4 | Stage 3; the JPEG rule in stage 5 |
+| `utsushi-fb/src/pieces.rs` | E-4 | Stage 3, with the JPEG rule; JPEG in use from stage 5 |
 | `utsushi-fb/src/zrle.rs` | E-1 | Stage 3 |
 | `utsushi-fb/src/tight.rs` | E-2, the JPEG trait | Stage 5 (`write_length`: here) |
 | `utsushi-fb/src/scale.rs` | W-1, W-2 | Stage 4 |
@@ -29,7 +29,7 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-fb/src/pointer.rs` | W-5 | Stage 4 |
 | `utsushi-os/src/helper/spare.rs` | The helper's memory (§7) | Here; in use from stage 2 |
 
-`scripts/verify.sh` proves the modules marked "Here". For `pieces`, `zrle`, `tight`, `scale` and `pointer` it checks the specifications only (`proofs-pending-modules`).
+`scripts/verify.sh` proves the modules marked "Here". For `tight`, `scale` and `pointer` it checks the specifications only (`proofs-pending-modules`).
 
 ### 1.1 Beyond the instruction
 

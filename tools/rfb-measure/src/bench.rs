@@ -5,9 +5,13 @@ use std::time::Instant;
 
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::frame::FrameRef;
+use utsushi_fb::pieces::pieces;
 use utsushi_fb::pixel::{PixelFormat, convert};
 use utsushi_fb::rect::FrameSize;
 use utsushi_fb::strips::strips;
+use utsushi_fb::zrle::encode;
+use utsushi_rfb::packing::Stream;
+use utsushi_rfb::zlib::Deflate;
 
 use crate::content::{Content, Stamp};
 
@@ -103,6 +107,46 @@ pub fn run() {
                     }
                     black_box(out);
                 }),
+            );
+        }
+    }
+    zrle();
+}
+
+/// The product's ZRLE for a whole frame, piece by piece, on one thread.
+fn zrle() {
+    let (width, height) = (1920, 1080);
+    let size = FrameSize::new(width as u32, height as u32);
+    for kind in ["text", "desktop", "full", "video"] {
+        let content = Content::new(kind, width, height).expect("a kind");
+        let mut pixels = vec![0; content.bytes()];
+        content.draw(Stamp { number: 1, ms: 0 }, &mut pixels);
+        let source = FrameRef::new(&pixels, size, width * 4).expect("a frame");
+        for bits in [32, 16] {
+            let format = format(bits).validate().expect("a valid format");
+            let (mut plain, mut packed) = (Vec::new(), Vec::new());
+            let (tiles, _) = time(|| {
+                for p in pieces(&[size.full()], size, None) {
+                    plain.clear();
+                    encode(&source, p.rect, &format, &mut plain);
+                    black_box(&plain);
+                }
+            });
+            let mut bytes = 0;
+            let (all, most) = time(|| {
+                let mut stream = Stream::<Deflate>::new();
+                bytes = 0;
+                for p in pieces(&[size.full()], size, None) {
+                    plain.clear();
+                    packed.clear();
+                    encode(&source, p.rect, &format, &mut plain);
+                    assert!(stream.pack(&plain, 1, &mut packed));
+                    bytes += packed.len() + 16;
+                }
+            });
+            println!(
+                "{width}x{height} ZRLE, {kind}, {bits} bits: {all:.1} {most:.1}, of it tiles {tiles:.1}; {} KB",
+                bytes.div_ceil(1000)
             );
         }
     }

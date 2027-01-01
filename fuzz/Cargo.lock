@@ -234,6 +234,7 @@ name = "utsushi-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "utsushi-fb",
  "utsushi-ipc",
  "utsushi-rfb",
 ]
@@ -252,6 +253,7 @@ version = "0.0.0"
 dependencies = [
  "des",
  "miniz_oxide",
+ "utsushi-fb",
  "utsushi-ipc",
  "vstd",
 ]

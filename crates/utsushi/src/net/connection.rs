@@ -7,6 +7,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
+use utsushi_fb::encoding::{Coding, ENCODING_TIGHT, ENCODING_ZRLE, choose};
+use utsushi_fb::pieces::pieces;
 use utsushi_fb::pixel::{self, ValidPixelFormat};
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::strips::strips;
@@ -140,6 +142,9 @@ struct Connection<'a> {
     parser: ParserConfig,
     format: ValidPixelFormat,
     encodings: Encodings,
+    /// The client's last list, without Tight, which the server cannot write yet
+    /// (P5 stage 5). So a client that lists both gets ZRLE.
+    list: Vec<i32>,
     /// The keys of the client, wherever the connection moves.
     keys: KeyPath,
     /// What the client knows of clipboards (X-2).
@@ -202,6 +207,7 @@ pub(crate) async fn run(
         auth,
         format: validate(&SERVER_PIXEL_FORMAT).expect("the server's format is valid"),
         encodings: Encodings::default(),
+        list: Vec::new(),
         keys: KeyPath::new(
             shared.config.keysym_overrides.clone(),
             shared.config.debounce,
@@ -466,6 +472,8 @@ impl Connection<'_> {
                 }
                 self.encodings = new;
                 self.due.caps = self.peer.encodings(&list);
+                self.list = list;
+                self.list.retain(|&e| e != ENCODING_TIGHT);
             }
             ClientMessage::FramebufferUpdateRequest { incremental, .. } => {
                 // The whole frame is served whatever area the client asks for.
@@ -534,13 +542,6 @@ impl Connection<'_> {
                 .filter_map(|r| r.intersect(&part))
                 .collect();
         }
-        // Some clients read a whole Raw rectangle into memory, with a limit. The
-        // hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
-        update.damage = strips(
-            &update.damage,
-            frame.size(),
-            self.format.bytes_per_pixel() as u32,
-        );
         self.size = size;
         let mut cursor = cursor.and_then(|c| self.cursor_data(c));
         if cursor.is_none() && self.cursor_stale && self.encodings.cursor {
@@ -578,9 +579,23 @@ impl Connection<'_> {
                 Body::Copy(src.x, src.y),
             );
         }
-        for r in &update.damage {
-            let shown = Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
-            add(header(shown, ENCODING_RAW), Body::Raw(*r));
+        let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
+        // The hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
+        match choose(&self.list, self.format.format().bits_per_pixel) {
+            Coding::Zrle { level } => {
+                for p in pieces(&update.damage, frame.size(), None) {
+                    let h = header(shown(p.rect), ENCODING_ZRLE);
+                    add(h, Body::Zrle(p.rect, level));
+                }
+            }
+            // Tight is not in the list.
+            Coding::Raw | Coding::Tight { .. } => {
+                // Some clients read a whole Raw rectangle into memory, with a limit.
+                let bytes_per_pixel = self.format.bytes_per_pixel() as u32;
+                for r in strips(&update.damage, frame.size(), bytes_per_pixel) {
+                    add(header(shown(r), ENCODING_RAW), Body::Raw(r));
+                }
+            }
         }
         if headers.is_empty() {
             return Ok(None);

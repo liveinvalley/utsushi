@@ -19,6 +19,8 @@ use support::{Input, PASSWORD, RecordingSink, Set, config, start, start_bound, s
 
 const RAW: i32 = 0;
 const COPY_RECT: i32 = 1;
+const TIGHT: i32 = 7;
+const ZRLE: i32 = 16;
 const DESKTOP_SIZE: i32 = -223;
 const CURSOR: i32 = -239;
 const EXT_KEY: i32 = -258;
@@ -85,6 +87,51 @@ async fn changing_the_pixel_format_resends_the_frame() {
         c.update_and_check(&ctl.model).await;
         ctl.random_step();
         c.update_and_check(&ctl.model).await;
+    }
+}
+
+/// One zlib stream for the whole life of the connection: over many updates, and over
+/// changes of the pixel format, with Raw between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn zrle_reconstructs_the_frame_in_every_pixel_format() {
+    // Cells of 64×64 with parts of cells at the right and the lower edge.
+    let (mut ctl, source) = Controller::new(200, 150, 0x21e);
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    let list = [COPY_RECT, ZRLE, RAW];
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &list).await;
+    for format in FORMATS {
+        c.set_pixel_format(format).await;
+        for _ in 0..10 {
+            ctl.random_step();
+            c.update_and_check(&ctl.model).await;
+        }
+        assert_eq!(c.raw_rects, 0);
+        c.set_encodings(&[RAW]).await;
+        ctl.random_step();
+        c.update_and_check(&ctl.model).await;
+        c.raw_rects = 0;
+        c.set_encodings(&list).await;
+    }
+    assert!(c.copy_rects > 0 && c.zrle_rects > 0);
+}
+
+/// E-3: the client's list decides. Tight is not written yet, so a client that has it
+/// first gets ZRLE if it has that too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_list_decides_on_the_encoding() {
+    let (ctl, source) = Controller::new(300, 100, 4);
+    let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
+    for (list, zrle) in [
+        (&[TIGHT, ZRLE, RAW][..], true),
+        (&[RAW, ZRLE], true),
+        (&[TIGHT, RAW], false),
+        (&[], false),
+    ] {
+        let c = ready_client(addr, &ctl, FORMATS[0], list).await;
+        assert_eq!(
+            (c.zrle_rects, c.raw_rects),
+            if zrle { (2, 0) } else { (0, 1) }
+        );
     }
 }
 
