@@ -48,10 +48,11 @@ async fn every_pixel_format_reconstructs_the_frame() {
     let (mut ctl, source) = Controller::new(64, 48, 0x5eed);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
 
-    // Several connections share the source, each with its own format.
+    // Several connections share the source, each with its own format. They list
+    // Cursor, so they use the session's hub and no View: only that one has moves.
     let mut clients = Vec::new();
     for format in FORMATS {
-        clients.push(ready_client(addr, &ctl, format, &[COPY_RECT, RAW]).await);
+        clients.push(ready_client(addr, &ctl, format, &[COPY_RECT, CURSOR, RAW]).await);
     }
     // One that did not list CopyRect gets moves as pixels.
     let mut raw_only = ready_client(addr, &ctl, FORMATS[0], &[RAW]).await;
@@ -80,7 +81,8 @@ async fn every_pixel_format_reconstructs_the_frame() {
 async fn changing_the_pixel_format_resends_the_frame() {
     let (mut ctl, source) = Controller::new(40, 30, 7);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
-    let mut c = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, RAW]).await;
+    // With Cursor: from a View, the whole frame could be the one before the last change.
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, CURSOR, RAW]).await;
     for format in FORMATS.iter().rev() {
         ctl.random_step();
         c.set_pixel_format(*format).await;
@@ -97,7 +99,7 @@ async fn zrle_reconstructs_the_frame_in_every_pixel_format() {
     // Cells of 64×64 with parts of cells at the right and the lower edge.
     let (mut ctl, source) = Controller::new(200, 150, 0x21e);
     let (addr, _) = start(config(), FrameHub::spawn(source).unwrap()).await;
-    let list = [COPY_RECT, ZRLE, RAW];
+    let list = [COPY_RECT, CURSOR, ZRLE, RAW];
     let mut c = ready_client(addr, &ctl, FORMATS[0], &list).await;
     for format in FORMATS {
         c.set_pixel_format(format).await;
@@ -633,7 +635,8 @@ async fn a_client_that_reads_slowly_is_heard_while_its_update_runs() {
     let (addr, sink) = start(config(), FrameHub::spawn(source).unwrap()).await;
     let mut c = Client::connect(addr, PASSWORD).await.unwrap();
     c.set_pixel_format(FORMATS[0]).await;
-    c.set_encodings(&[RAW]).await;
+    // With Cursor: the update begins at once, and not when a View has drawn.
+    c.set_encodings(&[CURSOR, RAW]).await;
     c.request(false).await;
     let first = ctl.model.clone();
     arrives(&mut c, &sink, b'a', 0).await;
@@ -641,7 +644,7 @@ async fn a_client_that_reads_slowly_is_heard_while_its_update_runs() {
     // The frame changes, and the client asks for another format: what is on its
     // way stays as it began.
     c.ask_for_format(FORMATS[4]).await;
-    c.set_encodings(&[COPY_RECT, RAW]).await;
+    c.set_encodings(&[COPY_RECT, CURSOR, RAW]).await;
     c.request(true).await;
     ctl.random_step();
     arrives(&mut c, &sink, b'b', 1).await;
@@ -665,7 +668,7 @@ async fn a_move_does_not_wait_for_the_update_that_is_sent() {
     let addr = start_bound(config(), bound.clone()).await;
     let mut c = Client::connect(addr, PASSWORD).await.unwrap();
     c.set_pixel_format(FORMATS[0]).await;
-    c.set_encodings(&[DESKTOP_SIZE, RAW]).await;
+    c.set_encodings(&[DESKTOP_SIZE, CURSOR, RAW]).await;
     c.request(false).await;
     arrives(&mut c, &old, b'a', 0).await;
 

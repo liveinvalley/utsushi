@@ -1,14 +1,18 @@
 //! Times of the single steps, without a network.
 
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::Instant;
 
 use utsushi_fb::copy::FrameCopy;
+use utsushi_fb::cursor::{PointerShapeInfo, PointerShapeType};
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::pieces::pieces;
 use utsushi_fb::pixel::{PixelFormat, convert};
+use utsushi_fb::pointer::Pointer;
 use utsushi_fb::rect::FrameSize;
 use utsushi_fb::strips::strips;
+use utsushi_fb::view::Shared;
 use utsushi_fb::zrle::encode;
 use utsushi_rfb::packing::Stream;
 use utsushi_rfb::zlib::Deflate;
@@ -111,6 +115,45 @@ pub fn run() {
         }
     }
     zrle();
+    views();
+}
+
+/// What the thread of a View does for a picture that has changed all over, and for a
+/// pointer that has moved.
+fn views() {
+    for (width, height) in [(1920, 1080), (5760, 2160)] {
+        let size = FrameSize::new(width as u32, height as u32);
+        let content = Content::new("text", width, height).expect("a kind");
+        let mut pixels = vec![0; content.bytes()];
+        content.draw(Stamp { number: 1, ms: 0 }, &mut pixels);
+        let source = FrameRef::new(&pixels, size, width * 4).expect("a frame");
+        let info = PointerShapeInfo {
+            shape_type: PointerShapeType::Color,
+            width: 32,
+            height: 32,
+            pitch: 128,
+            hot_x: 0,
+            hot_y: 0,
+        };
+        let shape = Arc::new(vec![0x80; 32 * 128]);
+        let mut x = 0;
+        let mut pointer = || {
+            x = (x + 7) % 1000;
+            Pointer::new(info, Arc::clone(&shape), x, x).expect("a whole shape")
+        };
+        for n in [1, 2, 3, 4, 16] {
+            let mut view = Shared::new(&source, size.full(), n, None);
+            let (all, most) = time(|| {
+                black_box(view.refresh(&source, &[size.full()], Some(&pointer())));
+            });
+            let (moved, _) = time(|| {
+                black_box(view.refresh(&source, &[], Some(&pointer())));
+            });
+            println!(
+                "{width}x{height} View at 1/{n}: {all:.2} {most:.2}; only the pointer {moved:.3}"
+            );
+        }
+    }
 }
 
 /// The product's ZRLE for a whole frame, piece by piece, on one thread.

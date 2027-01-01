@@ -74,7 +74,7 @@ async fn follow_moves_the_clients_there_and_back() {
     let shape = color_cursor(8, 8);
     one.say(HelperMessage::CursorShape {
         info: shape.info,
-        buffer: shape.buffer.clone(),
+        buffer: shape.buffer.to_vec(),
     });
     let mut c = client(rig.addr[0]).await;
     follows(&mut c, &mut one).await;
@@ -98,7 +98,7 @@ async fn follow_moves_the_clients_there_and_back() {
     let other = color_cursor(4, 4);
     two.say(HelperMessage::CursorShape {
         info: other.info,
-        buffer: other.buffer,
+        buffer: other.buffer.to_vec(),
     });
     let info = c.update_and_check(&two.model).await;
     assert!(info.cursor);

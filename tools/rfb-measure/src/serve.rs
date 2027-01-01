@@ -88,11 +88,7 @@ pub fn run(listen: &str, password: Vec<u8>, content: Content, rate: f64) -> io::
         next: Instant::now(),
         every: Duration::from_secs_f64(1.0 / rate),
     };
-    let screen = Screen {
-        session: 1,
-        frames: FrameHub::spawn(source)?,
-        input: Arc::new(Nowhere),
-    };
+    let screen = Screen::new(1, FrameHub::spawn(source)?, Arc::new(Nowhere));
     let bound = Arc::new(Always(Arc::new(screen), watch::Sender::new(())));
     let config = ServerConfig::new(Security::Vnc { password });
     tokio::runtime::Builder::new_multi_thread()

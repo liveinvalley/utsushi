@@ -14,6 +14,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use toml::{Table, Value};
+use utsushi_fb::scale::MAX_SCALE;
 use utsushi_os::service::desk::Policy;
 use utsushi_rfb::keys::{Millis, Override};
 use utsushi_session::binding::Rebind;
@@ -53,6 +54,10 @@ pub struct Listener {
     pub select: Vec<Selector>,
     pub rebind: Rebind,
     pub monitor: Monitor,
+    /// From 1 to 16; above 1 only if `view_only`.
+    pub scale: u32,
+    /// `update`, in milliseconds. `None`: on every change.
+    pub interval: Option<u32>,
     pub max_clients: usize,
     pub trusted_sources: Vec<IpAddr>,
     pub view_only: bool,
@@ -111,6 +116,8 @@ fn listeners_with(from: &cli::Listeners, read: impl Read) -> Result<Vec<Listener
         select: vec![Selector::Console],
         rebind: Rebind::Follow,
         monitor: Monitor::All,
+        scale: 1,
+        interval: None,
         max_clients: one.max_clients,
         trusted_sources: one.trusted_sources.clone(),
         view_only: false,
@@ -245,7 +252,7 @@ fn selector_text(selector: &Selector) -> &'static str {
     }
 }
 
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 22] = [
     "name",
     "bind",
     "security",
@@ -258,6 +265,8 @@ const KEYS: [&str; 20] = [
     "trust_all_rdp_clients",
     "rebind",
     "monitor",
+    "scale",
+    "update",
     "max_clients",
     "trusted_sources",
     "view_only",
@@ -338,6 +347,25 @@ fn parse_listener(table: &Table, read: impl Read) -> Result<Listener, String> {
         None => false,
         Some(value) => value.as_bool().ok_or("view_only: must be true or false")?,
     };
+    let scale = match table.get("scale") {
+        None => Some(1),
+        Some(value) => value
+            .as_integer()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=MAX_SCALE).contains(n)),
+    }
+    .ok_or("scale: must be an integer from 1 to 16")?;
+    if scale > 1 && !view_only {
+        // So no place of a pointer is ever scaled back.
+        return Err("scale: above 1 only with view_only = true".into());
+    }
+    let interval = match table.get("update") {
+        None => Some(None),
+        Some(value) => parse_update(value),
+    }
+    .ok_or(
+        "update: must be { mode = \"on_change\" } or { mode = \"interval\", ms = N }, with N from 100 to 60000",
+    )?;
     let input = match table.get("input").map(Value::as_str) {
         None | Some(Some("shared")) => Policy::Shared,
         Some(Some("exclusive")) => Policy::Exclusive,
@@ -378,6 +406,8 @@ fn parse_listener(table: &Table, read: impl Read) -> Result<Listener, String> {
         select,
         rebind,
         monitor,
+        scale,
+        interval,
         max_clients,
         trusted_sources,
         view_only,
@@ -386,6 +416,19 @@ fn parse_listener(table: &Table, read: impl Read) -> Result<Listener, String> {
         keysym_overrides,
         debounce,
     })
+}
+
+/// The interval of `update`, if it has one. The outer `None`: not valid.
+fn parse_update(value: &Value) -> Option<Option<u32>> {
+    let table = value.as_table()?;
+    match (table.get("mode")?.as_str()?, table.get("ms"), table.len()) {
+        ("on_change", None, 1) => Some(None),
+        ("interval", Some(ms), 2) => {
+            let ms = u32::try_from(ms.as_integer()?).ok()?;
+            (100..=60_000).contains(&ms).then_some(Some(ms))
+        }
+        _ => None,
+    }
 }
 
 /// `security`, and the keys that depend on it.
@@ -539,6 +582,7 @@ mod tests {
         assert_eq!(l.select, [Selector::Console]);
         assert_eq!(l.rebind, Rebind::Follow);
         assert_eq!(l.monitor, Monitor::All);
+        assert_eq!((l.scale, l.interval), (1, None));
         assert_eq!(l.max_clients, 8);
         assert!(l.trusted_sources.is_empty());
         assert!(!l.view_only);
@@ -558,6 +602,13 @@ mod tests {
         assert_eq!(listener("monitor = 'primary'").monitor, Monitor::Primary);
         assert_eq!(listener("monitor = 0").monitor, Monitor::Index(0));
         assert_eq!(listener("monitor = 2").monitor, Monitor::Index(2));
+        assert_eq!(listener("scale = 1").scale, 1);
+        assert_eq!(listener("scale = 16\nview_only = true").scale, 16);
+        assert_eq!(listener("update = { mode = 'on_change' }").interval, None);
+        for ms in [100, 60_000] {
+            let l = listener(&format!("update = {{ mode = 'interval', ms = {ms} }}"));
+            assert_eq!(l.interval, Some(ms));
+        }
         assert_eq!(listener("max_clients = 1").max_clients, 1);
         let l = listener("trusted_sources = ['192.0.2.10', '::1']");
         let expected: [IpAddr; 2] = ["192.0.2.10".parse().unwrap(), "::1".parse().unwrap()];
@@ -684,6 +735,8 @@ mod tests {
         const SELECT: &str = "select: must be a list of one or more selectors";
         const REBIND: &str = r#"rebind: must be "follow" or "on_connect""#;
         const MONITOR: &str = r#"monitor: must be "all", "primary" or an integer of at least 0"#;
+        const SCALE: &str = "scale: must be an integer from 1 to 16";
+        const UPDATE: &str = r#"update: must be { mode = "on_change" } or { mode = "interval", ms = N }, with N from 100 to 60000"#;
         const MAX_CLIENTS: &str = "max_clients: must be an integer of at least 1";
         const TRUSTED: &str = "trusted_sources: must be a list of IP addresses";
         const INPUT: &str = r#"input: must be "shared", "exclusive" or "first""#;
@@ -713,6 +766,20 @@ mod tests {
             ("monitor = 'second'", MONITOR),
             ("monitor = -1", MONITOR),
             ("monitor = 1.0", MONITOR),
+            ("scale = 0", SCALE),
+            ("scale = 17\nview_only = true", SCALE),
+            ("scale = 0.5", SCALE),
+            ("scale = '3'", SCALE),
+            ("scale = 3", "scale: above 1 only with view_only = true"),
+            ("update = 'interval'", UPDATE),
+            ("update = {}", UPDATE),
+            ("update = { mode = 'never' }", UPDATE),
+            ("update = { mode = 'interval' }", UPDATE),
+            ("update = { mode = 'interval', ms = 99 }", UPDATE),
+            ("update = { mode = 'interval', ms = 60001 }", UPDATE),
+            ("update = { mode = 'interval', ms = -1 }", UPDATE),
+            ("update = { mode = 'interval', ms = 1000, s = 1 }", UPDATE),
+            ("update = { mode = 'on_change', ms = 1000 }", UPDATE),
             ("max_clients = 0", MAX_CLIENTS),
             ("max_clients = -1", MAX_CLIENTS),
             ("max_clients = '8'", MAX_CLIENTS),
@@ -735,9 +802,8 @@ mod tests {
                 "keysym_overrides = { a = 'hidden' }",
                 r#"keysym_overrides: "a": the key must be the name of a virtual key, or a number from 1 to 254"#,
             ),
-            // Of a later phase, and mistyped.
+            // Of no phase, and mistyped.
             ("password = 'hidden'", r#""password": unknown key"#),
-            ("scale = 3", r#""scale": unknown key"#),
             ("max_client = 3", r#""max_client": unknown key"#),
         ] {
             let key = line.split(' ').next().unwrap();

@@ -16,6 +16,7 @@ mod security;
 mod sending;
 mod server;
 mod source;
+mod view;
 
 pub use hub::FrameHub;
 pub use input::{ConnectionId, ConnectionIds, InputSink};

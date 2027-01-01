@@ -89,7 +89,7 @@ async fn the_client_follows_the_fake_helper() {
     let shape = color_cursor(8, 8);
     helper.say(HelperMessage::CursorShape {
         info: shape.info,
-        buffer: shape.buffer.clone(),
+        buffer: shape.buffer.to_vec(),
     });
     assert_eq!(h.applied(), SourceEvent::CursorShape(shape));
     let info = c.update_and_check(&helper.model).await;

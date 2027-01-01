@@ -8,7 +8,9 @@
 #[cfg(verus_only)]
 use crate::copy::source_byte;
 use crate::frame::{FRAME_BYTES_PER_PIXEL, FrameRef};
-use crate::pieces::{CELL, MAX_PIECE_WIDTH};
+use crate::pieces::CELL;
+#[cfg(verus_only)]
+use crate::pieces::MAX_PIECE_WIDTH;
 #[cfg(verus_only)]
 use crate::pixel::PixelFormat;
 use crate::pixel::{ValidPixelFormat, channel, pow2_exec};

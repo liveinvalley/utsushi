@@ -18,10 +18,9 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 verify = true
 
 
-# P5 stage 1: specifications without proofs, until stages 3 (pieces, zrle),
-# 4 (pointer, scale) and 5 (tight).
+# P5 stage 1: specifications without proofs, until stage 5.
 [package.metadata.utsushi]
-proofs-pending-modules = ["pointer", "scale", "tight"]
+proofs-pending-modules = ["tight"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }

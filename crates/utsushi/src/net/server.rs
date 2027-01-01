@@ -22,7 +22,7 @@ use utsushi_rfb::places::{Arrival, Places};
 use super::handshake::Passed;
 use super::input::{ConnectionId, ConnectionIds};
 use super::pending::{self, Rates};
-use super::seat::{Bound, Stills};
+use super::seat::{Bound, Shows, Stills};
 use super::security::Security;
 use super::sending::Sent;
 use super::{connection, handshake};
@@ -55,6 +55,12 @@ pub struct ServerConfig {
     pub trusted_sources: Vec<IpAddr>,
     /// Which outputs of the session the clients see.
     pub monitor: Monitor,
+    /// From 1 to 16: they see 1/N of its width and height. Above 1 only with
+    /// `view_only`.
+    pub scale: u32,
+    /// What they see changes at most once in so many milliseconds. `None`: on every
+    /// change.
+    pub interval: Option<u32>,
     /// The listener, its `input` and its `view_only`, for the arbiter.
     pub member: Member,
     pub shared_flag: SharedFlag,
@@ -64,6 +70,14 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    pub(crate) fn shows(&self) -> Shows {
+        Shows {
+            monitor: self.monitor,
+            scale: self.scale,
+            interval: self.interval,
+        }
+    }
+
     /// The defaults of the command line and of the configuration file, for the
     /// first listener: name `utsushi`, 8 clients, no trusted source, all outputs,
     /// and everyone operates.
@@ -74,6 +88,8 @@ impl ServerConfig {
             max_clients: DEFAULT_MAX_CLIENTS,
             trusted_sources: Vec::new(),
             monitor: Monitor::All,
+            scale: 1,
+            interval: None,
             member: Member {
                 listener: 0,
                 policy: Policy::Shared,

@@ -57,14 +57,35 @@ Only the folder that holds a file is checked, not the folders above it. A link i
 | `trust_all_rdp_clients` | `true`: you trust everyone who can connect by RDP, without an account too. Required with `rdp:signin`, not allowed without it; [see below](#selectors-that-follow-whoever-connects) | `false` |
 | `rebind` | `"follow"`: clients move to another session when `select` gives another one. `"on_connect"`: they stay until the last one leaves | `"follow"` |
 | `monitor` | `"all"`, `"primary"`, or the number of a monitor, from 0 | `"all"` |
+| `scale` | 1 to 16: clients see 1/N of the width and height, [see below](#an-overview-scale-and-update). Above 1 only with `view_only = true` | 1 |
+| `update` | When the picture changes: `{ mode = "on_change" }`, or `{ mode = "interval", ms = N }`, at most once in N milliseconds, 100 to 60000 | `{ mode = "on_change" }` |
 | `max_clients` | Clients at once that have logged in, at least 1. Connections that have not logged in yet do not count, [see below](#connections-that-have-not-logged-in) | 8 |
 | `trusted_sources` | List of IP addresses whose failed logins are never delayed, and that have no limit of their own for connections that have not logged in. For a gateway such as guacd | `[]` |
-| `view_only` | `true`: clients only watch. They send no input and have no clipboard | `false` |
+| `view_only` | `true`: clients only watch. They send no input and have no clipboard, and the pointer is part of the picture | `false` |
 | `input` | Who may operate: `"shared"`, everyone; `"exclusive"`, the client that operated last; `"first"`, the one that has been connected longest | `"shared"` |
 | `shared_flag` | What happens if a client asks for exclusive access: `"always_shared"`, nothing; `"honor"`, the other clients of the listener are closed; `"refuse_exclusive"`, it is refused while others are connected | `"always_shared"` |
 | `keyboard` | Only `"auto"`: the keyboard layout is that of the window in front | `"auto"` |
 | `keysym_overrides` | Keys to replace, see below | none |
 | `keysym_toggle_debounce_ms` | For entries with `repeat = false`, see below. 0 or more | 50 |
+
+## An overview: `scale` and `update`
+
+A small picture that changes once a second, for a wall of screens or a page with many of them:
+
+```toml
+[[listener]]
+name          = "overview"
+bind          = "127.0.0.1:5910"
+password_file = 'C:\ProgramData\utsushi\overview.pw'
+scale         = 3
+update        = { mode = "interval", ms = 1000 }
+view_only     = true
+```
+
+- Each pixel is the mean of the N×N pixels that it stands for. If the size cannot be divided by N, it is rounded up.
+- With an interval, all changes come together when it has passed. After a quiet time a change is shown at once, and so are the first picture and a new size.
+- Listeners with the same `monitor`, `scale`, `update` and pointer share the work of making the picture, if they show the same session.
+- **The pointer** is in the picture for clients that only watch, and for those that cannot draw it themselves. It is made smaller with the picture.
 
 ## Encryption: `x509plain`
 

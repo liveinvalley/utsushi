@@ -82,11 +82,7 @@ impl<L: HelperLink> Sessions<L> {
         for id in self.bindings.arrivals(reading, admitted) {
             let (session, frames) =
                 open(id, &self.ask).map_err(|e| format!("frame thread of session {id}: {e}"))?;
-            let screen = Screen {
-                session: id,
-                frames,
-                input: session.sink.clone(),
-            };
+            let screen = Screen::new(id, frames, session.sink.clone());
             opened.push((id, Arc::new(screen)));
             self.entries.push(session);
         }

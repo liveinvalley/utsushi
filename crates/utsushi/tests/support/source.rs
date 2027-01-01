@@ -58,6 +58,49 @@ impl Model {
         }
     }
 
+    /// The picture at 1/N, each pixel the rounded mean of those that it stands for.
+    pub fn scaled(&self, n: u32) -> Self {
+        let (width, height) = (self.width.div_ceil(n), self.height.div_ceil(n));
+        let mut pixels = Vec::new();
+        for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+            let rows = y * n..((y + 1) * n).min(self.height);
+            let (mut sum, mut count) = ([0u32; 4], 0);
+            for j in rows {
+                for i in x * n..((x + 1) * n).min(self.width) {
+                    let at = self.offset(i, j);
+                    (0..4).for_each(|c| sum[c] += u32::from(self.pixels[at + c]));
+                    count += 1;
+                }
+            }
+            pixels.extend(sum.map(|s| ((2 * s + count) / (2 * count)) as u8));
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// The picture with a colour pointer whose upper left corner is at `(px, py)`.
+    pub fn with_pointer(&self, shape: &CursorShape, px: i32, py: i32) -> Self {
+        assert_eq!(shape.info.shape_type, PointerShapeType::Color);
+        let mut with = self.clone();
+        for (i, from) in shape.buffer.chunks(4).enumerate() {
+            let x = px + (i as u32 % shape.info.width) as i32;
+            let y = py + (i as u32 / shape.info.width) as i32;
+            if !(0..self.width as i32).contains(&x) || !(0..self.height as i32).contains(&y) {
+                continue;
+            }
+            let at = self.offset(x as u32, y as u32);
+            let alpha = f64::from(from[3]) / 255.0;
+            for (to, v) in with.pixels[at..at + 3].iter_mut().zip(from) {
+                let mixed = f64::from(*v) * alpha + f64::from(*to) * (1.0 - alpha);
+                *to = mixed.round() as u8;
+            }
+        }
+        with
+    }
+
     /// Copies `src` to `(dx, dy)` as if through a temporary buffer.
     pub fn copy(&mut self, src: Rect, dx: u32, dy: u32) {
         let old = self.pixels.clone();
@@ -247,11 +290,11 @@ impl Controller {
     }
 
     pub fn cursor_visible(&mut self, visible: bool) {
-        self.send(SourceEvent::CursorPosition {
-            x: 1,
-            y: 1,
-            visible,
-        });
+        self.pointer_at(1, 1, visible);
+    }
+
+    pub fn pointer_at(&mut self, x: i32, y: i32, visible: bool) {
+        self.send(SourceEvent::CursorPosition { x, y, visible });
     }
 }
 
@@ -266,6 +309,9 @@ pub fn color_cursor(w: u32, h: u32) -> CursorShape {
             hot_x: 1,
             hot_y: 2,
         },
-        buffer: (0..w * h * 4).map(|i| i as u8 | 0x80).collect(),
+        buffer: (0..w * h * 4)
+            .map(|i| i as u8 | 0x80)
+            .collect::<Vec<u8>>()
+            .into(),
     }
 }

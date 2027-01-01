@@ -98,6 +98,23 @@ proof fn lemma_copy_index(size: FrameSize, x: int, y: int, c: int, row: int, j: 
     }
 }
 
+/// Byte `j` of row `y` of a frame lies inside its pixels.
+pub(crate) proof fn lemma_in_pixels(frame: FrameRef, y: int, j: int)
+    requires
+        crate::frame::frame_is_valid(
+            frame.pixels_spec().len() as int,
+            frame.size_spec(),
+            frame.stride_spec(),
+        ),
+        0 <= y < frame.size_spec().height,
+        0 <= j < 4 * frame.size_spec().width,
+    ensures
+        0 <= y * frame.stride_spec() <= y * frame.stride_spec() + j < frame.pixels_spec().len(),
+{
+    vstd::arithmetic::mul::lemma_mul_nonnegative(y, frame.stride_spec());
+    lemma_source_index(frame, frame.size_spec(), y, j);
+}
+
 /// Byte `j` of row `y` of a frame lies inside its pixels, for a copy that fits.
 proof fn lemma_source_index(frame: FrameRef, size: FrameSize, y: int, j: int)
     requires
@@ -343,6 +360,207 @@ impl FrameCopy {
                 }
             }
             y += 1;
+        }
+    }
+
+    /// A picture to draw into, all 0.
+    pub(crate) fn black(size: FrameSize) -> (r: Self)
+        requires
+            size.width <= 65_535,
+            size.height <= 65_535,
+        ensures
+            r.wf(),
+            r.size_spec() == size,
+    {
+        let row: Vec<u8> = vec![0; FRAME_BYTES_PER_PIXEL * size.width as usize];
+        let mut pixels: Vec<u8> = Vec::new();
+        let mut y: u32 = 0;
+        proof {
+            vstd::arithmetic::mul::lemma_mul_basics(row_bytes(size));
+        }
+        while y < size.height
+            invariant
+                y <= size.height,
+                row@.len() == row_bytes(size),
+                pixels@.len() == y * row_bytes(size),
+            decreases size.height - y,
+        {
+            pixels.extend_from_slice(row.as_slice());
+            proof {
+                vstd::arithmetic::mul::lemma_mul_is_distributive_add_other_way(
+                    row_bytes(size),
+                    y as int,
+                    1,
+                );
+            }
+            y += 1;
+        }
+        Self { size, pixels }
+    }
+
+    /// Gives pixel `(x, y)` a colour: blue, green and red.
+    pub(crate) fn set(&mut self, x: u32, y: u32, colour: (u8, u8, u8))
+        requires
+            old(self).wf(),
+            in_frame(old(self).size_spec(), x as int, y as int),
+        ensures
+            final(self).wf(),
+            final(self).size_spec() == old(self).size_spec(),
+            forall|i: int, j: int, c: int|
+                in_frame(old(self).size_spec(), i, j) && 0 <= c < 3 ==> #[trigger] final(self).byte(
+                    i,
+                    j,
+                    c,
+                ) == if i == x && j == y {
+                    if c == 0 {
+                        colour.0
+                    } else if c == 1 {
+                        colour.1
+                    } else {
+                        colour.2
+                    }
+                } else {
+                    old(self).byte(i, j, c)
+                },
+    {
+        let size = self.size;
+        // Makes its limit known to the proof.
+        let _ = self.pixels.len();
+        proof {
+            lemma_copy_index(size, x as int, y as int, 3, y as int, 0);
+            vstd::arithmetic::mul::lemma_mul_nonnegative(y as int, row_bytes(size));
+        }
+        let row = FRAME_BYTES_PER_PIXEL * size.width as usize;
+        let at = y as usize * row + FRAME_BYTES_PER_PIXEL * x as usize;
+        let ghost before = self.pixels@;
+        self.pixels.set(at, colour.0);
+        self.pixels.set(at + 1, colour.1);
+        self.pixels.set(at + 2, colour.2);
+        proof {
+            assert forall|i: int, j: int, c: int|
+                in_frame(size, i, j) && 0 <= c < 3 implies #[trigger] self.byte(i, j, c) == if i
+                == x && j == y {
+                if c == 0 {
+                    colour.0
+                } else if c == 1 {
+                    colour.1
+                } else {
+                    colour.2
+                }
+            } else {
+                old(self).byte(i, j, c)
+            } by {
+                lemma_copy_index(size, i, j, c, y as int, 4 * x);
+                lemma_copy_index(size, i, j, c, y as int, 4 * x + 1);
+                lemma_copy_index(size, i, j, c, y as int, 4 * x + 2);
+                let k = copy_index(size, i, j, c);
+                assert(self.byte(i, j, c) == self.pixels@[k]);
+                assert(old(self).byte(i, j, c) == before[k]);
+            }
+        }
+    }
+
+    /// Copies the pixels of `r` from `part` of `source`, of which this is a picture
+    /// at full size.
+    pub(crate) fn copy_part(&mut self, source: &FrameRef<'_>, part: Rect, r: Rect)
+        requires
+            old(self).wf(),
+            old(self).size_spec() == (FrameSize { width: part.w, height: part.h }),
+            !empty(part),
+            inside_frame(part, source.size_spec()),
+            inside_frame(r, old(self).size_spec()),
+        ensures
+            final(self).wf(),
+            final(self).size_spec() == old(self).size_spec(),
+            forall|x: int, y: int, c: int|
+                in_frame(old(self).size_spec(), x, y) && 0 <= c < 4 ==> #[trigger] final(self).byte(
+                    x,
+                    y,
+                    c,
+                ) == if covers(r, x, y) {
+                    source_byte(*source, part.x + x, part.y + y, c)
+                } else {
+                    old(self).byte(x, y, c)
+                },
+    {
+        if r.is_empty() {
+            return;
+        }
+        let size = self.size;
+        let _ = self.pixels.len();
+        source.prove_valid();
+        let src = source.pixels();
+        let stride = source.stride();
+        let row = FRAME_BYTES_PER_PIXEL * size.width as usize;
+        let start = FRAME_BYTES_PER_PIXEL * r.x as usize;
+        let len = FRAME_BYTES_PER_PIXEL * r.w as usize;
+        let from = FRAME_BYTES_PER_PIXEL * (part.x as usize + r.x as usize);
+        let mut k: u32 = 0;
+        while k < r.h
+            invariant
+                k <= r.h,
+                self.wf(),
+                self.size == size,
+                size == old(self).size,
+                size == (FrameSize { width: part.w, height: part.h }),
+                !empty(r),
+                !empty(part),
+                inside_frame(part, source.size_spec()),
+                inside_frame(r, size),
+                crate::frame::frame_is_valid(src@.len() as int, source.size_spec(), stride as int),
+                src@ == source.pixels_spec(),
+                stride == source.stride_spec(),
+                src@.len() <= usize::MAX,
+                self.pixels@.len() <= usize::MAX,
+                row == row_bytes(size),
+                start == 4 * r.x,
+                len == 4 * r.w,
+                from == 4 * (part.x + r.x),
+                forall|x: int, y: int, c: int|
+                    in_frame(size, x, y) && 0 <= c < 4 ==> #[trigger] self.byte(x, y, c) == if covers(
+                        r,
+                        x,
+                        y,
+                    ) && y < r.y + k {
+                        source_byte(*source, part.x + x, part.y + y, c)
+                    } else {
+                        old(self).byte(x, y, c)
+                    },
+            decreases r.h - k,
+        {
+            let ghost y0 = r.y + k;
+            proof {
+                lemma_copy_index(size, 0, y0, 0, y0, start + len - 1);
+                lemma_in_pixels(*source, part.y + y0, from + len - 1);
+                vstd::arithmetic::mul::lemma_mul_nonnegative(y0, row as int);
+            }
+            let to = (r.y as usize + k as usize) * row + start;
+            let at = (part.y as usize + r.y as usize + k as usize) * stride + from;
+            let ghost head = *self;
+            let ghost before = self.pixels@;
+            self.pixels.as_mut_slice()[to..to + len].copy_from_slice(&src[at..at + len]);
+            proof {
+                assert(self.pixels@.len() == before.len());
+                assert forall|x: int, y: int, c: int|
+                    in_frame(size, x, y) && 0 <= c < 4 implies #[trigger] self.byte(x, y, c)
+                    == if covers(r, x, y) && y < r.y + k + 1 {
+                    source_byte(*source, part.x + x, part.y + y, c)
+                } else {
+                    old(self).byte(x, y, c)
+                } by {
+                    lemma_copy_index(size, x, y, c, y0, 4 * x + c);
+                    let i = copy_index(size, x, y, c);
+                    assert(head.byte(x, y, c) == before[i]);
+                    assert(self.byte(x, y, c) == self.pixels@[i]);
+                    if y == y0 && start <= 4 * x + c < start + len {
+                        assert(covers(r, x, y));
+                        assert(self.pixels@[i] == src@[at + (i - to)]);
+                    } else {
+                        assert(self.pixels@[i] == before[i]);
+                    }
+                }
+            }
+            k += 1;
         }
     }
 

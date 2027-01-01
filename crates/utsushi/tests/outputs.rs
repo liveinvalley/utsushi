@@ -16,6 +16,7 @@ use utsushi_ipc::input::InputMessage;
 
 use support::client::{Client, FORMATS};
 use support::helper::{FakeHelper, Harness};
+use support::rig::{client_with, until_shows};
 use support::source::{Controller, Model};
 use support::{PASSWORD, Set, config, start, start_sharing};
 
@@ -290,4 +291,27 @@ async fn a_client_can_wait_for_its_output() {
     rig.change(3, &SIDE_BY_SIDE);
     c.update_and_check(&rig.helper.model.part(SIDE_BY_SIDE[1]))
         .await;
+}
+
+/// The same for one that sees a View: it goes to the placeholder, in the scaled size,
+/// and comes back to a picture that is up to date.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scaled_output_goes_and_comes_back() {
+    let mut rig = Rig::new(&SIDE_BY_SIDE);
+    let mut config = config();
+    (config.monitor, config.scale) = (Monitor::Index(1), 3);
+    config.member.view_only = true;
+    let addr = start_sharing(config, rig.bound.clone(), rig.ids.clone()).await;
+    let mut c = client_with(addr, &[DESKTOP_SIZE, RAW]).await;
+    let part = |rig: &Rig, r| rig.helper.model.part(r).scaled(3);
+    c.check(&part(&rig, SIDE_BY_SIDE[1]));
+
+    rig.change(3, &SIDE_BY_SIDE[..1]);
+    until_shows(&mut c, &still(FrameSize::new(14, 10))).await;
+    rig.paint(Rect::new(0, 0, 20, 20));
+
+    rig.change(4, &WITH_A_GAP);
+    until_shows(&mut c, &part(&rig, WITH_A_GAP[1])).await;
+    rig.paint(WITH_A_GAP[1]);
+    until_shows(&mut c, &part(&rig, WITH_A_GAP[1])).await;
 }
