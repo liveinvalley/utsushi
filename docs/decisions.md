@@ -913,6 +913,40 @@ Status: Accepted (approved by the Owner on 2027-01-02).
 
 ---
 
+## ADR-031: x64 is built for processors with SSE4.2, arm64 for ARMv8.1
+
+Status: Accepted (approved by the Owner on 2027-01-02, after the measurement below).
+
+**Context.** Without a flag, Rust builds x64 for the processors of 2003: SSE2, with SSE3 and CMPXCHG16B added for Windows. The supported Windows versions (ADR-002) need more to start:
+
+- Windows Server 2025: the [hardware requirements](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements) name SSE4.2, POPCNT, CMPXCHG16B, LAHF/SAHF and PrefetchW.
+- Windows 11 24H2 and later: does not start without SSE4.2 and POPCNT. This is from reports about build 26080, not from a Microsoft document.
+- AVX and AVX2 are not required by either. The list of supported Intel processors for Windows 11 has some without AVX (Celeron G4000 and N4000, Pentium Gold G5000), and a hypervisor may hide AVX from a guest.
+- arm64: the Windows ABI has NEON, which Rust uses already. That 24H2 needs ARMv8.1 (LSE, RDM) is from reports only: processors of ARMv8.0 are said to crash with it. No Microsoft document was found for it. The oldest processor on the list of supported Qualcomm processors for Windows 11 is the Snapdragon 850, which is ARMv8.2.
+
+ADR-028 left the flags alone and rewrote a loop, because AVX2 for the whole build would keep the service from starting on some supported machines. That reason does not hold for SSE4.2.
+
+**Decision.**
+
+1. **The x64 binaries are built with `-C target-cpu=x86-64-v2`** (`.cargo/config.toml`): SSSE3, SSE4.1, SSE4.2 and POPCNT, in addition to what Rust gives already. This holds for every build of the target: debug, release, tests, CI and `scripts/xbuild.sh`.
+2. **The arm64 binaries are built with `-C target-feature=+lse,+rdm`**, the instructions of ARMv8.1, in addition to NEON (the Owner, 2027-01-02). It rests on the list of supported processors and on the reports, not on a stated requirement.
+3. **Nothing is checked when the program starts.** A processor without these instructions cannot run a supported Windows.
+4. Instructions above this level (AVX2, AVX-512, DotProd) are used only where the code looks at the processor when running, as before (`utsushi-simd` in the design, the `simd` feature of the JPEG crate). `target-cpu=native` is never used.
+
+**Consequences.** The compiler may use the instructions of x86-64-v2 anywhere, also where it turns loops into operations on many values at once: the x64 `utsushi.exe` of the cross build has `pmulld`, `pblendw`, `pmovzxbw`, `pcmpgtq`, `ptest` and `pinsrb` in hundreds of places where the build before had next to none. On arm64 the atomic operations (`Arc`, the locks, tokio) become single instructions of LSE: the arm64 `utsushi.exe` of the cross build has `ldadd`, `cas`, `swp` and the like in about 3,500 places where the build before had 2, and the loops of `ldxr` and `stxr` fell from about 6,100 instructions to about 330 (what is left was compiled before, as the standard library). It has no instruction of RDM, which the compiler does not choose by itself. On a processor without SSE4.2, or of ARMv8.0, the programs end with an illegal instruction and no message; such a machine is outside ADR-002. The flags apply only through `.cargo/config.toml`: a `RUSTFLAGS` variable in the environment replaces them, and with them the static CRT. Measured on 2027-01-02 against the same commit without the flags, release builds, 1920×1080. On platform C (x64, g4dn.xlarge), the steps alone (`rfb-measure bench`, three runs in turns, one thread): encoding changes by +0.4% over all lines; Tight of `text` takes 16.8 ms instead of 16.3 and Tight with JPEG of `video` 18.2 instead of 17.5, ZRLE of `video` 17.5 instead of 18.0, and the copies and conversions do not change. In the service, the thread that takes the frames and finds the moves (ADR-030) needs 6.8 to 7.0 ms a frame of `text` instead of 6.9 to 7.6, 8.5 to 8.7 instead of 9.2 to 9.8 for `full` and 9.4 to 10.1 instead of 10.4 to 10.9 for `video`; a client gets the same updates a second and the same time to the end of an update for `text`, `desktop`, `full` and `video` with Tight, Tight with JPEG and ZRLE, also with requests held back by 30 ms. For arm64 only the same features on Linux in the devcontainer were measured (five runs in turns): −0.1% over all lines, inside the spread of 4 to 13%; Linux chooses the LSE instructions when running already, so this says little about Windows, where it was not measured.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it (SSE3) | Gives away instructions that every supported machine has |
+| `x86-64-v3` (AVX2, FMA, BMI) | The service would not start on supported processors without AVX2, and not in guests whose hypervisor hides it (ADR-028) |
+| Single features (`+sse4.2,+popcnt`) | The same instructions; the named level is shorter and is what GCC and Clang call it |
+| arm64 left as it is (NEON) | Safe without the reports, but every supported processor has ARMv8.1, and the atomic operations stay loops of two instructions that can fail and repeat |
+| DotProd, SVE for arm64 | Not part of ARMv8.1; the Snapdragon X Elite has no SVE |
+
+---
+
 ## ADR-032: Release builds are optimised across the whole program
 
 Status: Accepted (approved by the Owner on 2027-01-02, after the measurement below).
