@@ -858,7 +858,7 @@ Status: Accepted (Owner, 2027-01-02).
 
 ## ADR-029: LastRect for large updates with JPEG
 
-Status: Proposed (asked for by the Owner on 2027-01-02; to be accepted with the pull request).
+Status: Accepted (approved by the Owner on 2027-01-02).
 
 **Context.** The message of an update begins with the number of its rectangles. For Tight with JPEG the server has to look at every cell of the damage before it knows the pieces (specifications §3.3), so nothing was sent until the whole frame was looked at: 0.7 to 3.8 ms on three threads on platform C ([measured](p5/results/C/rows.md)), and no thread encoded meanwhile. LastRect (−224), of the Tight extensions in the community specification, lets the server announce 65,535 and end the rectangles with a marker. TigerVNC and noVNC list it always, guacd with Tight (P5 stage 1).
 
