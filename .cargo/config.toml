@@ -1,7 +1,13 @@
-# Static CRT: a fresh Windows installation may lack VCRUNTIME140.dll.
+# Static CRT: a fresh Windows installation may lack VCRUNTIME140.dll (ADR-017).
+# x64 is built for x86-64-v2 (SSE4.2, POPCNT), which every supported Windows
+# needs to start (ADR-031). Never `target-cpu=native`: the build machine's
+# processor is not the user's.
 # Arrays, not strings: cargo-xwin cannot merge its own flags with strings.
+# An environment variable RUSTFLAGS replaces these lines; do not set one.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=x86-64-v2"]
 
+# arm64: NEON is in the target already. ARMv8.1 (LSE, RDM) is not assumed
+# (ADR-031).
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
