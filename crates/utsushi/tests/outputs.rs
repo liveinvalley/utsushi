@@ -22,6 +22,7 @@ use support::{PASSWORD, Set, config, start, start_sharing};
 
 const RAW: i32 = 0;
 const COPY_RECT: i32 = 1;
+const CURSOR: i32 = -239;
 const DESKTOP_SIZE: i32 = -223;
 
 /// The primary output is on the right; the other one is smaller.
@@ -188,6 +189,44 @@ async fn moves_reach_a_part_from_outside() {
         }
     }
     assert_eq!(c.copy_rects, 0);
+}
+
+/// ADR-030: a move that lies in the part stays a copy, with its places counted
+/// from the part. After a move that does not lie in it, the moves of the same
+/// update are pixels: the second copy here takes what the move from outside
+/// has brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_inside_a_part_stays_a_copy() {
+    let part = SIDE_BY_SIDE[0];
+    let (mut ctl, mut source) = Controller::new(100, 50, 6);
+    source.places = SIDE_BY_SIDE.to_vec();
+    let mut config = config();
+    config.monitor = Monitor::Primary;
+    let (addr, _) = start(config, FrameHub::spawn(source).unwrap()).await;
+    let mut c = Client::connect(addr, PASSWORD).await.expect("connected");
+    c.set_pixel_format(FORMATS[0]).await;
+    // With Cursor: the session's hub and no View, which has no moves.
+    c.set_encodings(&[COPY_RECT, CURSOR, RAW]).await;
+    c.request(false).await;
+    c.read_update().await.unwrap();
+    let step = |ctl: &mut Controller, src: Rect, dst_x: u32, dst_y: u32| {
+        ctl.model.copy(src, dst_x, dst_y);
+        ctl.send(SourceEvent::Frame {
+            moves: vec![Move { src, dst_x, dst_y }],
+            dirty: Vec::new(),
+        });
+    };
+    // One move in the part.
+    step(&mut ctl, Rect::new(45, 5, 30, 20), 60, 25);
+    c.update_and_check(&ctl.model.part(part)).await;
+    assert_eq!(c.copy_rects, 1);
+    // Three moves in one update: in the part, from the other output into the
+    // part, and in the part again from where the second has put its pixels.
+    step(&mut ctl, Rect::new(50, 0, 20, 20), 75, 28);
+    step(&mut ctl, Rect::new(0, 10, 40, 30), 50, 5);
+    step(&mut ctl, Rect::new(55, 10, 30, 20), 42, 28);
+    c.update_and_check(&ctl.model.part(part)).await;
+    assert_eq!(c.copy_rects, 2);
 }
 
 /// The outputs change places, and the frame keeps its size: a section of its own

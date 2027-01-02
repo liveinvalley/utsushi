@@ -77,6 +77,45 @@ async fn every_pixel_format_reconstructs_the_frame() {
     c.check(&ctl.model);
 }
 
+/// Scrolls the rows 20 to 180 up by `k` rows and says of it what Desktop
+/// Duplication says: the rows are dirty, and nothing has moved.
+fn scroll_unreported(ctl: &mut Controller, k: u32, t: u32) {
+    let region = Rect::new(0, 20, ctl.model.width, 160);
+    let src = Rect::new(region.x, region.y + k, region.w, region.h - k);
+    ctl.model.copy(src, region.x, region.y);
+    ctl.model
+        .paint(Rect::new(region.x, region.y + region.h - k, region.w, k), t);
+    ctl.send(SourceEvent::Frame {
+        moves: Vec::new(),
+        dirty: vec![region],
+    });
+}
+
+/// ADR-030: the hub finds the move that the source does not report, and a
+/// connection that listed CopyRect gets it as a copy, also one that takes several
+/// frames at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scroll_that_the_source_does_not_report_is_a_copy() {
+    let (mut ctl, source) = Controller::new(320, 200, 0xc0);
+    let hub = FrameHub::spawn(source).unwrap();
+    let (addr, _) = start(config(), hub).await;
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, CURSOR, RAW]).await;
+    let mut late = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, CURSOR, RAW]).await;
+    let mut raw_only = ready_client(addr, &ctl, FORMATS[0], &[CURSOR, RAW]).await;
+    for step in 0..12 {
+        scroll_unreported(&mut ctl, 8 + 4 * (step % 5), 1 + step);
+        c.update_and_check(&ctl.model).await;
+        raw_only.update_and_check(&ctl.model).await;
+        if step % 3 == 2 {
+            late.update_and_check(&ctl.model).await;
+        }
+    }
+    // Every frame had a move, and the one that is late got three in an update.
+    assert_eq!(c.copy_rects, 12);
+    assert_eq!(late.copy_rects, 12);
+    assert_eq!(raw_only.copy_rects, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changing_the_pixel_format_resends_the_frame() {
     let (mut ctl, source) = Controller::new(40, 30, 7);

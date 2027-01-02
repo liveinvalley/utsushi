@@ -533,8 +533,23 @@ impl ConnectionDamage {
                 {
                     let ghost extra_k = extra@;
                     let r = rects[k];
-                    match r.intersect(&m.src) {
-                        Some(part) => {
+                    let common = r.intersect(&m.src);
+                    proof {
+                        if common.is_none() {
+                            assert forall|t: int, qx: int, qy: int|
+                                0 <= t < k + 1 && covers(m.src, qx, qy) && #[trigger] covers(rects@[t], qx, qy) implies covered(
+                                extra@,
+                                qx - m.src.x + m.dst_x,
+                                qy - m.src.y + m.dst_y,
+                            ) by {
+                                if t == k {
+                                    assert(overlap(r, m.src));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(part) = common {
+                        {
                             let moved = Rect::new(
                                 part.x - m.src.x + m.dst_x,
                                 part.y - m.src.y + m.dst_y,
@@ -573,25 +588,7 @@ impl ConnectionDamage {
                                     }
                                 }
                             }
-                        },
-                        None => {
-                            proof {
-                                assert forall|t: int, qx: int, qy: int|
-                                    0 <= t < k + 1 && covers(m.src, qx, qy) && #[trigger] covers(
-                                        rects@[t],
-                                        qx,
-                                        qy,
-                                    ) implies covered(
-                                    extra@,
-                                    qx - m.src.x + m.dst_x,
-                                    qy - m.src.y + m.dst_y,
-                                ) by {
-                                    if t == k {
-                                        assert(overlap(r, m.src));
-                                    }
-                                }
-                            }
-                        },
+                        }
                     }
                     k += 1;
                 }
