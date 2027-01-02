@@ -3,14 +3,17 @@
 
 mod bench;
 mod client;
+mod compare;
 mod content;
 mod decode;
 mod overlap;
+mod play;
 mod record;
 mod serve;
 #[cfg(windows)]
 mod show;
 mod trial;
+mod typing;
 mod wire;
 
 use std::collections::HashMap;
@@ -20,10 +23,14 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   rfb-measure client --address <host:port> --password-file <file> --encoding raw|zrle|tight|jpeg
               [--seconds 10] [--ahead] [--last-rect] [--rtt-ms 0] [--content <kind>] [--save <png>]
+              [--no-draw] [--type <times a second>] [--play <file>]
+  rfb-measure compare --picture <png> --content <kind> | --with <png> [--mean 16]
+  rfb-measure pointer --without <png> --with <png> --at <x>,<y> [--crop <png>]
   rfb-measure record --listen <ip:port> --to <host:port> [--mbit <rate>]
   rfb-measure serve --listen <ip:port> --password-file <file> --content <kind>
-              [--size 1920x1080] [--rate 60] [--debug]
-  rfb-measure show --content <kind> [--size 1920x1080] [--rate 60] [--seconds 60]   (Windows)
+              [--size 1920x1080] [--rate 60] [--seconds <until the frame stays>] [--debug]
+  rfb-measure show --content <kind> [--size 1920x1080|screen] [--rate 60] [--seconds 60]
+              [--hold 0]   (Windows)
   rfb-measure bench
   rfb-measure overlap
   rfb-measure trial [--pictures <png>,<png>]
@@ -36,7 +43,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Given, String> {
     let mut args = args;
     while let Some(a) = args.next() {
         let key = a.strip_prefix("--").ok_or(format!("unexpected: {a}"))?;
-        let value = if ["ahead", "debug", "last-rect"].contains(&key) {
+        let value = if ["ahead", "debug", "no-draw", "last-rect"].contains(&key) {
             String::new()
         } else {
             args.next().ok_or(format!("--{key} needs a value"))?
@@ -54,6 +61,10 @@ fn number(given: &Given, key: &str, default: f64) -> Result<f64, String> {
 
 fn size(given: &Given) -> Result<(u32, u32), String> {
     let size = given.get("size").map_or("1920x1080", String::as_str);
+    // The size that the screen has.
+    if size == "screen" {
+        return Ok((0, 0));
+    }
     let parts = size.split_once('x');
     parts
         .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
@@ -100,6 +111,18 @@ fn run() -> Result<(), String> {
             seconds: number(&given, "seconds", 10.0)?,
             ahead: given.contains_key("ahead"),
             rtt: Duration::from_secs_f64(number(&given, "rtt-ms", 0.0)? / 1e3),
+            no_draw: given.contains_key("no-draw"),
+            typing: given
+                .contains_key("type")
+                .then(|| number(&given, "type", 4.0))
+                .transpose()?,
+            play: given
+                .get("play")
+                .map(|file| {
+                    let text = std::fs::read_to_string(file).map_err(|e| format!("--play: {e}"))?;
+                    play::parse(&text)
+                })
+                .transpose()?,
             content: given.get("content").cloned(),
             save: given.get("save").cloned(),
         }),
@@ -126,6 +149,10 @@ fn run() -> Result<(), String> {
                 password(&given)?,
                 content.ok_or(USAGE)?,
                 number(&given, "rate", 60.0)?,
+                given
+                    .contains_key("seconds")
+                    .then(|| number(&given, "seconds", 0.0))
+                    .transpose()?,
             )
         }
         #[cfg(windows)]
@@ -134,7 +161,25 @@ fn run() -> Result<(), String> {
             size(&given)?,
             number(&given, "rate", 60.0)?,
             number(&given, "seconds", 60.0)?,
+            number(&given, "hold", 0.0)?,
         ),
+        "compare" => compare::run(
+            &needed(&given, "picture")?,
+            given.get("content").map(String::as_str),
+            given.get("with").map(String::as_str),
+            number(&given, "mean", 16.0)?,
+        ),
+        "pointer" => {
+            let at = needed(&given, "at")?;
+            let at = at.split_once(',');
+            let at = at.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+            compare::pointer(
+                &needed(&given, "without")?,
+                &needed(&given, "with")?,
+                at.ok_or("--at: like 500,133")?,
+                given.get("crop").map(String::as_str),
+            )
+        }
         "bench" => {
             bench::run();
             Ok(())

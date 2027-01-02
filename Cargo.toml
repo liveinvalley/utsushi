@@ -1,12 +1,19 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
-# Not Rust packages: the CDK apps for the tests on EC2, and the VNC clients
-# (Docker) for the P1 client tests.
-exclude = ["tools/p0-ec2", "tools/p4-ec2", "tools/client-test"]
+# Not Rust packages: the CDK apps for the tests on EC2, the VNC clients
+# (Docker) for the P1 client tests, and the scripts for the P5 check on Windows 11.
+exclude = ["tools/p0-ec2", "tools/p4-ec2", "tools/client-test", "tools/p5-windows11"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
+
+# Release builds are optimised across the whole program (ADR-032): one
+# optimisation over all crates at link time, and each crate as one unit
+# instead of 16. Slower to build; debug builds are not touched.
+[profile.release]
+lto = "fat"
+codegen-units = 1

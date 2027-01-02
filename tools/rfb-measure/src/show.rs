@@ -25,12 +25,14 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, WM_QUIT, WNDCLASSW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    PeekMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYDOWN, WM_QUIT, WNDCLASSW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
+use crate::client::spread;
 use crate::content::{Content, Stamp, now_ms};
+use crate::typing::Typed;
 use crate::wire::invalid;
 
 extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -146,13 +148,15 @@ fn resize(width: u32, height: u32) -> io::Result<()> {
 }
 
 /// Until it is ended, or for `seconds`. At most one frame for each of the screen.
-pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<()> {
+/// Then the last frame stays for `hold` seconds, so that a client can be looked at
+/// once it has all of it. A size of 0 is that of the screen.
+pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64, hold: f64) -> io::Result<()> {
     // SAFETY: plain calls; the class and its name live as long as the process.
     let (window, width, height) = unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         // An RDP session has the size of its client and allows no other.
         let now = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        if now != (size.0 as i32, size.1 as i32) {
+        if size != (0, 0) && now != (size.0 as i32, size.1 as i32) {
             resize(size.0, size.1)?;
         }
         let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -186,7 +190,9 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
     let every = Duration::from_secs_f64(1.0 / rate);
     let begin = Instant::now();
     let (mut next, mut number) = (begin, 0u32);
-    while begin.elapsed().as_secs_f64() < seconds {
+    let mut typed = Typed::default();
+    while begin.elapsed().as_secs_f64() < seconds + hold {
+        let held = begin.elapsed().as_secs_f64() >= seconds;
         let mut message = MSG::default();
         // SAFETY: the message lives for the calls.
         unsafe {
@@ -194,22 +200,36 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
                 if message.message == WM_QUIT {
                     return Ok(());
                 }
+                if message.message == WM_KEYDOWN {
+                    typed.key(message.wParam.0 as u32, now_ms());
+                }
                 DispatchMessageW(&message);
             }
         }
-        number += 1;
-        let stamp = Stamp {
-            number,
-            ms: now_ms(),
-        };
-        content.draw(stamp, &mut pixels);
+        if !held {
+            number += 1;
+            let stamp = Stamp {
+                number,
+                ms: now_ms(),
+            };
+            content.draw(stamp, &mut pixels);
+        }
+        // Also the held frame is shown again, so that the loop keeps its pace.
         screen.show(&pixels)?;
         next = (next + every).max(Instant::now());
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     println!(
         "{width}x{height} frames/s={:.1}",
-        f64::from(number) / begin.elapsed().as_secs_f64()
+        f64::from(number) / begin.elapsed().as_secs_f64().min(seconds)
     );
+    if !typed.delays.is_empty() {
+        println!(
+            "times typed={} broken={} ms from the client to the window, median/95 %/most: {}",
+            typed.delays.len(),
+            typed.broken,
+            spread(&mut typed.delays)
+        );
+    }
     Ok(())
 }

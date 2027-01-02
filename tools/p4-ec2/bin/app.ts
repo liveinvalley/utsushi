@@ -71,7 +71,7 @@ const guacPassword = secret("GuacPassword", "utsushi input test: Guacamole user 
 
 const linuxGroup = new ec2.SecurityGroup(stack, "LinuxGroup", { vpc });
 const windowsGroup = new ec2.SecurityGroup(stack, "WindowsGroup", { vpc });
-windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcpRange(5900, 5903), "VNC from the Linux instance");
+windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcpRange(5900, 5904), "VNC from the Linux instance");
 windowsGroup.addIngressRule(linuxGroup, ec2.Port.tcp(3389), "RDP from FreeRDP");
 
 const windows = new ec2.Instance(stack, "Windows", {

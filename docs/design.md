@@ -49,6 +49,7 @@ It also serves reduced-size, rate-limited views of the same sessions for overvie
 | OS | Windows versions in mainstream support: Windows 11 (24H2 Enterprise/Education/LTSC 2024, 25H2, 26H2, 26H1) and Windows Server 2025 |
 | Minimum build | 26100 |
 | Architectures | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, each installed natively |
+| Processor | x64: SSE4.2 and POPCNT (x86-64-v2), which these Windows versions need themselves; arm64: NEON, LSE and RDM (ARMv8.1), which every processor on the Windows 11 list has (ADR-031) |
 | Cloud | AWS EC2 with Windows Server 2025 is the reference cloud target |
 
 Notes:
@@ -421,6 +422,8 @@ When Verus proves a property, a Kani harness for it may stay as a smaller cross-
 - Development in a Linux devcontainer (arm64 host). `cargo-xwin` cross-compiles both Windows targets for compile checks.
 - zlib and JPEG are pure Rust. The one exception to Rust is AWS-LC, for TLS, in C and assembler (ADR-022).
 - The C runtime is linked statically (`.cargo/config.toml`, ADR-017); no Visual C++ redistributable is installed.
+- x64 is built for x86-64-v2 and arm64 for ARMv8.1 (`.cargo/config.toml`, ADR-031). An environment variable `RUSTFLAGS` would replace the flags of that file, so none is set in CI or in the scripts.
+- Release builds are optimised across the whole program: `lto = "fat"` and `codegen-units = 1` in the release profile of the workspace (`Cargo.toml`, ADR-032). Debug builds and `cargo test` without `--release` are as before.
 - CI (GitHub Actions, public repository):
   - Linux: Verus, Kani, unit/property tests, fuzz smoke run, `cargo-deny` (licence allow-list, no GPL).
   - `windows-latest` (x64) and `windows-11-arm`: build, integration tests, release artefacts.
