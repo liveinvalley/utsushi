@@ -1,5 +1,6 @@
-//! zlib for the extended clipboard messages and for the encodings, by
-//! `miniz_oxide`.
+//! zlib: the encodings are packed by `zlib-rs`, and what a client sends in the
+//! extended clipboard messages is unpacked by `miniz_oxide`, which has no `unsafe`
+//! code (ADR-026).
 //!
 //! Third-party code behind the traits [`Unpack`] and [`Pack`], which say what is
 //! taken from it: the limits are in [`crate::clipboard::unpack_text`] and
@@ -9,11 +10,9 @@
 use crate::clipboard::{Step, UNPACK_STEP, Unpack};
 use crate::packing::{PACK_STEP, Pack, Packed};
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use miniz_oxide::deflate::core::{
-    CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
-};
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+use zlib_rs::{DeflateConfig, DeflateFlush, ReturnCode, Status, compress_slice};
 
 /// The zlib stream of one *provide*.
 pub struct Zlib<'a> {
@@ -81,20 +80,53 @@ pub fn pack_text(text: &str) -> Vec<u8> {
 /// zlib for an encoding: one stream that goes on over many rectangles, or a part of
 /// one that stands by itself.
 ///
-/// `full`: the last call filled its buffer. Then the next one may give only what
-/// was left over, without a flush, and still leave room in its own buffer. So
-/// room alone does not mean that all is flushed, as it does with zlib.
+/// The data of a rectangle that does not shrink is stored, not packed ([`shrinks`]):
+/// the level is 0 for it. Both are valid in one stream.
 pub struct Deflate {
-    state: Box<CompressorOxide>,
+    stream: zlib_rs::Deflate,
+    /// The level of the stream, 1 to 3.
+    level: i32,
+    /// The level of the rectangle in work: `level` or 0.
+    now: i32,
+    /// The last call filled its buffer, so more may be left.
     full: bool,
 }
 
+/// Bits of the window, as zlib counts them: 32 KiB.
+const WINDOW: u8 = 15;
+
+/// The sample that tells whether data shrinks: this many runs of this many bytes,
+/// at even distances.
+const RUNS: usize = 8;
+const RUN: usize = 512;
+
+/// Whether level 1 makes a sample of `data` shorter. Data without repetitions, as of
+/// a photograph, grows at level 1, which has fixed codes, and takes the longest.
+/// Data shorter than two samples is not asked.
+fn shrinks(data: &[u8]) -> bool {
+    const SAMPLE: usize = RUNS * RUN;
+    if data.len() < 2 * SAMPLE {
+        return true;
+    }
+    let mut sample = [0; SAMPLE];
+    let apart = (data.len() - RUN) / (RUNS - 1);
+    for (k, run) in sample.as_chunks_mut::<RUN>().0.iter_mut().enumerate() {
+        run.copy_from_slice(&data[k * apart..][..RUN]);
+    }
+    // Room for less than the sample: what does not fit has not shrunk. A zlib
+    // stream has six bytes around its data.
+    let mut packed = [0; SAMPLE + 5];
+    compress_slice(&mut packed, &sample, DeflateConfig::new(1)).1 == ReturnCode::Ok
+}
+
 impl Deflate {
-    /// `window` below 0: without the two bytes that begin a zlib stream.
-    fn new(level: u8, window: i32) -> Self {
-        let flags = create_comp_flags_from_zip_params(i32::from(level), window, 0);
+    /// `header`: with the two bytes that begin a zlib stream.
+    fn new(level: u8, header: bool) -> Self {
+        let level = i32::from(level);
         Deflate {
-            state: Box::new(CompressorOxide::new(flags)),
+            stream: zlib_rs::Deflate::new(level, header, WINDOW),
+            level,
+            now: level,
             full: false,
         }
     }
@@ -102,29 +134,41 @@ impl Deflate {
 
 impl Pack for Deflate {
     fn begin(level: u8) -> Self {
-        Deflate::new(level, 15)
+        Deflate::new(level, true)
     }
 
     fn begin_apart(level: u8) -> Self {
-        Deflate::new(level, -15)
+        Deflate::new(level, false)
     }
 
     fn step(&mut self, data: &[u8], from: usize, out: &mut Vec<u8>) -> Packed {
+        // A new rectangle: all before it is flushed, so the level may change.
+        if from == 0 && !self.full {
+            let level = if shrinks(data) { self.level } else { 0 };
+            if level != self.now {
+                if self.stream.set_level(level) != Ok(Status::Ok) {
+                    return Packed::Failed;
+                }
+                self.now = level;
+            }
+        }
         let had = out.len();
         out.resize(had + PACK_STEP, 0);
-        let (status, read, written) = compress(
-            &mut self.state,
-            &data[from..],
-            &mut out[had..],
-            TDEFLFlush::Sync,
-        );
+        let (read, written) = (self.stream.total_in(), self.stream.total_out());
+        let status = self
+            .stream
+            .compress(&data[from..], &mut out[had..], DeflateFlush::SyncFlush);
+        let read = (self.stream.total_in() - read) as usize;
+        let written = (self.stream.total_out() - written) as usize;
         out.truncate(had + written);
-        let after_full = std::mem::replace(&mut self.full, written == PACK_STEP);
+        self.full = written == PACK_STEP;
         match status {
-            TDEFLStatus::Okay if from + read == data.len() && !self.full && !after_full => {
+            // Room is left, so all that was read is flushed. Without a byte read or
+            // written, nothing was left to do.
+            Ok(Status::Ok | Status::BufError) if from + read == data.len() && !self.full => {
                 Packed::Done
             }
-            TDEFLStatus::Okay if read > 0 || written > 0 => Packed::More(from + read),
+            Ok(Status::Ok) if read > 0 || written > 0 => Packed::More(from + read),
             _ => Packed::Failed,
         }
     }
@@ -218,5 +262,108 @@ mod tests {
         let whole = packed(4, b"abc\0");
         assert_eq!(unpack(&whole[..6]).0, Err(Dropped::NotZlib));
         assert_eq!(unpack(&packed(2, &[0xC3, 0])).0, Err(Dropped::NotUtf8));
+    }
+
+    /// Bytes that look random, and bytes that repeat.
+    fn noise(seed: &mut u32, n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (*seed >> 16) as u8
+            })
+            .collect()
+    }
+
+    fn lines(n: usize) -> Vec<u8> {
+        (0..n).map(|i| b"a line of text, \n"[i % 17]).collect()
+    }
+
+    /// What `packed` holds for a reader that has read all before it.
+    fn read(state: &mut InflateState, mut packed: &[u8], n: usize) -> Vec<u8> {
+        let mut out = vec![0; n + 1];
+        let mut got = 0;
+        while !packed.is_empty() {
+            let r = inflate(state, packed, &mut out[got..], MZFlush::None);
+            r.status.unwrap();
+            packed = &packed[r.bytes_consumed..];
+            got += r.bytes_written;
+        }
+        out.truncate(got);
+        out
+    }
+
+    #[test]
+    fn a_sample_tells_what_shrinks() {
+        let mut seed = 7;
+        assert!(!shrinks(&noise(&mut seed, 300_000)));
+        assert!(shrinks(&lines(300_000)));
+        assert!(shrinks(&vec![0; 8192]));
+        // Too short to ask.
+        assert!(shrinks(&noise(&mut seed, 8191)));
+        assert!(!shrinks(&noise(&mut seed, 8192)));
+        // Half of it repeats: it still shrinks as a whole.
+        let mut half = noise(&mut seed, 150_000);
+        half.extend(lines(150_000));
+        assert!(shrinks(&half));
+    }
+
+    /// One stream over rectangles that are packed and rectangles that are stored, in
+    /// turn, each read to its end as soon as it is there. And the same for parts that
+    /// began apart, read behind a stream that has begun.
+    #[test]
+    fn stored_and_packed_rectangles_are_one_stream() {
+        let mut seed = 3;
+        let sizes = [
+            0,
+            1,
+            8192,
+            100_000,
+            8192,
+            PACK_STEP - 5,
+            PACK_STEP,
+            3 * PACK_STEP,
+            524_320,
+        ];
+        for level in 1..=3 {
+            let mut pieces = Vec::new();
+            for n in sizes {
+                pieces.push((noise(&mut seed, n), n < 8192));
+                pieces.push((lines(n), true));
+                pieces.push((noise(&mut seed, n), n < 8192));
+            }
+            // One packer for all of them.
+            let (mut one, mut state) = (
+                Deflate::begin(level),
+                InflateState::new_boxed(DataFormat::Zlib),
+            );
+            // A stream whose later parts each come from a packer of their own.
+            let mut apart = InflateState::new_boxed(DataFormat::Zlib);
+            for (k, (plain, packs)) in pieces.iter().enumerate() {
+                let mut out = Vec::new();
+                assert!(crate::packing::pack(&mut one, plain, &mut out));
+                assert_eq!(read(&mut state, &out, plain.len()), *plain, "piece {k}");
+                // Stored data is a little longer. Packed, text is much shorter.
+                let stored = !packs && !plain.is_empty();
+                if plain.len() >= 8192 {
+                    let little_longer = out.len() > plain.len() && out.len() < plain.len() + 100;
+                    assert_eq!(little_longer, stored, "piece {k}");
+                    assert!(stored || out.len() < plain.len() / 10, "piece {k}");
+                }
+                assert_eq!(one.now == 0, stored, "piece {k}");
+
+                let mut own = if k == 0 {
+                    Deflate::begin(level)
+                } else {
+                    Deflate::begin_apart(level)
+                };
+                let mut out = Vec::new();
+                assert!(crate::packing::pack(&mut own, plain, &mut out));
+                assert_eq!(
+                    read(&mut apart, &out, plain.len()),
+                    *plain,
+                    "piece {k} apart"
+                );
+            }
+        }
     }
 }

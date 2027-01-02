@@ -210,6 +210,8 @@ pub struct UpdateInfo {
     pub desktop_size: Option<(u16, u16)>,
     pub cursor: bool,
     pub ext_key_ack: bool,
+    /// The number of rectangles was left open, and a LastRect ended them.
+    pub last_rect: bool,
 }
 
 /// Everything that one rectangle has of a stream: the server has flushed it.
@@ -498,7 +500,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let mut info = UpdateInfo::default();
         self.jpegs.clear();
         let bpp = self.format.bytes();
-        for _ in 0..count {
+        let mut read = 0;
+        // 65,535 may be a number too; then no marker comes, and the loop ends by it.
+        while read < count {
+            read += 1;
             let r = read_exact(&mut self.stream, 12).await?;
             let (x, y, w, h) = (
                 u16_at(&r, 0) as usize,
@@ -569,6 +574,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 -258 => {
                     assert_eq!((x, y, w, h), (0, 0, 0, 0));
                     info.ext_key_ack = true;
+                }
+                -224 => {
+                    assert_eq!(count, u16::MAX, "a marker after an announced number");
+                    assert_eq!((x, y, w, h), (0, 0, 0, 0));
+                    info.last_rect = true;
+                    break;
                 }
                 other => panic!("unexpected encoding {other}"),
             }

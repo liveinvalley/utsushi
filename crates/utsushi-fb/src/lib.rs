@@ -6,7 +6,9 @@ pub mod copy;
 pub mod cursor;
 pub mod damage;
 pub mod encoding;
+pub mod found;
 pub mod frame;
+pub mod marks;
 pub mod pace;
 #[allow(unused_variables)] // Some are for the proofs only.
 pub mod pieces;
@@ -15,6 +17,7 @@ pub mod placeholder;
 pub mod pointer;
 pub mod rect;
 pub mod region;
+pub mod rows;
 #[allow(unused_variables)] // Some are for the proofs only.
 pub mod scale;
 pub mod strips;

@@ -77,6 +77,45 @@ async fn every_pixel_format_reconstructs_the_frame() {
     c.check(&ctl.model);
 }
 
+/// Scrolls the rows 20 to 180 up by `k` rows and says of it what Desktop
+/// Duplication says: the rows are dirty, and nothing has moved.
+fn scroll_unreported(ctl: &mut Controller, k: u32, t: u32) {
+    let region = Rect::new(0, 20, ctl.model.width, 160);
+    let src = Rect::new(region.x, region.y + k, region.w, region.h - k);
+    ctl.model.copy(src, region.x, region.y);
+    ctl.model
+        .paint(Rect::new(region.x, region.y + region.h - k, region.w, k), t);
+    ctl.send(SourceEvent::Frame {
+        moves: Vec::new(),
+        dirty: vec![region],
+    });
+}
+
+/// ADR-030: the hub finds the move that the source does not report, and a
+/// connection that listed CopyRect gets it as a copy, also one that takes several
+/// frames at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scroll_that_the_source_does_not_report_is_a_copy() {
+    let (mut ctl, source) = Controller::new(320, 200, 0xc0);
+    let hub = FrameHub::spawn(source).unwrap();
+    let (addr, _) = start(config(), hub).await;
+    let mut c = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, CURSOR, RAW]).await;
+    let mut late = ready_client(addr, &ctl, FORMATS[0], &[COPY_RECT, CURSOR, RAW]).await;
+    let mut raw_only = ready_client(addr, &ctl, FORMATS[0], &[CURSOR, RAW]).await;
+    for step in 0..12 {
+        scroll_unreported(&mut ctl, 8 + 4 * (step % 5), 1 + step);
+        c.update_and_check(&ctl.model).await;
+        raw_only.update_and_check(&ctl.model).await;
+        if step % 3 == 2 {
+            late.update_and_check(&ctl.model).await;
+        }
+    }
+    // Every frame had a move, and the one that is late got three in an update.
+    assert_eq!(c.copy_rects, 12);
+    assert_eq!(late.copy_rects, 12);
+    assert_eq!(raw_only.copy_rects, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changing_the_pixel_format_resends_the_frame() {
     let (mut ctl, source) = Controller::new(40, 30, 7);
@@ -130,6 +169,8 @@ async fn many_pieces_at_once_stay_in_order() {
         &[TIGHT, CURSOR],
         &[TIGHT, -24, CURSOR],
         &[CURSOR],
+        // LastRect: the pieces are sent while the rest is still looked at.
+        &[TIGHT, -24, -224, CURSOR],
     ] {
         // The first frame is compared as it is, so JPEG comes after it.
         let mut c = ready_client(addr, &ctl, FORMATS[0], &[CURSOR]).await;
@@ -148,9 +189,11 @@ async fn many_pieces_at_once_stay_in_order() {
             c.request(true).await;
         }
         for (i, c) in clients.iter_mut().enumerate() {
-            c.read_update().await.expect("update");
+            let info = c.read_update().await.expect("update");
+            // Only who asked for it gets an update without a number.
+            assert_eq!(info.last_rect, i == 4, "client {i}");
             // JPEG has a loss, so there what it has drawn is compared elsewhere.
-            assert_eq!(c.jpegs.is_empty(), i != 2, "client {i}");
+            assert_eq!(c.jpegs.is_empty(), i != 2 && i != 4, "client {i}");
             let mut expected = ctl.model.clone();
             for &[x, y, w, h] in &c.jpegs {
                 let mut sum = 0;
@@ -207,11 +250,12 @@ async fn a_photo_goes_as_jpeg() {
     ] {
         let mut c = Client::connect(addr, PASSWORD).await.unwrap();
         c.set_pixel_format(format).await;
-        let mut list = vec![TIGHT, CURSOR, RAW];
+        // LastRect too: a frame this small is announced with its number all the same.
+        let mut list = vec![TIGHT, CURSOR, RAW, -224];
         list.extend(quality.map(|q| -32 + q));
         c.set_encodings(&list).await;
         c.request(false).await;
-        c.read_update().await.unwrap();
+        assert!(!c.read_update().await.unwrap().last_rect);
         let Some(most) = most else {
             assert!(c.jpegs.is_empty());
             c.check(&start_model);

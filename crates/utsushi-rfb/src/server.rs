@@ -14,15 +14,15 @@ use crate::clipboard::{
 };
 use crate::handshake::Authenticated;
 use crate::messages::{
-    ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE, ENCODING_QEMU_EXTENDED_KEY_EVENT,
-    ENCODING_RAW, PixelFormat,
+    ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE, ENCODING_LAST_RECT,
+    ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
 };
 use crate::outbox::MAX_RECTANGLE;
 #[cfg(verus_only)]
 use crate::outbox::lemma_length_read;
 use crate::update::{Header, push16, push32, write_header};
 #[cfg(verus_only)]
-use crate::update::{PixelLengths, be16, be32, body_ok, header_wire};
+use crate::update::{PixelLengths, be16, be32, body_ok, header_wire, last_rect};
 use utsushi_fb::cursor::CursorImage;
 use utsushi_fb::frame::FrameRef;
 use utsushi_fb::pixel::{ValidPixelFormat, append_pixels};
@@ -230,17 +230,19 @@ pub fn write_clipboard_provide(auth: &Authenticated, packed: &[u8], out: &mut Ve
 // ---- Rectangles ---------------------------------------------------------------
 
 /// A rectangle without a body: DesktopSize, the QEMU Extended Key Event
-/// acknowledgement, or an empty Cursor, which hides the pointer. `None` for
-/// any other.
+/// acknowledgement, an empty Cursor, which hides the pointer, or the marker that
+/// ends the rectangles of an update (LastRect). `None` for any other.
 pub fn bare_rectangle(h: Header) -> (r: Option<Vec<u8>>)
     ensures
         r is Some <==> h.encoding == ENCODING_DESKTOP_SIZE || h.encoding
             == ENCODING_QEMU_EXTENDED_KEY_EVENT || (h.encoding == ENCODING_CURSOR && h.width == 0
-            && h.height == 0),
+            && h.height == 0) || h == last_rect(),
         r matches Some(b) ==> forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@),
 {
+    let last = h.encoding == ENCODING_LAST_RECT && h.x == 0 && h.y == 0 && h.width == 0 && h.height
+        == 0;
     if h.encoding == ENCODING_DESKTOP_SIZE || h.encoding == ENCODING_QEMU_EXTENDED_KEY_EVENT || (
-    h.encoding == ENCODING_CURSOR && h.width == 0 && h.height == 0) {
+    h.encoding == ENCODING_CURSOR && h.width == 0 && h.height == 0) || last {
         let mut out = Vec::new();
         write_header(h, &mut out);
         proof {
@@ -404,10 +406,10 @@ pub fn jpeg_rectangle<J: Jpeg>(
             &&& forall|len: PixelLengths| #[trigger] rectangle_ok(h, len, b@)
         },
 {
-    let rgb = tight::rgb(frame, r);
+    let pixels = tight::frame_pixels(frame, r);
     let mut picture: Vec<u8> = Vec::new();
     // The header, the control byte and the length take at most 16 bytes.
-    if !jpeg.encode(&rgb, h.width, h.height, quality, MAX_RECTANGLE - 16, &mut picture) {
+    if !jpeg.encode(&pixels, h.width, h.height, quality, MAX_RECTANGLE - 16, &mut picture) {
         return None;
     }
     let mut out: Vec<u8> = Vec::with_capacity(16 + picture.len());
@@ -472,6 +474,17 @@ mod tests {
         assert_eq!(size, [0, 1, 0, 2, 0, 1, 0, 2, 0xff, 0xff, 0xff, 0x21]);
         // Only an empty one hides the pointer.
         assert_eq!(bare_rectangle(header(ENCODING_CURSOR)), None);
+        // The marker that ends an update is at no place and has no size.
+        assert_eq!(bare_rectangle(header(ENCODING_LAST_RECT)), None);
+        let last = Header {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            encoding: ENCODING_LAST_RECT,
+        };
+        let last = bare_rectangle(last).unwrap();
+        assert_eq!(last, [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x20]);
 
         let f = SERVER_PIXEL_FORMAT;
         let format = utsushi_fb::pixel::PixelFormat {

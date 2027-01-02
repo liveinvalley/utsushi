@@ -55,7 +55,7 @@ Asked for by the Owner on 2027-01-01; the merge accepts the wording. [Specificat
 | What | Before | Now |
 |---|---|---|
 | Encodings at once for a connection | 1 | 3 (2 in pull request 103), all but the first only if a processor is free |
-| Encoded rectangles held (U-3) | 2 | 3 |
+| Encoded rectangles held (U-3) | 2 | 3; since version 1.4 [6](results/C/held.md) |
 | `Pack` | One kind of packer | Also one that begins apart |
 | U-4 | What a packer has given, in order | The same, and parts that stand alone, and resets |
 | `tight::reads`, `tight_ok` | Stream 0, no reset | All four streams, any reset |
@@ -63,6 +63,24 @@ Asked for by the Owner on 2027-01-01; the merge accepts the wording. [Specificat
 | `pieces` | Looks at the frame itself | The same, made of `pictures` for some rows of cells and `pieces_with` |
 
 Raw gains by it too: several strips may be converted at once.
+
+Later, without a change of approved text:
+
+- [The search for pictures made faster](results/C/search.md), with the same answers.
+- [The row comparison of the search in a form that x64 does many pixels at once](results/C/rows.md), with the same answers: a frame of text is looked at in 0.95 ms instead of 3.0 on C. That comparison, about ten lines without `unsafe`, is now plain Rust that Verus does not see ([ADR-028](../decisions.md#adr-028-the-row-comparison-of-the-search-is-outside-verus), the Owner's choice on 2027-01-02).
+- [The bytes of the pixels written faster](results/C/pixel-bytes.md), with the same bytes: 5.8 ms become 2.5 ms for a frame in the devcontainer, about a tenth less on C.
+
+And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib-rs` packs the encodings](results/zlib-rs.md), and what does not shrink is stored ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings), specifications version 1.5). `miniz_oxide` still unpacks what clients send.
+
+Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), in two steps: first the library, then the pixels go to it as they are in the frame (specifications version 1.6). It has `unsafe` code, which `jpeg-encoder` as built before had not.
+
+Likewise, on 2027-01-02: [LastRect for large updates with JPEG](results/last-rect.md) ([ADR-029](../decisions.md#adr-029-lastrect-for-large-updates-with-jpeg), specifications version 1.7, U-1 of the instruction): the pieces are sent while the rest of the frame is still looked at.
+
+Also on 2027-01-02, asked for by the Owner: [the pixels of a rectangle are read and written in loops that take many at once, and in memory that a thread keeps](results/pixel-preparation.md). No specification changes; the bytes are the same.
+
+Also on 2027-01-02, asked for by the Owner: [moves found by comparing frames](results/frame-comparison.md), tried outside the repository and decided as [ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames). The implementation came in its own pull request, with F-3 changed and F-10 new ([specifications](specifications.md) §13, version 1.8), and was measured again ([the implementation](results/frame-comparison.md#the-implementation)).
+
+Both libraries measured on C with the server: [results/C/libraries.md](results/C/libraries.md). `video` with JPEG: 23 → 58 updates a second; `video` without: 18 → 33 to 37; `full` without JPEG: 31 → 38.
 
 ## Measured on platform C
 

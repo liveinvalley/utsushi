@@ -708,13 +708,20 @@ proptest! {
         }
         let frame = FrameRef::new(&pixels, size, stride).expect("complete");
         let r = Rect::new(x, y, w, h);
-        let parts = tight::encode(&frame, r, &valid, stream, reset);
-        let (mut expected, mut red_green_blue) = (Vec::new(), Vec::new());
+        // The room has been used, as it is between two rectangles of a connection: what
+        // is left in it must not show.
+        let mut room = tight::Room::new();
+        let before = tight::encode(&frame, Rect::new(0, 0, 1, 1), &valid, (stream + 1) % 4, !reset, &mut room);
+        room.take_back(before.data);
+        let other = tight::encode(&frame, r, &valid, (stream + 1) % 4, !reset, &mut room);
+        room.take_back(other.data);
+        let parts = tight::encode(&frame, r, &valid, stream, reset, &mut room);
+        let (mut expected, mut as_in_the_frame) = (Vec::new(), Vec::new());
         for py in y..y + h {
             for px in x..x + w {
                 let i = py as usize * stride + 4 * px as usize;
                 expected.push(reference_tpixel(&pixels[i..i + 4], &format));
-                red_green_blue.extend([pixels[i + 2], pixels[i + 1], pixels[i]]);
+                as_in_the_frame.extend_from_slice(&pixels[i..i + 4]);
             }
         }
         let (control, got) = decode_tight(&parts, w as usize, h as usize, expected[0].len());
@@ -726,6 +733,135 @@ proptest! {
         } else {
             prop_assert_eq!(control, 0x80);
         }
-        prop_assert!(tight::rgb(&frame, r) == red_green_blue);
+        prop_assert!(tight::frame_pixels(&frame, r) == as_in_the_frame);
+    }
+}
+
+/// What [`any_moved_frame`] gives: two frames and what is said of them.
+#[derive(Debug)]
+struct Moved {
+    size: FrameSize,
+    stride: usize,
+    before: Vec<u8>,
+    after: Vec<u8>,
+    dirty: Vec<Rect>,
+    /// The distance to check: that of the move, or another.
+    distance: (i32, i32),
+}
+
+/// A frame of 1..=400 × 1..=130 pixels (several cells of 64×16 in each
+/// direction, parts of cells at the edges) with 0..=8 bytes of padding a row,
+/// and the frame after it: the frame without margins of 0..=24 pixels, moved
+/// by up to 40 pixels in each direction as far as it stays in the frame, and
+/// 0..=3 rectangles painted anew. The dirty rectangles are the rectangle before and after its move and
+/// the painted ones, and one that may lie anywhere. The distance is that of
+/// the move in three cases of four.
+fn any_moved_frame() -> impl Strategy<Value = Moved> {
+    (1u32..=400, 1u32..=130, 0usize..=8)
+        .prop_flat_map(|(w, h, pad)| {
+            let stride = 4 * w as usize + pad;
+            let inside = move || {
+                (0..w, 0..h).prop_flat_map(move |(x, y)| (Just(x), Just(y), 1..=w - x, 1..=h - y))
+            };
+            (
+                Just((FrameSize::new(w, h), stride)),
+                vec(any::<u8>(), stride * h as usize),
+                (0u32..=24, 0u32..=24, 0u32..=24, 0u32..=24).prop_map(
+                    move |(left, top, right, bottom)| {
+                        let (x, y) = (left.min(w - 1), top.min(h - 1));
+                        (
+                            x,
+                            y,
+                            (w - x).saturating_sub(right).max(1),
+                            (h - y).saturating_sub(bottom).max(1),
+                        )
+                    },
+                ),
+                (-40i32..=40, -40i32..=40),
+                vec((inside(), any::<u8>()), 0..=3),
+                any_rect(400),
+                (any::<bool>(), any::<bool>(), -40i32..=40, -40i32..=40),
+            )
+        })
+        .prop_map(
+            |((size, stride), before, (x, y, w, h), (dx, dy), painted, anywhere, other)| {
+                let at = |x: u32, y: u32| y as usize * stride + 4 * x as usize;
+                let mut after = before.clone();
+                // The move, cut so that its destination stays in the frame.
+                let to_x = (x as i32 + dx).clamp(0, (size.width - w) as i32) as u32;
+                let to_y = (y as i32 + dy).clamp(0, (size.height - h) as i32) as u32;
+                for row in 0..h {
+                    let (from, to) = (at(x, y + row), at(to_x, to_y + row));
+                    after[to..to + 4 * w as usize]
+                        .copy_from_slice(&before[from..from + 4 * w as usize]);
+                }
+                let mut dirty = vec![Rect::new(x, y, w, h), Rect::new(to_x, to_y, w, h)];
+                for ((x, y, w, h), value) in painted {
+                    for row in y..y + h {
+                        after[at(x, row)..at(x + w, row)].fill(value);
+                    }
+                    dirty.push(Rect::new(x, y, w, h));
+                }
+                dirty.push(anywhere);
+                // `check` takes where the pixels come from, seen from where they are.
+                let moved = (x as i32 - to_x as i32, y as i32 - to_y as i32);
+                let distance = if other.0 || other.1 {
+                    moved
+                } else {
+                    (other.2, other.3)
+                };
+                Moved {
+                    size,
+                    stride,
+                    before,
+                    after,
+                    dirty,
+                    distance,
+                }
+            },
+        )
+}
+
+proptest! {
+    /// F-10: for a move and the damage left that `found::check` gives, the
+    /// move is not empty and lies in the frame with its destination, and the
+    /// damage lies in the frame. Every pixel outside the damage is, under the
+    /// move's destination, the pixel of the frame before at the source, and
+    /// elsewhere under no dirty rectangle. So a client that has the frame
+    /// before, copies the move and takes the damage from the new frame shows
+    /// the new frame.
+    #[test]
+    fn f10_a_checked_distance_describes_the_frame(moved in any_moved_frame()) {
+        let Moved { size, stride, before, after, dirty, distance } = moved;
+        let prev = FrameRef::new(&before, size, stride).expect("complete frame");
+        let cur = FrameRef::new(&after, size, stride).expect("complete frame");
+        let Some(found) = crate::found::check(&prev, &cur, &dirty, distance.0, distance.1) else {
+            return Ok(());
+        };
+        let m = found.m;
+        let dst = Rect::new(m.dst_x, m.dst_y, m.src.w, m.src.h);
+        prop_assert!(m.src.w > 0 && m.src.h > 0);
+        prop_assert!(inside_frame(&m.src, size) && inside_frame(&dst, size));
+        for r in &found.left {
+            prop_assert!(inside_frame(r, size));
+        }
+        let pixel = |pixels: &[u8], x: u32, y: u32| {
+            let at = y as usize * stride + 4 * x as usize;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        };
+        for y in 0..size.height {
+            for x in 0..size.width {
+                if found.left.iter().any(|r| covers(r, x, y)) {
+                    continue;
+                }
+                if covers(&dst, x, y) {
+                    let from = pixel(&before, x - m.dst_x + m.src.x, y - m.dst_y + m.src.y);
+                    prop_assert_eq!(pixel(&after, x, y), from, "under the move at ({}, {})", x, y);
+                } else {
+                    prop_assert!(!dirty.iter().any(|r| covers(r, x, y)), "dirty at ({}, {})", x, y);
+                    prop_assert_eq!(pixel(&after, x, y), pixel(&before, x, y));
+                }
+            }
+        }
     }
 }

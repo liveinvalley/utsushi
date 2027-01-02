@@ -9,12 +9,17 @@ publish.workspace = true
 [dependencies]
 # The trusted cipher of P1 instruction §4.3, used only in src/des.rs.
 des = "0.9.0"
-# JPEG of Tight, used only in src/jpeg.rs, behind a trait. Without its feature
-# `simd` it has no `unsafe`.
-jpeg-encoder = { version = "0.7.1", default-features = false }
+# JPEG of Tight, used only in src/jpeg.rs, behind a trait. Its feature `simd` is
+# what makes it fast, and has `unsafe` code (ADR-027).
+libjpeg-turbo-rs = { version = "0.10.3", default-features = false, features = ["std", "simd"] }
 # zlib of the extended clipboard messages, used only in src/zlib.rs. The limit
-# on what it unpacks is `clipboard::unpack_text`.
+# on what it unpacks is `clipboard::unpack_text`. It has no `unsafe` code, and it
+# is the one that reads what a client sends (ADR-026).
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# zlib of the encodings, used only in src/zlib.rs, behind a trait: it packs our
+# own pixels and unpacks nothing (ADR-026). `std` lets it ask the processor what
+# it can do; without it, it is slower.
+zlib-rs = { version = "0.6.10", default-features = false, features = ["std", "rust-allocator"] }
 # What the encodings of pixels are made of: their constants, and the lengths of
 # Tight, which U-2 speaks of.
 utsushi-fb = { path = "../utsushi-fb" }

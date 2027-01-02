@@ -47,6 +47,18 @@ pub struct Parts {
     pub data: Vec<u8>,
 }
 
+/// The room that [`encode`] works in: the values of a rectangle, their places in a
+/// palette, and the bytes that go to zlib. A thread keeps it from one rectangle to
+/// the next, so that each does not ask for a megabyte anew; what is in it between two
+/// rectangles means nothing.
+#[verus_verify]
+#[derive(Default)]
+pub struct Room {
+    values: Vec<u32>,
+    places: Vec<u8>,
+    data: Vec<u8>,
+}
+
 verus! {
 
 // ---- The control byte ---------------------------------------------------------------
@@ -527,6 +539,22 @@ proof fn lemma_values(
     }
 }
 
+impl Room {
+    pub fn new() -> Self {
+        Room { values: Vec::new(), places: Vec::new(), data: Vec::new() }
+    }
+
+    /// The data of [`Parts`], when they are packed: [`encode`] has taken them from
+    /// here.
+    pub fn take_back(&mut self, data: Vec<u8>) {
+        if self.places.is_empty() {
+            self.places = data;
+        } else if self.data.len() < data.len() {
+            self.data = data;
+        }
+    }
+}
+
 /// The rectangle `r` of the frame as Tight without JPEG: a fill if it has one
 /// colour, a palette if it has at most 256 colours and that is shorter, or its
 /// pixels.
@@ -535,8 +563,14 @@ proof fn lemma_values(
 /// frame, in the client's format. The width is at most 2048. Data that goes through
 /// zlib names `stream`, and resets it if `reset` says so; nothing else is reset.
 #[allow(clippy::manual_div_ceil)] // Verus does not know `div_ceil`.
-pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: u8, reset: bool)
-    -> (parts: Parts)
+pub fn encode(
+    frame: &FrameRef<'_>,
+    r: Rect,
+    format: &ValidPixelFormat,
+    stream: u8,
+    reset: bool,
+    room: &mut Room,
+) -> (parts: Parts)
     requires
         stream < 4,
         !empty(r),
@@ -575,13 +609,15 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                 0 < len <= 4,
         ;
     }
-    let mut values: Vec<u32> = Vec::with_capacity(w * h);
+    let mut values: Vec<u32> = Vec::new();
+    core::mem::swap(&mut values, &mut room.values);
     load(frame, r, &plain, &mut values);
     proof {
         lemma_values(*frame, r, format.format_spec(), plain.format_spec(), cut, values@);
     }
     let whole = w * h * len;
-    let mut places: Vec<u8> = Vec::with_capacity(w * h);
+    let mut places: Vec<u8> = Vec::new();
+    core::mem::swap(&mut places, &mut room.places);
     let mut head: Vec<u8> = Vec::new();
     if let Some(colours) = find_colours(&values, &mut places) {
         let n = colours.len();
@@ -602,6 +638,8 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                     assert(places@[y * w + x] == 0);
                 }
             }
+            room.values = values;
+            room.places = places;
             return Parts { head, data: Vec::new() };
         }
         let two = n == 2;
@@ -658,11 +696,15 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                     h as int,
                 ));
             }
+            room.values = values;
             return Parts { head, data };
         }
     }
+    room.places = places;
     head.push(control(stream, reset && whole >= MIN_PACKED, false));
-    let mut data: Vec<u8> = Vec::with_capacity(whole);
+    let mut data: Vec<u8> = Vec::new();
+    core::mem::swap(&mut data, &mut room.data);
+    data.clear();
     cut.put_all(&values, &mut data);
     proof {
         assert forall|x: int, y: int| 0 <= x < w && 0 <= y < h implies listed(
@@ -675,49 +717,128 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
             assert(cut.of(values@[y * w + x]) == p(x, y));
         }
     }
+    room.values = values;
     Parts { head, data }
 }
 
-/// The colour of a pixel of the frame: red, green and blue.
-pub open spec fn rgb_of(frame: Image, x: int, y: int) -> Seq<u8> {
-    seq![frame(x, y, 2), frame(x, y, 1), frame(x, y, 0)]
+/// A pixel as it is in a frame: blue, green, red, and a byte that means nothing.
+pub open spec fn frame_pixel(frame: Image, x: int, y: int) -> Seq<u8> {
+    seq![frame(x, y, 0), frame(x, y, 1), frame(x, y, 2), frame(x, y, 3)]
 }
 
-/// The pixels of a rectangle for [`Jpeg`], row by row.
-pub fn rgb(frame: &FrameRef<'_>, r: Rect) -> (out: Vec<u8>)
+/// The pixels of a rectangle for [`Jpeg`], row by row and as they are in the frame,
+/// without what is between the rows of a frame.
+pub fn frame_pixels(frame: &FrameRef<'_>, r: Rect) -> (out: Vec<u8>)
     requires
         !empty(r),
         inside_frame(r, frame.size_spec()),
         r.w <= MAX_PIECE_WIDTH,
         r.h <= CELL,
     ensures
-        out@.len() == 3 * r.w * r.h,
+        out@.len() == 4 * r.w * r.h,
         forall|i: int|
-            0 <= i < r.w * r.h ==> #[trigger] listed(out@, 0, 3, i) == rgb_of(
+            0 <= i < r.w * r.h ==> #[trigger] listed(out@, 0, 4, i) == frame_pixel(
                 image_of(*frame),
                 r.x + i % (r.w as int),
                 r.y + i / (r.w as int),
             ),
 {
-    let (plain, cut) = red_green_blue();
+    frame.prove_valid();
+    let (pixels, stride) = (frame.pixels(), frame.stride());
+    let ghost size = frame.size_spec();
+    let ghost w = r.w as int;
+    let _ = pixels.len();
     proof {
         assert(0 < r.w * r.h <= 2048 * 64) by (nonlinear_arith)
             requires
                 0 < r.w <= 2048,
                 0 < r.h <= 64,
         ;
-        assert(3 * r.w * r.h == r.w * r.h * 3) by (nonlinear_arith);
+        assert(4 * r.w * r.h == 4 * (r.w * r.h)) by (nonlinear_arith);
     }
-    let n = r.w as usize * r.h as usize;
-    let mut values: Vec<u32> = Vec::with_capacity(n);
-    load(frame, r, &plain, &mut values);
-    let mut out: Vec<u8> = Vec::with_capacity(n * 3);
-    cut.put_all(&values, &mut out);
+    let bytes = 4 * r.w as usize;
+    let mut out: Vec<u8> = Vec::with_capacity(bytes * r.h as usize);
+    let mut y: u32 = 0;
+    assert(0 * (4 * w) == 0);
+    while y < r.h
+        invariant
+            y <= r.h,
+            w == r.w,
+            0 < w <= 2048,
+            bytes == 4 * w,
+            size == frame.size_spec(),
+            right(r) <= size.width,
+            bottom(r) <= size.height,
+            pixels@ == frame.pixels_spec(),
+            pixels@.len() <= usize::MAX,
+            stride == frame.stride_spec(),
+            crate::frame::frame_is_valid(pixels@.len() as int, size, stride as int),
+            out@.len() == y * (4 * w),
+            forall|row: int, j: int|
+                0 <= row < y && 0 <= j < 4 * w ==> #[trigger] out@[row * (4 * w) + j] == pixels@[(
+                r.y + row) * stride + 4 * r.x + j],
+        decreases r.h - y,
+    {
+        let ghost at_y = r.y + y;
+        proof {
+            assert(0 <= at_y * stride <= (size.height - 1) * stride) by (nonlinear_arith)
+                requires
+                    0 <= at_y <= size.height - 1,
+                    0 <= stride,
+            ;
+            assert((size.height - 1) * stride == stride * (size.height - 1)) by (nonlinear_arith);
+            assert(pixels@.len() >= stride * (size.height - 1) + 4 * size.width);
+        }
+        let from = (r.y as usize + y as usize) * stride + 4 * r.x as usize;
+        let ghost before = out@;
+        out.extend_from_slice(vstd::slice::slice_subrange(pixels, from, from + bytes));
+        proof {
+            assert((y + 1) * (4 * w) == y * (4 * w) + 4 * w) by (nonlinear_arith);
+            assert forall|row: int, j: int| 0 <= row < y + 1 && 0 <= j < 4 * w implies #[trigger] out@[row
+                * (4 * w) + j] == pixels@[(r.y + row) * stride + 4 * r.x + j] by {
+                if row < y {
+                    assert(row * (4 * w) + j < y * (4 * w)) by (nonlinear_arith)
+                        requires
+                            row + 1 <= y,
+                            0 <= j < 4 * w,
+                    ;
+                    assert(out@[row * (4 * w) + j] == before[row * (4 * w) + j]);
+                } else {
+                    assert(out@[y * (4 * w) + j] == pixels@.subrange(
+                        from as int,
+                        from + bytes,
+                    )[j]);
+                }
+            }
+        }
+        y += 1;
+    }
     proof {
-        assert forall|i: int| 0 <= i < r.w * r.h implies #[trigger] listed(out@, 0, 3, i)
-            == rgb_of(image_of(*frame), r.x + i % (r.w as int), r.y + i / (r.w as int)) by {
-            assert(values@[i] == value_at(*frame, r, plain.format_spec(), i));
-            assert(listed(out@, 0, 3, i) == cut.of(values@[i]));
+        assert(r.h * (4 * w) == 4 * r.w * r.h) by (nonlinear_arith)
+            requires
+                w == r.w,
+        ;
+        assert forall|i: int| 0 <= i < r.w * r.h implies #[trigger] listed(out@, 0, 4, i)
+            == frame_pixel(image_of(*frame), r.x + i % w, r.y + i / w) by {
+            crate::zrle::lemma_column_and_row(w, r.h as int, i);
+            let (x, row) = (i % w, i / w);
+            assert(i * 4 == row * (4 * w) + 4 * x) by (nonlinear_arith)
+                requires
+                    i == row * w + x,
+            ;
+            assert((i + 1) * 4 == i * 4 + 4) by (nonlinear_arith);
+            let px = listed(out@, 0, 4, i);
+            assert(px.len() == 4);
+            assert forall|c: int| 0 <= c < 4 implies px[c] == frame_pixel(
+                image_of(*frame),
+                r.x + x,
+                r.y + row,
+            )[c] by {
+                assert(px[c] == out@[row * (4 * w) + (4 * x + c)]);
+                assert((r.y + row) * stride + 4 * r.x + (4 * x + c) == (r.y + row) * stride + 4
+                    * (r.x + x) + c);
+            }
+            assert(px =~= frame_pixel(image_of(*frame), r.x + x, r.y + row));
         }
     }
     out
@@ -772,15 +893,22 @@ pub fn write_length(n: usize, out: &mut Vec<u8>)
 /// left to it: it writes into a buffer of ours, which refuses what is beyond
 /// `limit`.
 pub trait Jpeg {
-    /// Appends the picture, `w` × `h` pixels of red, green and blue, at the quality
-    /// level of a client, 0 to 9. False: it failed, or the result is longer than
+    /// Appends the picture of `w` × `h` pixels, each of four bytes as in a frame (blue,
+    /// green, red and one that means nothing), at the quality level of a client, 0 to 9. False: it failed, or the result is longer than
     /// `limit`. The rectangle then goes without JPEG.
-    fn encode(&mut self, rgb: &[u8], w: u16, h: u16, quality: u8, limit: usize, out: &mut Vec<u8>)
-        -> (r: bool)
+    fn encode(
+        &mut self,
+        pixels: &[u8],
+        w: u16,
+        h: u16,
+        quality: u8,
+        limit: usize,
+        out: &mut Vec<u8>,
+    ) -> (r: bool)
         requires
             w > 0,
             h > 0,
-            rgb@.len() == 3 * w * h,
+            pixels@.len() == 4 * w * h,
             quality <= 9,
         ensures
             old(out)@.is_prefix_of(final(out)@),

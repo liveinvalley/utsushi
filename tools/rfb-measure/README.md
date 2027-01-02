@@ -35,6 +35,7 @@ rfb-measure client --address 127.0.0.1:5990 --password-file password --encoding 
 - `--ahead` asks again as soon as an update begins to arrive.
 - `--no-draw` reads everything and draws nothing, so that the client does not limit the rate.
 - `--type 4` clicks into the middle and then types the time of day four times a second, as a space and four digits. `show` reads it, and says at its end how long the keys took from the client to the window. Right only if the clocks of both machines agree.
+- `--last-rect` puts LastRect on the list: the server may then send the pieces of a large update with JPEG while it still looks at the rest. The second line of times says when the first rectangle with pixels had arrived and when the update ended, both from the request.
 
 ## Recording a client
 

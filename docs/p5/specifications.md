@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.3 (2027-01-01). Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.8 (2027-01-02). Version 1.8 changes F-3 and adds F-10 for the moves that the hub finds by comparing frames (§13; [ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames)); the Owner asked for it on 2027-01-02. Version 1.7 leaves the number of rectangles open for a client that takes LastRect, if the update is large and may have JPEG: the pieces are sent while the rest is still looked at (U-1, §4.2; [ADR-029](../decisions.md#adr-029-lastrect-for-large-updates-with-jpeg)); the Owner asked for it on 2027-01-02. Version 1.6 gives JPEG the pixels as they are in the frame: `tight::frame_pixels` and the trait `tight::Jpeg` (§9; [ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)); the Owner asked for it on 2027-01-01. Version 1.5 packs with `zlib-rs` and stores what does not shrink (§3.1, §4.3; [ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)); the Owner asked for it on 2027-01-01. Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -28,6 +28,8 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-fb/src/view.rs` | W-3 | Here (the trial of §10); in use from stage 4 |
 | `utsushi-fb/src/pace.rs` | W-4 | Here; in use from stage 4 |
 | `utsushi-fb/src/pointer.rs` | W-5 | Stage 4 |
+| `utsushi-fb/src/damage.rs` | F-3 as changed in version 1.8 | With version 1.8 |
+| `utsushi-fb/src/found.rs` | F-10 | With version 1.8 |
 | `utsushi-os/src/helper/spare.rs` | The helper's memory (§7) | Here; in use from stage 2 |
 
 `scripts/verify.sh` proves every module; since stage 5 none has the mark `proofs-pending-modules`.
@@ -39,7 +41,7 @@ The formal text needed answers that the instruction does not give. **These were 
 | # | Point | Where |
 |---|---|---|
 | 1 | The rule for JPEG: by cells of 64×64 on a grid of the frame, by the number of colours **and** by how many pixels are like their neighbours | §3.3 |
-| 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays | §3.1 |
+| 2 | The client's level 0 to 3 becomes level 1 of zlib, 4 to 6 level 2, 7 to 9 level 3. It is taken when the stream begins and stays. *Version 1.5:* but the data of a rectangle that does not shrink is stored | §3.1 |
 | 3 | The run-length kinds of ZRLE: **left out at first**, but the formal decoder reads them. If stage 3 needs the gain, they can be added without a new approval | §3.2 |
 | 4 | A piece of ZRLE or Tight is at most 2048×64, cut on a grid of the frame. Raw keeps its strips of 2 MiB | §3.4 |
 | 5 | Tight uses one of its four streams. *Version 1.2:* the text covers all four and their resets; the server uses two for pieces without JPEG (version 1.3) | §3.2, §4.5 |
@@ -79,6 +81,18 @@ Measured, 1920×1080, every pixel, with the tiles:
 
 The level of a stream is set when it begins, with the first rectangle that needs it. No client of the recordings changed its list later.
 
+**Version 1.5: `zlib-rs`, and what does not shrink is stored** ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)). The table above and the times on C are those of `miniz_oxide`, which packed until then. With `zlib-rs` 0.6.10, one frame as Tight, each piece packed by itself, on C ([all numbers](results/zlib-rs.md)):
+
+| Level | `text` | `full` | `video` |
+|---|---|---|---|
+| 1 | 8.1 ms, 503 KB | 24.4 ms, 1.7 MB | stored: 1.0 ms, 6.2 MB |
+| 2 | 13.2 ms, 369 KB | 42.4 ms, 1.5 MB | |
+| 3 | 17.3 ms, 351 KB | 53.9 ms, 1.4 MB | |
+
+- The levels keep their numbers and their meaning for a client: 1 is the default, 2 and 3 are smaller and slower.
+- **The data of a rectangle that does not shrink is stored** (level 0 of zlib), at every level. It is asked of a sample of the data: eight runs of 512 bytes at even distances, packed at level 1. If the result is not shorter than the sample, the data is stored. Data of less than 8,192 bytes is not asked and is packed. Level 1 of `zlib-rs` uses the fixed codes of the format, so data without repetitions grows with it and takes the longest: `video` 105 ms and 6.4 MB on C.
+- So the level of a stream no longer stays in the strict sense: it is the stream's own or 0, rectangle by rectangle. A reader of zlib sees no difference.
+
 ### 3.2 The kinds of tiles
 
 Level 1, without and with the two run-length kinds:
@@ -102,7 +116,7 @@ For Tight one palette for each piece is as good as one for each cell of 64×64 (
 - What tells them apart is that text has a background: neighbours are alike. In ordinary text that held for 70% of the pixels or more. Japanese text at 11 pixels without any gap, and text with another colour for each word, came down to 29%; there the number of colours decides.
 - **Result:** no cell of text was taken, in Windows pictures, in `text`, or in that hard case. Of something like a compressed and enlarged video 72% was, of the made-up photo all. In pictures of a desktop only the wallpaper.
 - **What is lost:** a label that lies directly on a wallpaper can go as JPEG with it. Dark or blurred video can stay without loss, and is then larger.
-- It costs 1.3 to 4 ms for a whole frame (2.6 to 8.7 on C), and only for clients that get JPEG. *Stage 5:* the proved code took longer, 13 to 20 ms on C until the first byte was sent. Since version 1.3 it stops at the row where half of the cell's pixels are like a neighbour, and the rows of cells are shared among threads (`pieces::pictures`). `pieces_with` takes what they found.
+- It costs 1.3 to 4 ms for a whole frame (2.6 to 8.7 on C), and only for clients that get JPEG. *Stage 5:* the proved code took longer, 13 to 20 ms on C until the first byte was sent. Since version 1.3 it stops at the row where half of the cell's pixels are like a neighbour, and the rows of cells are shared among threads (`pieces::pictures`). `pieces_with` takes what they found. *After stage 5:* it compares the pixels where they are, a row at a time, and also stops once the rest of the cell could no longer make it text; the answers are the same, and a whole frame takes 0.4 to 3.4 ms on one thread in the devcontainer instead of 2.0 to 5.8 ([measured](results/C/search.md)).
 - The cells lie on a grid of the frame. So it does not depend on the damage whether a part of the screen looks sharp.
 
 Neighbours in a row that go as JPEG become one rectangle of up to 2048×64: in parts of 64×64 a picture took 458 KB, in rows 148 KB, and as a whole 138 KB.
@@ -137,7 +151,7 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
        │
        ├─▶ next_header ─▶ Outbox::lend ─▶ thread that encodes ─▶ Outbox::take_back ─┐
        │                                                                           │
-       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 3 held ◀──────────┘
+       └── writes Outbox::first ─▶ Outbox::written ◀───── at most 6 held ◀──────────┘
                     reads the client's messages all the time
 ```
 
@@ -151,6 +165,10 @@ Raw keeps its strips of 2 MiB (F-9), 4 for 1920×1080.
 ### 4.2 U-1 and U-2
 
 `Running::begin` takes the list of headers, announces its length, and refuses a list that a `u16` cannot count. `next_header` gives each header once, in order, and `None` after the last. So the number is right whatever is in the list. There are at most 3 + 16 + 65,516 rectangles, which just fits.
+
+**Left open** (version 1.7). For a client that lists LastRect (−224), `Running::begin_open` announces 65,535, which the extension reads as "until the marker". `add` takes one more header as long as the list is open, and `close` ends it with the marker, a header of LastRect at no place and without size; both refuse the marker as an ordinary rectangle, and `begin_open` refuses a list that has one. `wf` carries that an open list has no marker, and that a closed one ends with it and has no other (`ends_with_marker`, `lemma_closed`). `next_header` is as before, so the marker is written last, once, like any rectangle: `bare_rectangle` builds it and `body_ok` asks for an empty body. That the client has listed LastRect is for the caller to know, as with the Cursor.
+
+It is used for one kind of update only: Tight with JPEG allowed, and damage of more than two pieces (2 × 2048 × 64 pixels). There the cells have to be looked at before the damage can be cut (§3.3), and with a number to announce nothing could be sent before all were. Now the rectangles that are known (pointer, moves) go first; each part of the search is cut as soon as it comes back (`pieces_with` on the damage inside its rows of cells) and encoded before more is looked at; the marker follows the last. Such an update counts as large (§4.5): each piece begins its zlib stream anew. Smaller damage is announced with its number as before, so typing keeps its stream.
 
 `body_ok` says for each encoding what has to follow its header. For ZRLE that is a length and as many bytes; for Tight what the control byte, the filter and the palette ask for (`tight_ok`).
 
@@ -175,9 +193,11 @@ That the bytes are valid zlib is not in it; tests unpack them. Every limit is ou
 
 What was written are the first items of the log, and the slots have the rest. It holds after every operation, also while several rectangles are in work (`lemma_answered`: what comes for one changes nothing about those after it). There is no operation that drops a rectangle: one that was encoded is written, or the connection ends. If a packer fails, no rectangle comes back, and the connection ends.
 
-**U-3** is `Outbox::bounded`: three rectangles (two before version 1.2) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
+**U-3** is `Outbox::bounded`: six rectangles (two before version 1.2, three before version 1.4) of at most 2 MiB and 4 KiB, those in work included, since `lend` opens a slot only while there is room. A pointer shape that is longer is not sent; Windows' are far below.
 
-**A finding for stage 3:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
+**Version 1.5:** the trait and its four promises are unchanged; `zlib-rs` stands behind it. It has zlib's own rule: a call that leaves room in its buffer has flushed. A call that has nothing left to do reads and writes nothing, and that is `Done` too. Tests unpack what it gives with `miniz_oxide`: streams of packed and stored rectangles in turn, with one packer and with packers that began apart.
+
+**A finding for stage 3** (about the packer until version 1.4)**:** with `miniz_oxide`, a call that leaves room in its buffer has not always flushed. After a call that filled the buffer, the next one may give only what was left over. With zlib's own rule ("there is room, so it is done") the end of a rectangle stayed behind in the packer, and the client would have waited for it. The test in `outbox.rs` has a packer that does it right, and failed with the other one.
 
 ### 4.4 E-3 and E-4
 
@@ -209,9 +229,10 @@ Asked by the Owner on 2027-01-01. Measured on C: the time until a reader has the
 - It takes changes to text that is approved here: the promise of `Pack` about one stream, `Outbox::lend`, which gives the streams to one thread, and "one encoding at a time for each connection" in the instruction §3.4.
 - C has 4 processors, and the capture and the other connections need them too. In these measurements they were idle.
 
-**Versions 1.2 and 1.3, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
+**Versions 1.2 to 1.4, stage 5** (Owner, 2027-01-01; the alternatives A to E and their measurements are in [ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)):
 
 - **A connection may have three encodings at once** (`AT_ONCE` in `sending.rs`; two in version 1.2). The second and the third begin only if a processor is free at that moment, under the limit of §8 for all connections together. So it never makes another connection wait for its turn longer than one piece.
+- **It may hold six encoded rectangles** (`MAX_HELD`; version 1.4), twice as many as are in work. With JPEG the pieces differ much in size, and small ones that are done wait for a large one before them. With room for three only, the threads waited too ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)).
 - **ZRLE:** the first piece of a connection begins the stream, and every other one is packed apart. None of them can use history, also in small updates: one that did would point into what its packer has not seen.
 - **Tight, way E:** in a large update each piece without JPEG begins stream 1 anew, so they are in work at once. In a small one they go on with stream 0, one at a time, and use its history. An update is large if its pieces without JPEG have more than 2048×64 pixels together, the most of one piece. JPEG needs no stream. If the encoder refuses a picture, the piece begins stream 3 anew. In version 1.2 all went through stream 0.
 - **`need` in `sending.rs` is the one place that decides this.** `Outbox::lend` takes any of the ways of ADR-025, in any order, and resets a stream where that is needed. So another way is a change of `need` alone.
@@ -325,12 +346,12 @@ S and V are the locks of the two hubs.
 
 | Id | Formal text |
 |---|---|
-| U-1 | `Running::begin`, `next_header` |
+| U-1 | `Running::begin`, `next_header`; left open: `begin_open`, `add`, `close`, `ends_with_marker` |
 | U-2 | `body_ok`, `tight_ok`; `rectangle_ok` and the five functions of `server.rs`; `Ticket::zrle`, `Ticket::tight`; `tight::write_length` |
 | U-3 | `Outbox::bounded`; `packing::pack` |
 | U-4 | `Pack`; `packing::pack`; `order::valid`; `Done::is_for`; `Outbox::in_order`, `awaits` |
 | E-1 | `zrle::encode`, `zrle::reads`, `cpixel_wire` |
-| E-2 | `tight::encode`, `tight::reads`, `through`, `tpixel_wire`; `write_length`, `length_read`; `tight::rgb` for JPEG |
+| E-2 | `tight::encode`, `tight::reads`, `through`, `tpixel_wire`; `write_length`, `length_read`; `tight::frame_pixels` for JPEG (`tight::rgb` until version 1.5) |
 | E-3 | `encoding::choose`; the last `ensures` of `pieces` and of `pieces_with` |
 | E-4 | `pieces`, `pieces_with`, `cut`, `partition`, `pieces_partition` |
 | W-1 | `scaled`, `scale::draw`, `blocks_inside` |
@@ -338,6 +359,8 @@ S and V are the locks of the two hubs.
 | W-3 | `Shared::shows`, `new`, `refresh`; `lemma_events` |
 | W-4 | `Pace::turn`, `lemma_apart` |
 | W-5 | `with_pointer`, `pointer_damage`, `place` |
+| F-3 (version 1.8) | `ConnectionDamage::on_frame`, `frame_step`, `queued_ok`, `pending_at` |
+| F-10 | `found::check`, `found_ok`; `lemma_found_is_an_event` |
 
 ## 10. The trial bodies
 
@@ -357,8 +380,49 @@ E-3, W-4, U-1 and the helper's memory had short bodies, so they are written and 
 - **That zlib and JPEG are valid**, and that data packed apart can be read in the middle of a stream (point 4 of §4.3). Tests unpack them with another implementation.
 - **That the connection follows the order of §4.1.** `utsushi` is not verified. It gets its streams and headers from verified code, and tests over TCP look at the rest.
 - **Anything about speed.** On C, encoding and sending `text` takes about 22 ms on one thread, of the 33 that a frame has. **So 30 frames a second are in reach for text that scrolls, which is the target, and not certain**: the trial encoder stands for the real one, the client has to unpack and draw, and the capture works at the same time. For `full` (49 ms) about 20 a second are the most on one thread. Stage 3 measures it, and stops to report if the target is missed. What is left then is §4.5.
+- **That a move is found, or the best one.** The marks and the votes (`marks.rs`, not verified) propose a distance; F-10 says what holds for a distance that `check` takes. Tests find the moves of scrolled and dragged content.
+- **That the hub gives `check` its copy and the new frame.** `utsushi` is not verified; tests over TCP compare what a client shows with the source, for a connection that is in step and one that is behind.
 - **What a JPEG part looks like.** §3.3 has the quality; a test bounds the mean difference.
 
 ## 12. Proposed addition to ADR-024
 
 Recorded in [decisions.md](../decisions.md) with this pull request: Guacamole lists Tight, with a JPEG quality, if the connection has the parameter `encodings` set to `tight zrle copyrect raw`. Nothing changes in utsushi. [configuration.md](../configuration.md#pictures-through-guacamole) has the hint since stage 5.
+
+## 13. Moves found by comparing frames (version 1.8)
+
+[ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames); measured in [results/frame-comparison.md](results/frame-comparison.md).
+
+### 13.1 F-3, changed
+
+The P1 instruction's words were: no queued move has a source that intersected pending damage when it was queued. That kept a client in step, and it is why a connection that is behind got no copy at all: its damage lies where the next move starts. The property that matters is F-4, and it holds for a wider rule.
+
+| Version 1.1 ([P1 specifications](../p1/specifications.md) §3.1) | Version 1.8 | Strength |
+|---|---|---|
+| `queued_ok`: the source is not empty, source and destination lie inside the frame, and the source has no pixel in common with the damage before the call or with the destinations of the earlier moves of the call that were not queued | `queued_ok(m, size)`: the source is not empty, source and destination lie inside the frame | Weaker on purpose: the source may touch damage |
+| – | `frame_step`, new clause: for each queued move and each pixel of its source that `pending_at` holds for, the damage after the call covers the pixel where the move takes it. `pending_at`: the pixel is covered by the damage before the call, or by the destination of an earlier move of the call that was not queued | New: what replaces the clause above |
+| The old queue is a prefix of the new one; it grows by the moves at the indices `queued`, strictly increasing; the damage before and the dirty rectangles are covered after; the destination of a move not queued is covered | Same | Same |
+| F-4: `in_sync` is ensured by `on_frame` for any event that describes the frame | Same text, proved anew (`lemma_queue_step`) | Same |
+
+`on_frame` queues a move if the queue has room (16), the move is not empty and it lies inside the frame. It then adds to the damage, for each rectangle of the pending damage, the part inside the move's source, moved with it.
+
+Why F-4 still holds: a client applies the moves in order and then takes the damage from the server's frame. A pixel that was damage and lay in the source of a later move is copied to the destination with its old content; there it is damage again, so the client takes it from the frame.
+
+### 13.2 F-10: a found move describes the frame
+
+`found::check(prev, cur, dirty, dx, dy)` gives a move and the damage left after it, or nothing. `found_ok(prev, cur, dirty, m, left)` is what it ensures:
+
+- the move's source is not empty, and source and destination lie inside the frame of `prev`;
+- every rectangle of `left` lies inside that frame;
+- for every pixel of the frame outside `left`: if the move's destination covers it, its four bytes in `cur` are those of `prev` at the pixel of the source that the move brings there; if not, no rectangle of `dirty` covers it.
+
+`lemma_found_is_an_event` ties it to F-4 and F-8: if `cur` differs from `prev` only under `dirty`, then `cur` differs from `prev` after the move only under `left`, which is `changed_only_in`, the premise that `in_sync` and `FrameCopy::apply` ask of a frame event. So the hub may give `[m]` and `left` to its copy and to the connections in the place of no move and `dirty`.
+
+`check` works on cells of 64×16 pixels (`CELL_W`, `CELL_H`) on a grid of the frame. It takes `prev` smaller than `cur`, as the hub's copy is when the source's frame is cut. It gives nothing if the distance is (0, 0), if fewer than 4 changed cells equal `prev` at the distance, if the move would make damage of more than half as many unchanged cells, or if the source of the rectangle around the moved cells does not lie in the frame. The damage left is one rectangle for each run of cells in a row of cells; a run with the same columns as one in the row above makes that one taller.
+
+All of it is verified, also the comparison of one row of bytes (`same_bytes`): no file of it is in `verus-coverage-allowlist.txt`. `marks.rs`, which proposes the distance, is in that list, as `rows.rs` (ADR-028).
+
+A property test (`f10_a_checked_distance_describes_the_frame`) states F-10 with a reference of its own over frames of up to 400×130 pixels.
+
+### 13.3 The connection
+
+A connection that lists CopyRect sends the queued moves as CopyRect whose source and destination lie in the part of the frame that it shows, up to the first that does not; the places in the rectangles count from that part. The destinations of the others are sent as pixels. For a connection that shows the whole frame these are all queued moves, as before. `utsushi` is not verified: the test `a_move_inside_a_part_stays_a_copy` has an update with three moves of which the second comes from the other output and the third copies what the second brought, and it fails if the third stays a copy.

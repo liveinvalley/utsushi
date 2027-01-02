@@ -8,15 +8,16 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::encoding::{Coding, ENCODING_TIGHT, ENCODING_ZRLE, choose};
-use utsushi_fb::pieces::pieces;
+use utsushi_fb::pieces::{CELL, MAX_PIECE_WIDTH, pieces};
 use utsushi_fb::pixel::{self, ValidPixelFormat};
 use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_fb::rows::Chunks;
 use utsushi_fb::strips::strips;
 use utsushi_rfb::clipboard::{Extended, Offer, Peer, Stream, Taken as Piece, unpack_text};
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::keys::{KeyPath, Mapped};
 use utsushi_rfb::messages::{
-    ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
+    ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE, ENCODING_LAST_RECT,
     ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
 };
 use utsushi_rfb::outbox::MAX_RECTANGLE;
@@ -538,14 +539,22 @@ impl Connection<'_> {
             ));
         }
         let whole = part == frame.size().full();
-        if !self.encodings.copy_rect || !whole {
-            // The frame matches the damage, so sending the destinations as
-            // pixels is as good as the copies. A move can come from outside the
-            // part.
+        // The moves that stay copies: those that lie in the part, up to the
+        // first that does not (ADR-030). A move after that one could copy
+        // what it should have moved. The frame matches the damage, so sending
+        // the destinations of the others as pixels is as good as the copies.
+        let copies = if self.encodings.copy_rect {
             update
-                .damage
-                .extend(update.moves.drain(..).map(|m| m.dst()));
-        }
+                .moves
+                .iter()
+                .take_while(|m| part.contains(&m.src) && part.contains(&m.dst()))
+                .count()
+        } else {
+            0
+        };
+        update
+            .damage
+            .extend(update.moves.drain(copies..).map(|m| m.dst()));
         if !whole {
             update.damage = update
                 .damage
@@ -583,25 +592,25 @@ impl Connection<'_> {
         if let Some((header, body)) = cursor {
             add(header, body);
         }
+        let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
         for m in &update.moves {
-            let src = header(m.src, ENCODING_COPY_RECT);
+            let src = header(shown(m.src), ENCODING_COPY_RECT);
             add(
-                header(m.dst(), ENCODING_COPY_RECT),
+                header(shown(m.dst()), ENCODING_COPY_RECT),
                 Body::Copy(src.x, src.y),
             );
         }
-        let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
         // The hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
         let mut uncut = None;
         match choose(&self.list, self.format.format().bits_per_pixel) {
             Coding::Zrle { level } => {
-                for p in pieces(&update.damage, frame.size(), None) {
+                for p in pieces::<Chunks>(&update.damage, frame.size(), None) {
                     let h = header(shown(p.rect), ENCODING_ZRLE);
                     add(h, Body::Zrle(p.rect, level));
                 }
             }
             Coding::Tight { level, jpeg: None } => {
-                for p in pieces(&update.damage, frame.size(), None) {
+                for p in pieces::<Chunks>(&update.damage, frame.size(), None) {
                     let h = header(shown(p.rect), ENCODING_TIGHT);
                     add(h, Body::Tight(p.rect, level));
                 }
@@ -611,7 +620,13 @@ impl Connection<'_> {
                 jpeg: Some(quality),
             } => {
                 let damage = update.damage;
+                // Worth it from about two pieces on: below that the cells are looked
+                // at sooner than a thread is woken, and typing keeps its zlib stream.
+                let pixels = damage.iter().map(|r| u64::from(r.w) * u64::from(r.h));
+                let open = self.list.contains(&ENCODING_LAST_RECT)
+                    && pixels.sum::<u64>() > u64::from(2 * MAX_PIECE_WIDTH * CELL);
                 uncut = damage.iter().any(|r| !r.is_empty()).then(|| Uncut {
+                    open,
                     damage: damage.into(),
                     corner: (part.x, part.y),
                     level,

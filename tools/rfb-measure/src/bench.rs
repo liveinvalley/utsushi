@@ -14,6 +14,7 @@ use utsushi_fb::pieces::{CELL, Piece, pictures, pieces, pieces_with};
 use utsushi_fb::pixel::{PixelFormat, ValidPixelFormat, convert};
 use utsushi_fb::pointer::Pointer;
 use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_fb::rows::Chunks;
 use utsushi_fb::strips::strips;
 use utsushi_fb::view::Shared;
 use utsushi_fb::zrle::encode;
@@ -198,7 +199,7 @@ fn cut(source: &FrameRef<'_>, jpeg: bool, threads: u32) -> Vec<Piece> {
     let size = source.size();
     let damage = [size.full()];
     if !jpeg {
-        return pieces(&damage, size, None);
+        return pieces::<Chunks>(&damage, size, None);
     }
     let rows = size.height.div_ceil(CELL);
     let next = AtomicU32::new(0);
@@ -208,7 +209,7 @@ fn cut(source: &FrameRef<'_>, jpeg: bool, threads: u32) -> Vec<Piece> {
                 let first = next.fetch_add(2, Ordering::Relaxed);
                 (first < rows).then(|| {
                     let end = (first + 2).min(rows);
-                    (first, pictures(&damage, size, source, first, end))
+                    (first, pictures::<Chunks>(&damage, size, source, first, end))
                 })
             });
             rows.collect::<Vec<_>>()
@@ -314,6 +315,11 @@ fn one(source: &FrameRef<'_>, pieces: &[Piece], way: Way, threads: usize) -> usi
     })
 }
 
+thread_local! {
+    /// As in the product: each thread keeps what Tight works in.
+    static ROOM: std::cell::RefCell<utsushi_fb::tight::Room> = std::cell::RefCell::new(utsushi_fb::tight::Room::new());
+}
+
 fn encode_piece(
     source: &FrameRef<'_>,
     ticket: Ticket<Deflate>,
@@ -337,7 +343,7 @@ fn encode_piece(
         let picture = jpeg_rectangle(header, source, r, 8, &mut Pictures);
         ticket.plain(picture.expect("a picture"))
     } else {
-        ticket.tight(header, source, r, format)
+        ROOM.with_borrow_mut(|room| ticket.tight(header, source, r, format, room))
     };
     done.expect("a rectangle")
 }
@@ -357,7 +363,7 @@ fn small() {
         let places: Vec<Piece> = (0..100)
             .flat_map(|i| {
                 let (x, y) = (200 + i * 10 % 900, 100 + i * 7 % 700);
-                pieces(&[Rect::new(x, y, w, h)], size, None)
+                pieces::<Chunks>(&[Rect::new(x, y, w, h)], size, None)
             })
             .collect();
         let mut history = Deflate::begin(1);

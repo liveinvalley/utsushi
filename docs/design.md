@@ -205,7 +205,7 @@ The helper implements a `Capture` trait with two back ends.
 | `DXGI_ERROR_UNSUPPORTED` | not available in this mode | use GDI; retry at a desktop switch or mode change, and every 5 s [not seen in P0] |
 | `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` | too many duplication users in the session | use GDI, retry every 5 s. [A and B: a fifth duplicating process fails while four others run; one screen-sharing application is fine.] |
 
-- Move rectangles were never reported, in P0 or P1, on any GPU tested (AMD, Intel, Adreno, Basic Display Adapter), also while windows were dragged and pages scrolled. The helper therefore reports each move's destination as a dirty rectangle and counts the moves in its log (ADR-007, amended 2026-12-21). No platform reported one in P3 or P4 either, so none is carried (P5 instruction §3); the count stays in the log.
+- Move rectangles were never reported, in P0 or P1, on any GPU tested (AMD, Intel, Adreno, Basic Display Adapter), also while windows were dragged and pages scrolled. The helper therefore reports each move's destination as a dirty rectangle and counts the moves in its log (ADR-007, amended 2026-12-21). No platform reported one in P3 or P4 either, so none is carried (P5 instruction §3); the count stays in the log. The moves that a scrolled page or a dragged window makes are found by the hub, which compares the frame with its copy (§11, ADR-030).
 
 ### 7.2 GDI (fallback)
 
@@ -271,7 +271,7 @@ Rules for the threads at both ends (ADR-007, amended 2026-12-24; [docs/p1/ipc-mo
 
 A View is identified by (session, monitor selection, scale, update mode, pointer drawn or not). Listeners with the same key share one View.
 
-- **1/1, on_change:** uses the FrameSource directly. Move rectangles, if a later phase carries them (§7.1), become CopyRect candidates.
+- **1/1, on_change:** uses the FrameSource directly. Move rectangles, if a later phase carries them (§7.1), and the moves that the hub finds (§11) become CopyRect candidates.
 - **1/N:** box filter (mean of N×N source pixels). Damage is expanded outward to multiples of N, then divided. Move rectangles are treated as plain damage.
 - **interval mode:** the View refreshes its frame at most every `ms`; damage accumulates in between.
 - Scaling happens in the service, so each session is captured once regardless of the number of Views.
@@ -284,10 +284,11 @@ Sources: RFC 6143 and the community-maintained RFB specification. No code is tak
 
 - Protocol 3.8 (3.3/3.7 accepted for compatibility).
 - Security types: VNC Authentication, or VeNCrypt 0.2 with the one subtype X509Plain (ADR-022). A listener offers exactly one of them. X509Plain needs protocol 3.7 or 3.8.
-- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Of ZRLE and Tight, the one that the client lists first is used (ADR-024). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020). The pseudo-encoding for the pointer position is left out: no description of it is known (P5 instruction §3).
+- Encodings, in order of implementation: Raw, CopyRect, ZRLE, Tight (with JPEG). Of ZRLE and Tight, the one that the client lists first is used (ADR-024). Pseudo-encodings: Cursor, DesktopSize / ExtendedDesktopSize (server-initiated only; client resize requests are refused), QEMU Extended Key Event, Extended Clipboard (ADR-020), LastRect for large updates with JPEG (ADR-029). The pseudo-encoding for the pointer position is left out: no description of it is known (P5 instruction §3).
 - `SetPixelFormat`: true-colour 8/16/32 bpp, either byte order. Conversion from BGRA32 is in `utsushi-fb`. Colour-map formats are refused.
 - Update model: pull. Each Connection keeps its own pending-damage region and encoder state (zlib streams). A `FramebufferUpdateRequest` is answered when there is damage. A slow client delays only itself. An update is encoded and sent rectangle by rectangle, and the client's messages are read meanwhile; a new format or list counts from the next update on (P5 specifications §4.1). The zlib streams live as long as the connection. Three rectangles of a connection may be encoded at once (ADR-025).
-- **CopyRect is decided per connection:** a move is sent as CopyRect only if its source area does not intersect that connection's pending damage; otherwise the destination becomes damage.
+- **The hub of a session finds moves (ADR-030).** For a frame for which the source reports no move, and while somebody is registered, it compares the frame with its copy before the copy takes it. Places that their own content marks (four pixels in a row that are not of one colour, about one place in 64) vote for a distance, in both directions; the changed cells of 64×16 pixels that equal the copy at the distance with the most votes have moved. One rectangle around them is the move. The damage is then every cell under it that does not equal the copy there, and the changed cells outside it. The move is used if it saves at least four cells and more than twice as many as it adds. The marks are kept row by row, and only the changed rows and columns are read again. After three frames without a move the finder rests and looks at every eighth frame. It runs on the thread that takes the frame. The check of the distance is proved (F-10); the marks and the votes only propose it. The hub of a View finds none. The summary line counts the frames with a found move as `found_moves`; `move_rects` stays the count of what the source reports.
+- **CopyRect is decided per connection:** a move is queued for a connection that lists CopyRect, whatever its pending damage; the damage inside the move's source is added again where the move takes it (F-3, ADR-030). At most 16 moves are queued; the destination of one beyond that becomes damage. A connection that shows one output sends as CopyRect the queued moves whose source and destination lie in that output, up to the first that does not; from that one on the destinations are sent as pixels, since a later move could copy what an earlier one should have brought.
 - **Raw rectangles hold at most 2 MiB of pixels.** A larger one is sent as strips of its full width. RFC 6143 states no limit, but a client may read a whole rectangle into memory and refuse a large one: TigerVNC from 1.12 on takes at most 32 MiB, and one frame of a Full HD and a 4K monitor is 47 MiB. 2 MiB leaves room for clients whose limit is not known, and adds 12 bytes for each strip. Much smaller strips are slower to draw, and at 1 MiB the most damage a connection can hold in a frame of 16,384 × 16,384 would need more rectangles than the `u16` count allows. The limit does not hold for ZRLE and Tight, which need their own (P5).
 - Limits enforced by the parser: number of encodings in `SetEncodings`, length of `ClientCutText`, total bytes buffered before authentication.
 
@@ -364,7 +365,8 @@ Purpose: product quality, not a verification showcase. Effort goes where a defec
 | Control-message codec | Verus, fuzzing | no panic, bounded length, round trip |
 | Decisions about Windows calls (ADR-019) | Verus | every call meets the documented rules of its API; helpers, jobs and handles (L-1 to L-10); injected input, duplication, desktops (H-1 to H-3) |
 | Rectangle algebra, damage scaling | Kani, property tests | scaled damage covers every changed pixel; results stay inside the frame |
-| Per-connection CopyRect decision | Kani | CopyRect is never emitted with a source that intersects pending damage |
+| Per-connection CopyRect decision | Verus | a client that applies the queued moves and then the damage shows the server's frame (F-3, F-4); the damage in a move's source is also damage where the move takes it |
+| Moves found by comparing frames | Verus | outside the damage left, a pixel under the move equals the frame before at its source, and no other pixel has changed (F-10) |
 | Pixel-format conversion, tile splitting | Kani, property tests | no out-of-bounds; tiles partition the rectangle |
 | Encoders (ZRLE, Tight) | Kani (small sizes), property tests | round trip through a reference decoder |
 | Input arbiter | Verus | OS key set = union of per-connection sets; empty after all connections leave; over the sequence of injections, every release is of a key or button that utsushi pressed and has not released |
@@ -485,7 +487,7 @@ New open items from P3:
 18. A Windows call can hold up the supervisor thread, and with it every session: 3.5 s at one start (A), 0.75 s at one reading of the session list (C). The proofs do not bound the time of a call (ADR-019). P4 logs the time of each step of a start. **Answered (P4):** the long step is `CreateProcessAsUserW`: median 9 ms, and 142 to 410 ms at 4 of 23 starts, each the first after a start of the service (C). The longest reading of the session list took 262 ms. The 3.5 s were not seen again. The structure stays.
 19. For P5, before the other encodings are added:
     - To prove, for `Connection::update` and `utsushi-rfb/src/server.rs`: the number of rectangles announced is the number written, each with the length its encoding asks for. **Done (P5 stage 2):** U-1 and U-2 of the [P5 specifications](p5/specifications.md).
-    - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160. **Done (P5 stage 2):** at most three rectangles are held (U-3).
+    - An update is built in memory as a whole before it is sent: about 50 MB for each client at 5760×2160. **Done (P5 stage 2):** at most six rectangles are held (U-3; three until the end of stage 5).
     - ZRLE and Tight need their own limits for a rectangle (§11). A Tight rectangle is at most 2048 pixels wide by its specification.
 
 New open items from P4:

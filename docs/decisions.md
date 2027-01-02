@@ -672,8 +672,8 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 1. ZRLE first, then Tight.
 2. Of the two, a connection uses the one that comes first in the client's list. No rule names a client, and there is no setting.
 3. Tight uses JPEG only for parts with many colours, and only if the client gave a quality level.
-4. zlib stays `miniz_oxide`, at a low level.
-5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone.
+4. zlib stays `miniz_oxide`, at a low level. *Replaced for the encodings by [ADR-026](#adr-026-zlib-rs-packs-the-encodings).*
+5. JPEG comes from `jpeg-encoder`, in pure Rust, behind a trait. Its licence is (MIT OR Apache-2.0) AND IJG. `deny.toml` allows IJG for this crate alone. *Replaced by [ADR-027](#adr-027-libjpeg-turbo-rs-makes-the-jpeg).*
 6. **What a client does is learned by recording it on the wire**, before formal text is written. The source of a client may be read if its licence does not conflict with that of utsushi; the GPL family (GPL, LGPL, AGPL) does (Owner, 2027-01-01). It is read to learn a behaviour, never to take code, and the record names the place. This makes ADR-013 precise and replaces rule 8 of the P1 instruction.
 
 **Consequences.** Guacamole gets no JPEG as long as it does not list Tight. The Owner's connections have it on (2027-01-01). It does list it, with a quality, if its connection has the parameter `encodings` set to `tight zrle copyrect raw` (recorded in P5 stage 1, [report](p5/stage-1-report.md)); its parameters `compress-level` and `quality-level` have no effect. A part sent as JPEG keeps its loss until it changes. The zlib stream of a connection lives as long as the connection, so a rectangle once encoded has to be sent.
@@ -684,7 +684,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 |---|---|
 | ZRLE only | Less code and no new licence, but video stays out of reach for every client |
 | Tight without JPEG | For screen content it is close to ZRLE, so it would add little |
-| `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib |
+| `zlib-rs` for `miniz_oxide` | At the low level it was not clearly faster, and it would be a second zlib. Measured again with the pieces of P5 and taken: ADR-026 |
 | `libjpeg-turbo-rs` for `jpeg-encoder` | Four times as fast ([measured](p4/stage-7-report.md#jpeg-encoders)), but young, and with much `unsafe` code in a service that runs as SYSTEM. It is the first to look at if JPEG turns out too slow |
 | libjpeg-turbo, in C | As fast, but C code in the same service |
 | The server chooses, whatever the order | It would be a guess about the client |
@@ -696,7 +696,7 @@ Status: Proposed (2027-01-01) with the review of P4; the Owner accepts it by mer
 
 ## ADR-025: Several encodings at once, and the zlib streams
 
-Status: Accepted (Owner, 2027-01-01). First with two encodings at once and way A for Tight (pull request 103); after the measurement on C, three at once and way E.
+Status: Accepted (Owner, 2027-01-01). First with two encodings at once and way A for Tight (pull request 103); after the measurement on C, three at once and way E; then room for six encoded rectangles.
 
 **Context.** Until P5 stage 4 a connection had one encoding at a time, and that was what limited the picture rate on C ([P5 stage 3 report](p5/stage-3-report.md#measured-on-platform-c)). zlib stands in the way of more: what it packs refers to up to 32 KB of what went through the same stream before, so the next piece has to wait for the last one.
 
@@ -753,8 +753,9 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
    | | 3 | 51.1 | 54.0 | 31.0 | 18.2 |
 
    B and E are equally fast. With three clients at once all ways give the same. So E costs no speed, a thread needs no state for large updates, and small ones stay as small as with A. In this measurement "large" was an update of more than one piece.
+5. **A connection may hold six encoded rectangles**, twice as many as are in work (first three). Rectangles are written in their order. With JPEG `full` has about 90 of them instead of 17, and of very different sizes: small ones that were done filled the three places behind a large one, and the threads had nothing to do. On C six places give 27% more updates of `full` with JPEG. Sixteen gain hardly more in the devcontainer ([measured](p5/results/C/held.md)).
 
-**Consequences.** One connection may keep all encoding threads busy on a machine with four processors, if nobody else wants them. A connection holds up to three encoded rectangles instead of two, 2 MiB more. The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
+**Consequences.** One connection may keep all encoding threads busy on a machine with four processors, if nobody else wants them. A connection holds up to six encoded rectangles instead of two, 12 MiB at most instead of 4 (point 5). The trait `Pack` promises one thing more of zlib: that a packer which began apart refers to nothing before it. Tests show it with another implementation.
 
 **Alternatives.**
 
@@ -763,3 +764,149 @@ For whole frames the bytes of Tight are the same within 0.5% in every way. They 
 | The tiles on one thread, zlib on another | At most 14% less time on C, where two threads that each do both take about 40% less ([measured](p5/specifications.md#45-sending-while-encoding-and-more-threads)) |
 | Two encodings at once | Three give 13 to 22% more updates on C and cost other connections nothing in all; their slowest updates take longer |
 | ZRLE with history for small updates, and alone for large ones | A packer cannot go on after data that it has not seen: the client's history is then another one |
+
+---
+
+## ADR-026: `zlib-rs` packs the encodings
+
+Status: Accepted (Owner, 2027-01-01).
+
+**Context.** After P5 stage 5, zlib is the largest part of the time of an update without JPEG. ADR-024 kept `miniz_oxide` because `zlib-rs` was not clearly faster at the low level. Measured again with the data that the server packs now (one frame of 1920×1080 as Tight, 17 pieces, each packed by itself, level 1; ms and KB; [all numbers](p5/results/zlib-rs.md)):
+
+| | | `text` | `full` | `video` |
+|---|---|---|---|---|
+| Platform C, x64 | `miniz_oxide` 0.9.1 | 14.3, 498 | 37.4, 1,635 | 68.9, 5,391 |
+| | `zlib-rs` 0.6.10 | 8.1, 503 | 24.4, 1,719 | 104.8, 6,383 |
+| Devcontainer, arm64 | `miniz_oxide` | 5.7, 498 | 16.5, 1,635 | 24.8, 5,391 |
+| | `zlib-rs` | 3.9, 503 | 12.5, 1,719 | 49.5, 6,383 |
+
+`zlib-rs` is a third faster where data repeats, and slower where it does not: its level 1 writes with the fixed codes of the format and builds none for the data. Data without repetitions, as of a photograph, then grows (6,220 KB become 6,383), and every byte is written by itself.
+
+`miniz_oxide` forbids `unsafe` code. `zlib-rs` has several hundred places with it.
+
+**Decision.**
+
+1. **The encodings are packed by `zlib-rs`**, behind the trait `packing::Pack` as before. The levels keep their numbers: 1 for a client's level 0 to 3 or none, 2 for 4 to 6, 3 for 7 to 9.
+2. **What a client sends is unpacked by `miniz_oxide`**, as before: the text of the extended clipboard messages. So the code that reads a format from the network has no `unsafe`. What `zlib-rs` reads are pixels of the screen that the server has already made into bytes of a known length. It unpacks nothing.
+3. **The data of a rectangle that does not shrink is stored**, at level 0 of zlib, at every level of the stream. Whether it shrinks is asked of a sample: eight runs of 512 bytes at even distances, packed at level 1; if that is not shorter than the sample, the data is stored. Data of less than 8,192 bytes is not asked. Stored and packed rectangles are valid in one stream, and a reader sees no difference.
+4. The feature `std` of `zlib-rs` stays on: with it, it asks the processor what it can do.
+
+**Consequences.** `video` without JPEG needs about 1 ms of zlib for a frame instead of 69 on C, and 6,221 KB instead of 5,391. A client that wants it smaller asks for JPEG. At levels 2 and 3 such data would shrink by 13% in 170 to 200 ms for a frame on C; it is stored there too. The product has two zlib libraries, each for one direction. The tests unpack what the server packs with `miniz_oxide`, which is not the one that packed it. Small updates: unchanged rules (ADR-025).
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Stay with `miniz_oxide` | No `unsafe`, one library. But a third slower for what the screen mostly shows |
+| `zlib-rs` also for unpacking | One library. But then code with `unsafe` would read what any client sends |
+| `zlib-rs` at its level 2 as the lowest | 26% smaller for `text` in the time of `miniz_oxide`'s level 1 (13.2 ms on C), 9% smaller for `full` but slower (42.4 ms). The Owner chose speed (2027-01-01); a client gets it with a level of 4 to 6 |
+| Pack what does not shrink with Huffman codes only | 55.5 ms and 5,453 KB for `video` on C: smaller than stored by 12%, but 50 times the time. And the strategy of a stream cannot be changed through the safe interface of `zlib-rs`, only its level, so Tight's streams could not use it |
+| Accept that `video` without JPEG is slower | 105 ms instead of 69 on C, and 18% more bytes |
+| Ask the rule of §3.3 (cells that are pictures) instead of a sample | It is only computed for clients with JPEG, and costs 3 to 9 ms for a frame on C |
+
+---
+
+## ADR-027: `libjpeg-turbo-rs` makes the JPEG
+
+Status: Accepted (Owner, 2027-01-01).
+
+**Context.** ADR-024 took `jpeg-encoder` and named `libjpeg-turbo-rs` as "the first to look at if JPEG turns out too slow". It did: after P5 stage 5, JPEG is most of the time of an update of `video`, 52 ms of one processor for a frame on C ([measured](p5/results/jpeg-turbo.md)). `jpeg-encoder` has SIMD for AVX2 only, behind a feature with `unsafe` code, and it gains a fifth on C. `libjpeg-turbo-rs` has SIMD for x64 and arm64 in every step, and takes the pixels of a frame as they are (blue, green, red and a fourth byte).
+
+**Decision.**
+
+1. **JPEG comes from `libjpeg-turbo-rs`**, version 0.10.3, with its features `std` and `simd`, behind the trait `tight::Jpeg` as before. Its licence is MIT or Apache-2.0.
+2. Quality and colours are unchanged (specifications §3.3): the standard's tables at 15 to 96, 4:4:4 from level 8 on and 4:2:0 below.
+3. **In two steps.** First the library alone, which still gets red, green and blue. Then the pixels of the frame go to it as they are, which changes the trait and the proved encoder of Tight, and is a pull request of its own.
+   The second step: `tight::frame_pixels` copies the rows of the rectangle, four bytes a pixel, and the trait takes those. The library is told `Bgra`, and does not read the fourth byte (a test shows it). Its `Bgrx` means the same pixels but takes more than twice as long in version 0.10.3, and longer than the way over red, green and blue.
+4. The library returns the whole picture, and has no limit for it. The limit of the trait is checked before anything is appended. A piece has at most 2048×64 pixels.
+
+**Consequences.** `video` with JPEG needs about half the time in the devcontainer, with the same bytes. **Code with `unsafe` now makes the JPEG**, in a service that runs as SYSTEM: about 300 places, most of them SIMD. The library says of itself that it gives no guarantee of memory safety; it lists every `unsafe` with its reason and checks that list in its CI. It is young. What it reads are pixels of the screen and three numbers that the server sets; it unpacks nothing in the product. The sentence that the licence of the Independent JPEG Group asks for stays in README.md, as the library follows libjpeg-turbo. The exception for IJG in `deny.toml` is gone.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Stay with `jpeg-encoder` | No `unsafe`. But 2.8 times the time for `video` on C |
+| `jpeg-encoder` with its feature `simd` | A fifth faster on x64, nothing on arm64, and `unsafe` code too |
+| `libjpeg-turbo-rs` without its feature `simd` | Not measured. The speed is what it is taken for |
+| libjpeg-turbo, in C | As fast, and old and much used. But C code in the same service, and a C compiler for every target |
+| JPEG in a process of its own, without rights | It would keep a fault in the library away from SYSTEM. It costs a copy of every piece both ways and a new kind of process; to look at if the library shows faults |
+
+## ADR-028: The row comparison of the search is outside Verus
+
+Status: Accepted (Owner, 2027-01-02).
+
+**Context.** The search for pictures compares each row of a cell with itself and the row above (`pieces::alike`). On platform C it was about seven times slower than on arm64, while zlib and JPEG were 2.7 times slower: written with an index, the compiler for x64 compares one pixel at a time. Thirteen ways of writing the loop with an index were tried, and none became operations on many pixels at once with the instructions that every x64 processor has. Written over groups of four bytes with iterators it does, on x64 and arm64, without `unsafe`. Verus has no rules for `as_chunks`, and giving it some would be a proof escape.
+
+**Decision.**
+
+1. **The comparison of one row is plain Rust in `utsushi-fb/src/rows.rs`**, behind the trait `pieces::Rows`, and the file is in `verus-coverage-allowlist.txt`. It has no `unsafe`; the crate still forbids it.
+2. **No proof rests on what it returns.** The trait promises nothing, and the proved `pieces::alike` limits the count to the width of the cell. Everything else of the search stays proved.
+3. What it counts is shown by the test `is_picture_is_the_rule`, row by row against the rule written down plainly.
+4. No proof escape is added, and no flag of the build changes.
+
+**Consequences.** On C a frame of text is looked at in 0.95 ms instead of 3.0, and `full` in 3.7 instead of 6.1 ([measured](p5/results/C/rows.md)). `pieces`, `pictures` and `is_picture` take the implementation as a type, so callers name `rows::Chunks`. About ten lines of the search can no longer be wrong in a way that breaks a proof, but can count wrongly; then a cell goes as JPEG or not against the rule, and nothing else follows. That the form is fast rests on the compiler, and is not checked by a test: a later compiler may do worse, and only a measurement shows it.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it | The search of a frame takes 2 to 2.5 ms longer on one thread on C, for every update of a client with JPEG |
+| Build for processors with AVX2 | The code stays in Verus, and in a trial of the comparison alone 4.9 ms became 3.1. But the service would not start on processors without AVX2, and the index form got slower with such flags (4.9 to 8.5 ms) until rewritten |
+| Look at the processor when running, with AVX2 code apart | Needs `unsafe` and leaves the proofs; it is what `utsushi-simd` would be (P5 instruction §2 rule 7) |
+| A specification for `as_chunks` given to Verus | A proof escape, which the rules forbid |
+
+## ADR-029: LastRect for large updates with JPEG
+
+Status: Accepted (approved by the Owner on 2027-01-02).
+
+**Context.** The message of an update begins with the number of its rectangles. For Tight with JPEG the server has to look at every cell of the damage before it knows the pieces (specifications §3.3), so nothing was sent until the whole frame was looked at: 0.7 to 3.8 ms on three threads on platform C ([measured](p5/results/C/rows.md)), and no thread encoded meanwhile. LastRect (−224), of the Tight extensions in the community specification, lets the server announce 65,535 and end the rectangles with a marker. TigerVNC and noVNC list it always, guacd with Tight (P5 stage 1).
+
+**Decision.**
+
+1. **For a client that lists LastRect, an update with JPEG allowed and damage of more than two pieces is sent without its number.** The rectangles that are known go first; each part of the frame is cut and encoded as soon as it is looked at; the marker ends the update.
+2. Everything else is announced with its number as before: ZRLE, Raw, Tight without JPEG, and small damage, so that typing keeps its zlib stream.
+3. U-1 gets a second form (P5 instruction §4.1): 65,535 announced, and the marker written once and last. `Running::begin_open`, `add` and `close` prove it.
+4. No rule names a client: the list decides.
+
+**Consequences.** In the devcontainer the first rectangle with pixels arrives 0.6 to 1.7 ms earlier, and `video` with JPEG gains a sixth in updates a second ([measured](p5/results/last-rect.md)). On platform C, where the screen gives 60 frames a second, the first rectangle arrives about 4 ms earlier for `video`, 1.9 ms for `full` and 0.7 ms for `desktop`; `full` gets about 34 updates a second instead of about 32.5, and the others stay at the pace of the screen. Pieces of one update are cut part by part, so where the damage is in very many rectangles the limit of `MAX_STRIPS` applies to each part and not to the update. An open update is always "large", so a frame that is mostly photo, with little for Tight, begins its zlib stream anew for each piece where it went on with stream 0 before. A client that lists LastRect and does not read it as the extension says would take 65,535 for a number; none is known.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Keep the number | Nothing leaves before the whole frame is looked at |
+| Open for every update of such a client | Small updates gain nothing, and would lose the zlib stream that makes typing small |
+| Open for ZRLE and Tight without JPEG too | Their pieces are known without looking at pixels; there is nothing to wait for |
+| Guess the pieces before looking, and announce that number | A cell that turns out otherwise would need a piece more or less |
+
+## ADR-030: Moves found by comparing frames
+
+Status: Accepted (approved by the Owner on 2027-01-02).
+
+**Context.** Desktop Duplication reports no move rectangles on any GPU tested (design §7.1), also not on platform C while pages scrolled and windows were dragged, so CopyRect, which the product has and proves (F-3, F-4), is never sent. A scrolled page of text costs about 500 KB an update and `full` about 1.5 MB, and `full` gets 33 to 35 updates a second on C where the screen gives 60. Comparing the new frame with the one before finds the move; trials in the product's path brought every scrolling content to the pace of the screen with a fortieth to a twelfth of the bytes ([measured](p5/results/frame-comparison.md)).
+
+**Decision.**
+
+1. **The hub of a session looks for one move in each frame for which the source reports none**, before it applies the frame to its copy. Places marked by their own content vote for a distance, in both directions; changed cells of 64×16 pixels that equal the copy at that distance have moved; one rectangle around them is the move, and every cell in it that does not equal the copy there is damage, with the changed cells outside it. The move is used when it saves at least four cells and more than twice as many as it adds. The hub of a View looks for none.
+2. **Only what changed is read, and the finder rests.** The marks are kept row by row; of a changed row only the changed columns are read again. After three frames without a move the finder rests and tries every eighth frame. One thread.
+3. **A move is queued whatever the pending damage (F-3 changes).** The damage inside its source is added again where the move takes it. `queued_ok` loses its two clauses about the source and the damage; `frame_step` says in their place that the damage afterwards also covers, for each queued move, the damage before and the destinations of the earlier moves not queued, moved with it. F-4 (`in_sync`) stays as it is written and is proved anew. The queue keeps its limit of 16; a move beyond it becomes damage as before.
+4. **A connection that shows one output keeps a move whose source and destination lie in that output.** Today every move becomes damage there. *Made exact with the implementation:* it keeps the queued moves up to the first that does not lie in the output. A move after that one could copy pixels that the dropped move should have brought, so from there on the destinations are sent as pixels.
+5. **What is proved.** That the move and the damage given to the hub's copy and to the connections describe the frame (the premise of F-4 and F-8) rests on the comparison of the cells, which is proved except for the comparison of one row of bytes, as in ADR-028. *With the implementation* the comparison of a row is proved too: a loop over the bytes that Verus reads and that the compiler still turns into operations on many bytes at once (F-10, P5 specifications §13). The marks and the votes only propose a distance; no proof rests on them, and they are plain Rust without `unsafe`.
+6. No rule names a client: a connection gets CopyRect when it lists it, as today.
+
+**Consequences.** On C, `text`, `full` and `video` reach 57 updates a second where they had 38 to 45, 33 to 35 and 37, with 14, 40 and 397 KB an update instead of 505, 1,490 and 6,207. A connection whose requests are held back by 30 ms gets 23 KB instead of 504 for `text`, and its update ends 8 ms earlier; with the rule of today it would gain nothing. On a real screen a scrolled web page sends 5.8% of the screen instead of 22%, a dragged window 8.6% instead of 15.4%; a jump of a whole page gains nothing. Finding costs 0.2 to 1.1 ms for an update of a real screen of 1280×800, and 3.4 to 4.8 ms and the check of 1.4 to 2.2 ms for a frame of 1920×1080 that changes everywhere on C, on the thread that takes the frame; a content without moves costs under a third of that. The first rectangle with pixels of such an update arrives later than before, the whole update earlier. The hub keeps the marks of its copy and a table of 1 MB. The client shows copied pixels as it has them: with JPEG, what was sent with loss moves with its loss, as what stays in place keeps it today. The design (§7.1, §11, §14), the specifications of P1 (F-3) and of P5 change with the implementation.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it | The numbers above |
+| Vertical moves only, by columns of 64 pixels | As many pixels moved for scrolling, but 50 to 70 copies an update where 16 are queued, and a dragged window gains 1% |
+| Keep the rule of today for the queue | A connection that is behind gains nothing: 508 KB instead of 504 for `text` |
+| Find the move for each connection, between the frame it has and the frame now | No queue and no rule for it, but a frame kept for each connection and the finding done for each; not measured |
+| Fewer rows (the table of every fourth row, votes from 4 of 16) | Halves the marks and votes, but on a real screen 8 of 24 copies of a scrolled folder were lost; with all rows for small changes 1, and a dragged scrollbar still sends 28.8% of the screen instead of 21.8% |
+| AVX2, chosen when running | 5 to 15% of the marks; needs `unsafe` |
+| Two threads | 2.0 to 2.9 ms instead of 3.4 to 4.8 alone, but 3.7 to 4.4 instead of 3.8 to 5 beside the encoders, whose cores it takes |
+| The check of the cells on the GPU | 0.8 ms instead of 1.2 to 2.2 with a GPU, 9.4 ms without one; much new `unsafe` code, and the frames are on the GPU only in the helper |
+| The marks on the GPU | 2.4 to 2.6 ms to bring the keys back, more than the CPU needs for all of it; 25 ms without a GPU |

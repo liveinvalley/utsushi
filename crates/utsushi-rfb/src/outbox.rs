@@ -26,9 +26,11 @@ use utsushi_fb::rect::*;
 use utsushi_fb::tight::{MIN_PACKED, Parts};
 use vstd::prelude::*;
 
-/// The most rectangles that are encoded and not written, those in work included.
+/// The most rectangles that are encoded and not written, those in work included. More
+/// than are encoded at once: pieces differ in size, and the small ones that are done wait
+/// for a large one before them. Without room for more the threads would wait too.
 #[verus_verify]
-pub const MAX_HELD: usize = 3;
+pub const MAX_HELD: usize = 6;
 
 /// The most bytes of a rectangle with its header: the pixels of Raw (F-9), or the
 /// shape of a pointer, which is not sent if it is longer.
@@ -255,6 +257,7 @@ impl<P: Pack> Ticket<P> {
         frame: &FrameRef<'_>,
         r: Rect,
         format: &ValidPixelFormat,
+        room: &mut utsushi_fb::tight::Room,
     ) -> (done: Option<Done<P>>)
         requires
             self.wf(),
@@ -277,7 +280,7 @@ impl<P: Pack> Ticket<P> {
             Work::Tight { stream, reset, .. } => (*stream, *reset),
             _ => return None,
         };
-        let parts = utsushi_fb::tight::encode(frame, r, format, stream, reset);
+        let parts = utsushi_fb::tight::encode(frame, r, format, stream, reset, room);
         proof {
             lemma_fit(parts.head@, parts.data@, r, h, *frame, format);
         }
@@ -292,9 +295,13 @@ impl<P: Pack> Ticket<P> {
                 assert(body =~= parts.head@ + parts.data@);
                 assert(tight_data_ok(parts.data@, parts.data@.len() as int));
             }
-            return self.plain(bytes);
+            let done = self.plain(bytes);
+            room.take_back(parts.data);
+            return done;
         }
-        self.through_zlib(h, &parts, bytes, Ghost(format))
+        let done = self.through_zlib(h, &parts, bytes, Ghost(format));
+        room.take_back(parts.data);
+        done
     }
 
     /// The second half of [`Self::tight`]: a length and the data packed.
@@ -986,20 +993,22 @@ mod tests {
         let same = noise(&mut seed, 30_000);
         let mut data = vec![same.clone(), same.clone(), vec![7; MAX_ZRLE], same, vec![1]];
         data.extend([12, 1000, MAX_ZRLE, 70_000, 16 * 1024, 1, 0].map(|n| noise(&mut seed, n)));
-        for (round, three) in data.chunks(3).enumerate() {
-            let mut done: Vec<_> = three
+        // Some at a time, then as many as there is room for.
+        let rounds = data.chunks(3).chain(data.chunks(MAX_HELD));
+        for (round, some) in rounds.enumerate() {
+            let mut done: Vec<_> = some
                 .iter()
                 .map(|plain| {
                     let ticket = outbox.lend(Need::Zrle, 1).unwrap();
                     ticket.zrle(header(ENCODING_ZRLE, 2048, 64), plain).unwrap()
                 })
                 .collect();
-            assert!(three.len() < MAX_HELD || outbox.lend(Need::Nothing, 1).is_none());
-            done.rotate_left(round % three.len());
+            assert!(some.len() < MAX_HELD || outbox.lend(Need::Nothing, 1).is_none());
+            done.rotate_left(round % some.len());
             for d in done {
                 outbox.take_back(d);
             }
-            for plain in three {
+            for plain in some {
                 let bytes = outbox.first().unwrap();
                 assert!(bytes.len() <= MAX_RECTANGLE);
                 let n = u32::from_be_bytes(bytes[12..16].try_into().unwrap());
@@ -1080,6 +1089,7 @@ mod tests {
             (on(3, true), 1, false),
             (on(3, true), 40, true),
         ];
+        let mut room = utsushi_fb::tight::Room::new();
         for three in steps.chunks(3) {
             let mut done = vec![];
             let mut expected = vec![];
@@ -1095,7 +1105,11 @@ mod tests {
                 let frame = FrameRef::new(&pixels, size, side * 4).unwrap();
                 let h = header(ENCODING_TIGHT, side as u16, side as u16);
                 let ticket = ticket.unwrap();
-                done.push(ticket.tight(h, &frame, size.full(), &format).unwrap());
+                done.push(
+                    ticket
+                        .tight(h, &frame, size.full(), &format, &mut room)
+                        .unwrap(),
+                );
                 let plain: Vec<u8> = pixels.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
                 let Need::Tight { stream, .. } = need else {
                     unreachable!()
