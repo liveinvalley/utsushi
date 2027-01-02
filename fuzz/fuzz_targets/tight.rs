@@ -67,7 +67,7 @@ fuzz_target!(|data: &[u8]| {
     let damage = Rect::new(side(18), side(19), side(20), side(21));
     let Some(damage) = damage.clip(size) else { return };
     let mut covered = 0;
-    for piece in pieces(&[damage], size, None) {
+    for piece in pieces::<utsushi_fb::rows::Chunks>(&[damage], size, None) {
         let r = piece.rect;
         covered += r.w * r.h;
         let (stream, reset) = (head[15] & 3, head[15] & 4 != 0);
