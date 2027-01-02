@@ -227,7 +227,106 @@ For the generated contents in the frame of 2720×1080, where everything changes 
 
 The generated contents gave the same with the three changes in the devcontainer (`text` 11 KB, `full` 47 KB, `video` 394 KB an update at 60 updates a second, no picture that differs); they were not measured on C.
 
-Not measured: the three changes one by one; a rest that counts only frames large enough for a move; the three changes with a request held back.
+Not measured then: the three changes one by one; a rest that counts only frames large enough for a move; the three changes with a request held back. The next section has the rest.
+
+### The rest
+
+Changes (a) and (b) were then written with their proofs (F-10 as of version 1.9 of the specifications), and the rule for the rest was chosen by measurement on C on 2027-01-02. One build, made outside the repository from the branch, read the rule from a file:
+
+- **as first accepted:** a frame without a move counts, whatever its size; after three the finder rests, gives the dirty rectangles as they are, and looks at every eighth frame;
+- **counted:** the same, but a frame counts only if at least 4 cells have changed;
+- **cells:** as counted, and a resting finder gives the changed cells;
+- **no rest;**
+- **large:** a frame counts only if at least half of the cells have changed; a resting finder gives the changed cells. This is the rule of the revision, but for one point: in the trial a resting finder counted only frames with at least half of the cells under dirty rectangles towards the eighth; the product counts frames with at least 4.
+
+The same ten operations on the screen of 1280×800, Tight, the client in step (`SIZES=1 rfb-measure client --encoding tight --seconds 18 --no-draw`, the scratch client). KB of all updates of the operation; in brackets the updates with a copy and the updates over 2% of the screen:
+
+| Operation | As first accepted | Counted | Cells | No rest | Large |
+|---|---|---|---|---|---|
+| Web page, ↓ key 12 times | 475 (11/14) | 642 (6/14) | 146 (12/14) | 668 (9/16); 146 (12/14); 145 (12/14) | 639 (8/15); 144 (12/14) |
+| Web page, wheel | 1,462 (14/26) | 1,968 (13/29) | 1,324 (10/25) | 502 (24/26); 513 (24/26); 507 (24/25) | 507 (24/25); 493 (23/24) |
+| Web page, Page Down | 943 (2/8) | 1,081 (2/9) | 697 (2/7) | 668 (5/7); 683 (5/7); 658 (5/5) | 683 (5/7); 672 (5/7) |
+| Web page, scrollbar dragged | 1,524 (16/21) | 961 (17/20) | 1,017 (17/20) | 825 (14/16); 1,033 (18/21); 969 (16/19) | 958 (14/17); 973 (17/20) |
+| Web page behind two windows, wheel | 1,562 (13/27) | 1,578 (19/29) | 871 (23/25) | 674 (24/25); 771 (25/25); 714 (25/25) | 715 (25/25); 667 (24/24) |
+| Folder, wheel | 604 (17/27) | 477 (24/28) | 409 (17/26) | 313 (22/26); 353 (25/26); 326 (20/26) | 363 (25/26); 171 (8/26) |
+| Folder window dragged | 563 (0/15) | 110 (1/10) | 139 (0/10) | 134 (2/11); 202 (5/11); 191 (4/13) | 212 (5/11); 178 (4/10) |
+| Notepad, wheel | 448 (21/26) | 503 (8/26) | 302 (12/27) | 180 (23/24); 141 (22/25); 154 (24/25) | 142 (24/24); 147 (24/24) |
+| Notepad window dragged | 980 (1/17) | 901 (1/15) | 199 (1/10) | 152 (4/8); 169 (5/10); 185 (5/11) | 172 (5/10); 168 (5/12) |
+| Typing | 287 (0/39) | 286 (0/41) | 82 (0/3) | 84 (0/3); 67 (0/3); 71 (1/3) | 56 (1/3); 74 (2/3) |
+| **All ten** | **8,848** | **8,507** | **5,186** | **4,200; 4,078; 3,920** | **4,447; 3,687** |
+
+main before the finder sent 15,897 KB for the ten (above). The ↓ key gives about 145 KB or about 640, with every rule: the page was in one of two states. Without it the three runs without a rest give 3,532, 3,932 and 3,775 KB and the two of the large rule 3,808 and 3,543.
+
+A content without a move: `film`, added to the scratch `rfb-measure show`, is another cut of the photo of `video` in other colours in every frame, 1920×1080 in the frame of 2720×1080. Tight, in step; the finder's time is from a line that the trial build logged for each frame:
+
+| Rule | Finder, mean a frame | Of a frame that looks | Updates a second | Request to end |
+|---|---|---|---|---|
+| Counted | 2.5; 2.6; 2.6 ms | 20; 19; 16 ms (after a rest the marks of both frames are made anew) | 28.5; 30.6; 31.5 | 32.6; 30.2; 29.3 ms |
+| As first accepted | 2.4 | 19 | 33.3 | 28.7 |
+| No rest | 9.1; 11.0; 11.5 | 8.7; 10.6; 10.4 | 35.5; 35.2; 31.8 | 26.9; 27.8; 30.2 |
+| Cells | 2.7 | 0.24 while resting | 36.9 | 24.3 |
+| Large | 3.6; 2.8 | 0.24 while resting | 38.0; 38.2 | 24.3; 24.1 |
+
+`text`, `full` and `video`, which scroll, gave the same with every rule: 57 to 64 updates a second, 11 to 12, 46 to 48 and 362 to 389 KB an update, the update at its end after 16.3 to 16.7 ms.
+
+So the rest is worth its cost only for a content that changes nearly everywhere and does not move, and a frame that is not such a content must not count towards it. On a real screen the finder's time was small with every rule (median 0.04 to 0.43 ms a frame, 95% 0.6 to 4.5 ms); without a rest the 95% were lower, because no marks are made anew.
+
+Not found out: why the updates of `film` come faster when the resting finder gives the changed cells than when it gives the dirty rectangle, which holds the same pixels.
+
+### The revision as implemented
+
+The branch with the revision of ADR-030 (items 1 and 2) against main (39be793: the implementation as first accepted), both with the build settings of ADR-031 and ADR-032, on C on 2027-01-02. Each was installed twice, in the order main, branch, branch, main.
+
+The ten operations, as above (KB; updates with a copy and updates over 2% of the screen):
+
+| Operation | main | The revision |
+|---|---|---|
+| Web page, ↓ key 12 times | 528 (11/16); 711 (9/17) | 145 (12/14); 147 (12/14) |
+| Web page, wheel | 2,165 (19/31); 2,558 (14/32) | 507 (24/25); 695 (24/26) |
+| Web page, Page Down | 947 (6/8); 1,114 (7/9) | 680 (5/7); 696 (3/7) |
+| Web page, scrollbar dragged | 2,273 (17/25); 2,001 (21/23) | 955 (16/19); 958 (16/19) |
+| Web page behind two windows, wheel | 1,695 (27/30); 2,504 (27/35) | 766 (25/25); 721 (24/25) |
+| Folder, wheel | 920 (14/28); 840 (23/29) | 348 (25/26); 378 (26/27) |
+| Folder window dragged | 1,310 (16/25); 1,564 (4/23) | 205 (5/12); 182 (5/11) |
+| Notepad, wheel | 398 (27/30); 309 (25/27) | 150 (24/25); 152 (24/24) |
+| Notepad window dragged | 1,045 (10/21); 984 (15/20) | 183 (5/12); 187 (5/10) |
+| Typing | 385 (2/47); 412 (3/47) | 72 (0/3); 70 (1/3) |
+| **All ten** | **11,666; 12,997** | **4,011; 4,186** |
+
+The time of the hub for a frame during the ten operations (`frame` in the log): median 0.04 ms, 95% 3.7 ms, most 8.4 ms with main; median 0.35 to 0.36 ms, 95% 2.9 ms, most 8.8 ms with the revision. Over the about 950 frames of a run that is 0.8 s with either.
+
+The generated contents, 1920×1080 in the frame of 2720×1080 (`rfb-measure client --seconds 5 --no-draw`; `film` from the scratch `rfb-measure show`). Updates a second, KB an update, request to end; first and second time:
+
+| Content | | main | The revision |
+|---|---|---|---|
+| `film` | Tight | 30.9, 6,220 KB, 31.1 ms; 29.7, 6,010, 32.7 | 37.7, 6,134, 24.6; 39.0, 6,104, 24.1 |
+| | Tight with JPEG | 46.6, 1,120, 20.3; 45.1, 1,152, 21.6 | 47.4, 1,141, 20.5; 48.4, 1,123, 20.5 |
+| | Tight, held back 30 ms | 17.4, 6,221, 57.2; 17.2, 5,864, 57.5 | 18.5, 6,202, 52.1; 17.4, 5,917, 56.3 |
+| `text` | Tight | 69.8, 12, 16.2; 63.0, 14, 16.5 | 67.0, 11, 16.3; 68.6, 11, 16.0 |
+| | Tight, held back 30 ms | 29.8, 25, 33.3; 29.7, 25, 33.3 | 29.8, 25, 32.8; 29.7, 25, 32.9 |
+| `full` | Tight | 62.7, 45, 16.5; 66.3, 43, 16.3 | 67.3, 41, 16.4; 67.8, 42, 16.4 |
+| | Tight with JPEG | 61.2, 39, 16.5; 67.6, 35, 16.3 | 67.0, 34, 16.3; 67.4, 35, 16.5 |
+| | Tight, held back 30 ms | 29.7, 81, 33.3; 29.8, 83, 33.3 | 29.1, 92, 33.7; 29.1, 92, 33.8 |
+| `video` | Tight | 66.8, 350, 16.4; 65.5, 363, 16.1 | 65.2, 359, 16.5; 65.1, 361, 16.5 |
+| | Tight with JPEG | 61.6, 29, 16.5; 71.1, 26, 16.3 | 65.0, 29, 16.4; 64.1, 29, 16.5 |
+| | Tight, held back 30 ms | 24.0, 759, 41.6; 23.6, 779, 43.3 | 25.3, 709, 36.8; 26.0, 730, 35.3 |
+
+The client counts more than 60 updates a second where an update brought less than a whole frame; the time from the request to the end says that the pace is that of the screen.
+
+The time of the hub for a frame of these contents (median of the frames for which it did not have to copy its frame first):
+
+| Content | main | The revision |
+|---|---|---|
+| `text` | 6.3; 6.2 ms | 7.3; 7.3 |
+| `full` | 8.1; 8.1 | 8.8; 8.8 |
+| `video` | 9.0; 8.2 | 8.7; 9.0 |
+| `film` | 1.7; 1.6 | 1.9; 1.9 |
+
+The revision compares each changed cell with the frame before in place before it compares it at the distance, which costs up to 1 ms for a frame that changes everywhere. For `film` nearly half of the frames found the frame before still in use by an encoder and copied it first (10 to 11 ms with either build); the log of the second time with main held only 217 frames of `film`.
+
+`full` with the request held back sends 92 KB an update instead of 81 to 83; the devcontainer shows the same (95 instead of 80), and why was not looked at. The update ends at the same time.
+
+In the devcontainer (arm64, `rfb-measure serve` and `client` on one machine, Tight, 1920×1080, both builds with ADR-032): `text` 11 KB an update instead of 13, `desktop` 10 instead of 13, `full` 47 and 47, `video` 383 instead of 388, all at 60 updates a second; no picture differs from what the server drew.
 
 ## What was not measured
 

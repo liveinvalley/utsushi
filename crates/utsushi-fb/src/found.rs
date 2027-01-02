@@ -23,12 +23,15 @@ use crate::rect::{FrameSize, Rect};
 #[cfg(verus_only)]
 use crate::rect::{bottom, covered, covers, empty, in_frame, inside_frame, right};
 
-/// A move, and the damage that is left after it.
+/// What a frame has changed: a move, if one was found, and the damage after
+/// it.
 #[verus_verify]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
-    pub m: Move,
+    pub m: Option<Move>,
     pub left: Vec<Rect>,
+    /// The cells that differ from the frame before. Nothing is proved of it.
+    pub changed: usize,
 }
 
 verus! {
@@ -66,26 +69,31 @@ pub open spec fn cell_covered(left: Seq<Rect>, size: FrameSize, c: int, r: int) 
     forall|x: int, y: int| #[trigger] in_cell(c, r, x, y) && in_frame(size, x, y) ==> covered(left, x, y)
 }
 
-/// What [`check`] promises of a move and the damage left after it, for a frame
-/// `cur` that differs from `prev` only inside `dirty`: outside `left`, a pixel
-/// under the destination equals `prev` at its source, and any other pixel is
-/// in no dirty rectangle.
-pub open spec fn found_ok(prev: FrameRef, cur: FrameRef, dirty: Seq<Rect>, m: Move, left: Seq<Rect>) -> bool {
+/// Every pixel of the cell is under no dirty rectangle, or every pixel of it
+/// is as in the frame before.
+pub open spec fn cell_quiet(prev: FrameRef, cur: FrameRef, dirty: Seq<Rect>, size: FrameSize, c: int, r: int) -> bool {
+    cell_clean(dirty, size, c, r) || cell_same(prev, cur, size, 0, 0, c, r)
+}
+
+/// What [`check`] promises of a move, if it gives one, and the damage left
+/// after it: outside `left`, a pixel under the move's destination equals
+/// `prev` at its source, and any other pixel is in no dirty rectangle or
+/// equals `prev` where it is.
+pub open spec fn found_ok(prev: FrameRef, cur: FrameRef, dirty: Seq<Rect>, m: Option<Move>, left: Seq<Rect>) -> bool {
     let size = prev.size_spec();
-    &&& !empty(m.src)
-    &&& move_inside(m, size)
+    &&& m matches Some(mv) ==> !empty(mv.src) && move_inside(mv, size)
     &&& forall|i: int| 0 <= i < left.len() ==> inside_frame(#[trigger] left[i], size)
     &&& forall|x: int, y: int|
-        in_frame(size, x, y) && !#[trigger] covered(left, x, y) ==> if covers(dst(m), x, y) {
+        in_frame(size, x, y) && !#[trigger] covered(left, x, y) ==> if m is Some && covers(dst(m->0), x, y) {
             forall|c: int|
                 0 <= c < 4 ==> #[trigger] source_byte(cur, x, y, c) == source_byte(
                     prev,
-                    x - m.dst_x + m.src.x,
-                    y - m.dst_y + m.src.y,
+                    x - m->0.dst_x + m->0.src.x,
+                    y - m->0.dst_y + m->0.src.y,
                     c,
                 )
         } else {
-            !covered(dirty, x, y)
+            !covered(dirty, x, y) || moved_equal(prev, cur, size, 0, 0, x, y)
         }
 }
 
@@ -303,7 +311,8 @@ pub open spec fn within(r: Rect, size: FrameSize) -> bool {
 }
 
 /// What the first pass has written down for the cell: 0, no dirty rectangle
-/// touches it; 1, it equals the frame before at the distance.
+/// touches it or it has not changed; 1, it equals the frame before at the
+/// distance.
 pub open spec fn state_ok(
     state: Seq<u8>,
     cols: int,
@@ -317,7 +326,7 @@ pub open spec fn state_ok(
     r: int,
 ) -> bool {
     let v = state[r * cols + c];
-    &&& v == 0 ==> cell_clean(dirty, size, c, r)
+    &&& v == 0 ==> cell_quiet(prev, cur, dirty, size, c, r)
     &&& v == 1 ==> cell_same(prev, cur, size, dx, dy, c, r)
 }
 
@@ -328,7 +337,7 @@ pub open spec fn in_box(b: (int, int, int, int), c: int, r: int) -> bool {
 
 /// The cell needs nothing more: it is left as damage, or it is under the
 /// move and equals the frame before at the distance, or it is outside the
-/// move and has not changed.
+/// move and is quiet.
 pub open spec fn cell_fine(
     prev: FrameRef,
     cur: FrameRef,
@@ -344,7 +353,7 @@ pub open spec fn cell_fine(
     cell_covered(left, size, c, r) || if in_box(b, c, r) {
         cell_same(prev, cur, size, dx, dy, c, r)
     } else {
-        cell_clean(dirty, size, c, r)
+        cell_quiet(prev, cur, dirty, size, c, r)
     }
 }
 
@@ -455,168 +464,65 @@ fn leave(left: &mut Vec<Rect>, ends: &mut Vec<usize>, from: usize, to: usize, re
     }
 }
 
-/// Checks the distance `(dx, dy)`: the changed cells of `cur` that equal
-/// `prev` that far away have moved. One rectangle around them is the move.
-/// Left as damage are the cells under it that do not equal `prev` there and
-/// the changed cells outside it. `None` if fewer than 4 cells have moved, if
-/// the move would spoil half as many unchanged cells as it saves, or if its
-/// source does not lie in the frame.
-pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, dy: i32) -> (found: Option<Found>)
+/// The damage that is left when the cells of columns `c0..c1` and rows
+/// `r0..r1` are a move by `(dx, dy)`, or when there is no move (no cell is in
+/// that box): the cells under the move that do not equal the frame before at
+/// the distance, and the changed cells outside it. Also how many cells.
+#[allow(clippy::too_many_arguments)]
+fn leave_cells(
+    prev: &FrameRef<'_>,
+    cur: &FrameRef<'_>,
+    Ghost(dirty): Ghost<Seq<Rect>>,
+    size: FrameSize,
+    dx: i32,
+    dy: i32,
+    state: &[u8],
+    cols: usize,
+    rows: usize,
+    c0: usize,
+    c1: usize,
+    r0: usize,
+    r1: usize,
+) -> (out: (Vec<Rect>, usize))
+    requires
+        prev.size_spec() == size,
+        fits(size, cur.size_spec()),
+        0 < size.width,
+        0 < size.height,
+        cols == (size.width - 1) / 64 + 1,
+        rows == (size.height - 1) / 16 + 1,
+        state@.len() == rows * cols,
+        forall|cc: int, rr: int|
+            0 <= cc < cols && 0 <= rr < rows ==> #[trigger] state_ok(
+                state@,
+                cols as int,
+                *prev,
+                *cur,
+                dirty,
+                size,
+                dx as int,
+                dy as int,
+                cc,
+                rr,
+            ),
     ensures
-        found matches Some(f) ==> found_ok(*prev, *cur, dirty@, f.m, f.left@),
+        forall|k: int| 0 <= k < out.0@.len() ==> within(#[trigger] out.0@[k], size),
+        forall|cc: int, rr: int|
+            0 <= cc < cols && 0 <= rr < rows ==> #[trigger] cell_fine(
+                *prev,
+                *cur,
+                dirty,
+                size,
+                dx as int,
+                dy as int,
+                (c0 as int, c1 as int, r0 as int, r1 as int),
+                out.0@,
+                cc,
+                rr,
+            ),
 {
-    let size = prev.size();
-    let other = cur.size();
-    if size.width == 0 || size.height == 0 || other.width < size.width || other.height < size.height || (dx == 0 && dy
-        == 0) {
-        return None;
-    }
     let (w, h) = (size.width as usize, size.height as usize);
-    let cols = (w - 1) / CELL_W + 1;
-    let rows = (h - 1) / CELL_H + 1;
-
-    // The first pass: what every cell is, and the cells around the moved ones.
-    let mut state: Vec<u8> = Vec::new();
-    let mut won: usize = 0;
-    let (mut c0, mut c1, mut r0, mut r1) = (cols, 0usize, rows, 0usize);
-    let mut r: usize = 0;
-    while r < rows
-        invariant
-            prev.size_spec() == size,
-            fits(size, cur.size_spec()),
-            w == size.width,
-            h == size.height,
-            0 < w,
-            0 < h,
-            cols == (w - 1) / 64 + 1,
-            rows == (h - 1) / 16 + 1,
-            r <= rows,
-            state@.len() == r * cols,
-            won <= state@.len(),
-            c1 <= cols,
-            r1 <= rows,
-            forall|cc: int, rr: int|
-                0 <= cc < cols && 0 <= rr < r ==> #[trigger] state_ok(
-                    state@,
-                    cols as int,
-                    *prev,
-                    *cur,
-                    dirty@,
-                    size,
-                    dx as int,
-                    dy as int,
-                    cc,
-                    rr,
-                ),
-        decreases rows - r,
-    {
-        let mut c: usize = 0;
-        while c < cols
-            invariant
-                prev.size_spec() == size,
-                fits(size, cur.size_spec()),
-                w == size.width,
-                h == size.height,
-                0 < w,
-                0 < h,
-                cols == (w - 1) / 64 + 1,
-                rows == (h - 1) / 16 + 1,
-                r < rows,
-                c <= cols,
-                state@.len() == r * cols + c,
-                won <= state@.len(),
-                c1 <= cols,
-                r1 <= rows,
-                forall|cc: int, rr: int|
-                    0 <= cc < cols && 0 <= rr && (rr < r || (rr == r && cc < c)) ==> #[trigger] state_ok(
-                        state@,
-                        cols as int,
-                        *prev,
-                        *cur,
-                        dirty@,
-                        size,
-                        dx as int,
-                        dy as int,
-                        cc,
-                        rr,
-                    ),
-            decreases cols - c,
-        {
-            let v: u8 = if clean_cell(dirty, size, c, r) {
-                0
-            } else if same_cell(prev, cur, size, dx, dy, c, r) {
-                1
-            } else {
-                2
-            };
-            let ghost before = state@;
-            state.push(v);
-            if v == 1 {
-                let _ = state.len();
-                won += 1;
-                if c < c0 {
-                    c0 = c;
-                }
-                if c >= c1 {
-                    c1 = c + 1;
-                }
-                if r < r0 {
-                    r0 = r;
-                }
-                if r >= r1 {
-                    r1 = r + 1;
-                }
-            }
-            proof {
-                assert forall|cc: int, rr: int|
-                    0 <= cc < cols && 0 <= rr && (rr < r || (rr == r && cc < c + 1)) implies #[trigger] state_ok(
-                    state@,
-                    cols as int,
-                    *prev,
-                    *cur,
-                    dirty@,
-                    size,
-                    dx as int,
-                    dy as int,
-                    cc,
-                    rr,
-                ) by {
-                    if rr == r && cc == c {
-                    } else {
-                        lemma_cell_index(cols as int, cc, rr, c as int, r as int);
-                        assert(state_ok(before, cols as int, *prev, *cur, dirty@, size, dx as int, dy as int, cc, rr));
-                    }
-                }
-            }
-            c += 1;
-        }
-        proof {
-            assert(r * cols + cols == (r + 1) * cols) by (nonlinear_arith);
-        }
-        r += 1;
-    }
-    if won < 4 || c0 >= c1 || r0 >= r1 {
-        return None;
-    }
-    // The move: the cells of columns c0..c1 and rows r0..r1, from the same
-    // rectangle at the distance.
-    let x0 = c0 * CELL_W;
-    let x1 = if c1 < cols { c1 * CELL_W } else { w };
-    let y0 = r0 * CELL_H;
-    let y1 = if r1 < rows { r1 * CELL_H } else { h };
-    let from_x = x0 as i64 + dx as i64;
-    let from_y = y0 as i64 + dy as i64;
-    if from_x < 0 || from_y < 0 || from_x + (x1 - x0) as i64 > w as i64 || from_y + (y1 - y0) as i64 > h as i64 {
-        return None;
-    }
-    let m = Move {
-        src: Rect::new(from_x as u32, from_y as u32, (x1 - x0) as u32, (y1 - y0) as u32),
-        dst_x: x0 as u32,
-        dst_y: y0 as u32,
-    };
     let ghost b = (c0 as int, c1 as int, r0 as int, r1 as int);
-
-    // The second pass: what is left as damage.
     let mut left: Vec<Rect> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
     let mut above: usize = 0;
@@ -646,7 +552,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                     cols as int,
                     *prev,
                     *cur,
-                    dirty@,
+                    dirty,
                     size,
                     dx as int,
                     dy as int,
@@ -658,7 +564,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                 0 <= cc < cols && 0 <= rr < r ==> #[trigger] cell_fine(
                     *prev,
                     *cur,
-                    dirty@,
+                    dirty,
                     size,
                     dx as int,
                     dy as int,
@@ -703,7 +609,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                         cols as int,
                         *prev,
                         *cur,
-                        dirty@,
+                        dirty,
                         size,
                         dx as int,
                         dy as int,
@@ -716,12 +622,12 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                         c
                     } else {
                         run
-                    }))) ==> #[trigger] cell_fine(*prev, *cur, dirty@, size, dx as int, dy as int, b, left@, cc, rr),
+                    }))) ==> #[trigger] cell_fine(*prev, *cur, dirty, size, dx as int, dy as int, b, left@, cc, rr),
             decreases cols - c,
         {
             proof {
                 lemma_cell_index(cols as int, c as int, r as int, 0, rows as int);
-                assert(state_ok(state@, cols as int, *prev, *cur, dirty@, size, dx as int, dy as int, c as int, r as int));
+                assert(state_ok(state@, cols as int, *prev, *cur, dirty, size, dx as int, dy as int, c as int, r as int));
             }
             let v = state[i];
             let under = c0 <= c && c < c1 && r0 <= r && r < r1;
@@ -731,12 +637,12 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                 false
             } else if v == 2 {
                 true
-            } else if same_cell(prev, cur, size, dx, dy, c, r) {
-                false
             } else {
-                lost += 1;
-                true
+                !same_cell(prev, cur, size, dx, dy, c, r)
             };
+            if bad {
+                lost += 1;
+            }
             if bad {
                 if run == cols {
                     run = c;
@@ -752,7 +658,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                             0 <= cc < cols && 0 <= rr && (rr < r || (rr == r && cc < c)) implies #[trigger] cell_fine(
                             *prev,
                             *cur,
-                            dirty@,
+                            dirty,
                             size,
                             dx as int,
                             dy as int,
@@ -771,7 +677,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                                     assert(covers(rect, px, py));
                                 }
                             } else {
-                                lemma_fine_grows(*prev, *cur, dirty@, size, dx as int, dy as int, b, before, left@, cc, rr);
+                                lemma_fine_grows(*prev, *cur, dirty, size, dx as int, dy as int, b, before, left@, cc, rr);
                             }
                         }
                     }
@@ -790,7 +696,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                 assert forall|cc: int, rr: int| 0 <= cc < cols && 0 <= rr < r + 1 implies #[trigger] cell_fine(
                     *prev,
                     *cur,
-                    dirty@,
+                    dirty,
                     size,
                     dx as int,
                     dy as int,
@@ -805,7 +711,7 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
                             assert(covers(rect, px, py));
                         }
                     } else {
-                        lemma_fine_grows(*prev, *cur, dirty@, size, dx as int, dy as int, b, before, left@, cc, rr);
+                        lemma_fine_grows(*prev, *cur, dirty, size, dx as int, dy as int, b, before, left@, cc, rr);
                     }
                 }
             }
@@ -816,40 +722,358 @@ pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], dx: i32, d
         above = row_ends;
         r += 1;
     }
-    if lost > (won - 1) / 2 {
+    (left, lost)
+}
+
+/// The parts of the rectangles `cells` under the rectangles `dirty`.
+fn under(cells: &[Rect], dirty: &[Rect], Ghost(size): Ghost<FrameSize>) -> (out: Vec<Rect>)
+    requires
+        forall|k: int| 0 <= k < cells@.len() ==> within(#[trigger] cells@[k], size),
+    ensures
+        forall|k: int| 0 <= k < out@.len() ==> within(#[trigger] out@[k], size),
+        forall|x: int, y: int| covered(cells@, x, y) && covered(dirty@, x, y) ==> #[trigger] covered(out@, x, y),
+        forall|x: int, y: int| #[trigger] covered(out@, x, y) ==> covered(cells@, x, y),
+{
+    let mut out: Vec<Rect> = Vec::new();
+    let mut i = 0;
+    while i < cells.len()
+        invariant
+            i <= cells@.len(),
+            forall|k: int| 0 <= k < cells@.len() ==> within(#[trigger] cells@[k], size),
+            forall|k: int| 0 <= k < out@.len() ==> within(#[trigger] out@[k], size),
+            forall|a: int, b: int, x: int, y: int|
+                0 <= a < i && 0 <= b < dirty@.len() && #[trigger] covers(cells@[a], x, y) && #[trigger] covers(dirty@[b], x, y)
+                    ==> covered(out@, x, y),
+            forall|x: int, y: int| #[trigger] covered(out@, x, y) ==> covered(cells@, x, y),
+        decreases cells@.len() - i,
+    {
+        let cell = cells[i];
+        let mut j = 0;
+        while j < dirty.len()
+            invariant
+                i < cells@.len(),
+                cell == cells@[i as int],
+                j <= dirty@.len(),
+                forall|k: int| 0 <= k < cells@.len() ==> within(#[trigger] cells@[k], size),
+                forall|k: int| 0 <= k < out@.len() ==> within(#[trigger] out@[k], size),
+                forall|a: int, b: int, x: int, y: int|
+                    0 <= a < i && 0 <= b < dirty@.len() && #[trigger] covers(cells@[a], x, y) && #[trigger] covers(dirty@[b], x, y)
+                        ==> covered(out@, x, y),
+                forall|b: int, x: int, y: int|
+                    0 <= b < j && covers(cell, x, y) && #[trigger] covers(dirty@[b], x, y) ==> covered(out@, x, y),
+                forall|x: int, y: int| #[trigger] covered(out@, x, y) ==> covered(cells@, x, y),
+            decreases dirty@.len() - j,
+        {
+            let common = cell.intersect(&dirty[j]);
+            if let Some(part) = common {
+                let ghost before = out@;
+                out.push(part);
+                proof {
+                    assert(within(cell, size));
+                    assert forall|x: int, y: int| covered(before, x, y) implies covered(out@, x, y) by {
+                        let k = choose|k: int| 0 <= k < before.len() && covers(before[k], x, y);
+                        assert(covers(out@[k], x, y));
+                    }
+                    assert forall|x: int, y: int| covers(cell, x, y) && covers(dirty@[j as int], x, y) implies covered(out@, x, y) by {
+                        assert(covers(part, x, y));
+                        assert(covers(out@[before.len() as int], x, y));
+                    }
+                    assert forall|x: int, y: int| #[trigger] covered(out@, x, y) implies covered(cells@, x, y) by {
+                        let k = choose|k: int| 0 <= k < out@.len() && covers(out@[k], x, y);
+                        if k < before.len() {
+                            assert(covers(before[k], x, y));
+                            assert(covered(before, x, y));
+                        } else {
+                            assert(covers(part, x, y));
+                            assert(covers(cells@[i as int], x, y));
+                        }
+                    }
+                }
+            } else {
+                proof {
+                    assert forall|x: int, y: int| covers(cell, x, y) && covers(dirty@[j as int], x, y) implies false by {}
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    proof {
+        assert forall|x: int, y: int| covered(cells@, x, y) && covered(dirty@, x, y) implies #[trigger] covered(out@, x, y) by {
+            let a = choose|a: int| 0 <= a < cells@.len() && covers(cells@[a], x, y);
+            let b = choose|b: int| 0 <= b < dirty@.len() && covers(dirty@[b], x, y);
+            assert(covers(cells@[a], x, y) && covers(dirty@[b], x, y));
+        }
+    }
+    out
+}
+
+/// The cells are fine for the move, or without one: that is `found_ok`.
+proof fn lemma_fine_is_found(
+    prev: FrameRef,
+    cur: FrameRef,
+    dirty: Seq<Rect>,
+    dx: int,
+    dy: int,
+    b: (int, int, int, int),
+    cols: int,
+    rows: int,
+    m: Option<Move>,
+    left: Seq<Rect>,
+)
+    requires
+        0 < prev.size_spec().width,
+        0 < prev.size_spec().height,
+        cols == (prev.size_spec().width - 1) / 64 + 1,
+        rows == (prev.size_spec().height - 1) / 16 + 1,
+        forall|k: int| 0 <= k < left.len() ==> within(#[trigger] left[k], prev.size_spec()),
+        forall|cc: int, rr: int|
+            0 <= cc < cols && 0 <= rr < rows ==> #[trigger] cell_fine(prev, cur, dirty, prev.size_spec(), dx, dy, b, left, cc, rr),
+        m is None ==> b == (0int, 0int, 0int, 0int),
+        m matches Some(mv) ==> {
+            &&& 0 <= b.0 < b.1 <= cols
+            &&& 0 <= b.2 < b.3 <= rows
+            &&& mv.dst_x == b.0 * 64
+            &&& mv.dst_y == b.2 * 16
+            &&& mv.src.x == mv.dst_x + dx
+            &&& mv.src.y == mv.dst_y + dy
+            &&& mv.dst_x + mv.src.w == (if b.1 < cols { b.1 * 64 } else { prev.size_spec().width as int })
+            &&& mv.dst_y + mv.src.h == (if b.3 < rows { b.3 * 16 } else { prev.size_spec().height as int })
+            &&& !empty(mv.src)
+            &&& move_inside(mv, prev.size_spec())
+        },
+    ensures
+        found_ok(prev, cur, dirty, m, left),
+{
+    let size = prev.size_spec();
+    assert forall|k: int| 0 <= k < left.len() implies inside_frame(#[trigger] left[k], size) by {
+        assert(within(left[k], size));
+    }
+    assert forall|x: int, y: int| in_frame(size, x, y) && !#[trigger] covered(left, x, y) implies if m is Some && covers(
+        dst(m->0),
+        x,
+        y,
+    ) {
+        forall|k: int|
+            0 <= k < 4 ==> #[trigger] source_byte(cur, x, y, k) == source_byte(
+                prev,
+                x - m->0.dst_x + m->0.src.x,
+                y - m->0.dst_y + m->0.src.y,
+                k,
+            )
+    } else {
+        !covered(dirty, x, y) || moved_equal(prev, cur, size, 0, 0, x, y)
+    } by {
+        let (cc, rr) = (x / 64, y / 16);
+        assert(in_cell(cc, rr, x, y));
+        assert(cell_fine(prev, cur, dirty, size, dx, dy, b, left, cc, rr));
+        if m is Some && covers(dst(m->0), x, y) {
+            assert(in_box(b, cc, rr));
+            assert(moved_equal(prev, cur, size, dx, dy, x, y));
+        } else {
+            assert(!in_box(b, cc, rr));
+        }
+    }
+}
+
+/// What the frame `cur` has changed against `prev`, of which it differs only
+/// under `dirty`. A cell under a dirty rectangle that differs from `prev` has
+/// changed. With a distance: the changed cells that equal `prev` that far
+/// away have moved, and one rectangle around them is the move; the damage
+/// left is then every cell under it that does not equal `prev` there and the
+/// changed cells outside it. The move is given if at least 4 cells have
+/// moved, its source lies in the frame, and fewer cells are left than have
+/// changed. Without a move the damage is the changed cells. `None` if the
+/// frames do not fit.
+pub fn check(prev: &FrameRef<'_>, cur: &FrameRef<'_>, dirty: &[Rect], distance: Option<(i32, i32)>) -> (found: Option<Found>)
+    ensures
+        found matches Some(f) ==> found_ok(*prev, *cur, dirty@, f.m, f.left@),
+{
+    let size = prev.size();
+    let other = cur.size();
+    if size.width == 0 || size.height == 0 || other.width < size.width || other.height < size.height {
         return None;
     }
+    let (dx, dy) = distance.unwrap_or((0, 0));
+    let moving = dx != 0 || dy != 0;
+    let (w, h) = (size.width as usize, size.height as usize);
+    let cols = (w - 1) / CELL_W + 1;
+    let rows = (h - 1) / CELL_H + 1;
+
+    // The first pass: what every cell is, and the cells around the moved ones.
+    let mut state: Vec<u8> = Vec::new();
+    let mut won: usize = 0;
+    let mut changed: usize = 0;
+    let (mut c0, mut c1, mut r0, mut r1) = (cols, 0usize, rows, 0usize);
+    let mut r: usize = 0;
+    while r < rows
+        invariant
+            prev.size_spec() == size,
+            fits(size, cur.size_spec()),
+            w == size.width,
+            h == size.height,
+            0 < w,
+            0 < h,
+            cols == (w - 1) / 64 + 1,
+            rows == (h - 1) / 16 + 1,
+            r <= rows,
+            state@.len() == r * cols,
+            won <= state@.len(),
+            changed <= state@.len(),
+            c1 <= cols,
+            r1 <= rows,
+            forall|cc: int, rr: int|
+                0 <= cc < cols && 0 <= rr < r ==> #[trigger] state_ok(
+                    state@,
+                    cols as int,
+                    *prev,
+                    *cur,
+                    dirty@,
+                    size,
+                    dx as int,
+                    dy as int,
+                    cc,
+                    rr,
+                ),
+        decreases rows - r,
+    {
+        let mut c: usize = 0;
+        while c < cols
+            invariant
+                prev.size_spec() == size,
+                fits(size, cur.size_spec()),
+                w == size.width,
+                h == size.height,
+                0 < w,
+                0 < h,
+                cols == (w - 1) / 64 + 1,
+                rows == (h - 1) / 16 + 1,
+                r < rows,
+                c <= cols,
+                state@.len() == r * cols + c,
+                won <= state@.len(),
+                changed <= state@.len(),
+                c1 <= cols,
+                r1 <= rows,
+                forall|cc: int, rr: int|
+                    0 <= cc < cols && 0 <= rr && (rr < r || (rr == r && cc < c)) ==> #[trigger] state_ok(
+                        state@,
+                        cols as int,
+                        *prev,
+                        *cur,
+                        dirty@,
+                        size,
+                        dx as int,
+                        dy as int,
+                        cc,
+                        rr,
+                    ),
+            decreases cols - c,
+        {
+            let v: u8 = if clean_cell(dirty, size, c, r) || same_cell(prev, cur, size, 0, 0, c, r) {
+                0
+            } else if moving && same_cell(prev, cur, size, dx, dy, c, r) {
+                1
+            } else {
+                2
+            };
+            let ghost before = state@;
+            state.push(v);
+            if v != 0 {
+                let _ = state.len();
+                changed += 1;
+            }
+            if v == 1 {
+                let _ = state.len();
+                won += 1;
+                if c < c0 {
+                    c0 = c;
+                }
+                if c >= c1 {
+                    c1 = c + 1;
+                }
+                if r < r0 {
+                    r0 = r;
+                }
+                if r >= r1 {
+                    r1 = r + 1;
+                }
+            }
+            proof {
+                assert forall|cc: int, rr: int|
+                    0 <= cc < cols && 0 <= rr && (rr < r || (rr == r && cc < c + 1)) implies #[trigger] state_ok(
+                    state@,
+                    cols as int,
+                    *prev,
+                    *cur,
+                    dirty@,
+                    size,
+                    dx as int,
+                    dy as int,
+                    cc,
+                    rr,
+                ) by {
+                    if rr == r && cc == c {
+                    } else {
+                        lemma_cell_index(cols as int, cc, rr, c as int, r as int);
+                        assert(state_ok(before, cols as int, *prev, *cur, dirty@, size, dx as int, dy as int, cc, rr));
+                    }
+                }
+            }
+            c += 1;
+        }
+        proof {
+            assert(r * cols + cols == (r + 1) * cols) by (nonlinear_arith);
+        }
+        r += 1;
+    }
+    if moving && won >= 4 && c0 < c1 && r0 < r1 {
+        // The move: the cells of columns c0..c1 and rows r0..r1, from the
+        // same rectangle at the distance.
+        let x0 = c0 * CELL_W;
+        let x1 = if c1 < cols { c1 * CELL_W } else { w };
+        let y0 = r0 * CELL_H;
+        let y1 = if r1 < rows { r1 * CELL_H } else { h };
+        let from_x = x0 as i64 + dx as i64;
+        let from_y = y0 as i64 + dy as i64;
+        if from_x >= 0 && from_y >= 0 && from_x + (x1 - x0) as i64 <= w as i64 && from_y + (y1 - y0) as i64 <= h as i64 {
+            let (left, cells) = leave_cells(prev, cur, Ghost(dirty@), size, dx, dy, &state, cols, rows, c0, c1, r0, r1);
+            if cells < changed {
+                let m = Move {
+                    src: Rect::new(from_x as u32, from_y as u32, (x1 - x0) as u32, (y1 - y0) as u32),
+                    dst_x: x0 as u32,
+                    dst_y: y0 as u32,
+                };
+                proof {
+                    lemma_fine_is_found(
+                        *prev,
+                        *cur,
+                        dirty@,
+                        dx as int,
+                        dy as int,
+                        (c0 as int, c1 as int, r0 as int, r1 as int),
+                        cols as int,
+                        rows as int,
+                        Some(m),
+                        left@,
+                    );
+                }
+                return Some(Found { m: Some(m), left, changed });
+            }
+        }
+    }
+    let (cells, _) = leave_cells(prev, cur, Ghost(dirty@), size, dx, dy, &state, cols, rows, 0, 0, 0, 0);
+    proof {
+        lemma_fine_is_found(*prev, *cur, dirty@, dx as int, dy as int, (0int, 0int, 0int, 0int), cols as int, rows as int, None, cells@);
+    }
+    // Without a move the damage does not leave the dirty rectangles.
+    let left = under(&cells, dirty, Ghost(size));
     proof {
         assert forall|k: int| 0 <= k < left@.len() implies inside_frame(#[trigger] left@[k], size) by {
             assert(within(left@[k], size));
         }
-        assert forall|x: int, y: int| in_frame(size, x, y) && !#[trigger] covered(left@, x, y) implies if covers(
-            dst(m),
-            x,
-            y,
-        ) {
-            forall|k: int|
-                0 <= k < 4 ==> #[trigger] source_byte(*cur, x, y, k) == source_byte(
-                    *prev,
-                    x - m.dst_x + m.src.x,
-                    y - m.dst_y + m.src.y,
-                    k,
-                )
-        } else {
-            !covered(dirty@, x, y)
-        } by {
-            let (cc, rr) = (x / 64, y / 16);
-            assert(in_cell(cc, rr, x, y));
-            assert(cell_fine(*prev, *cur, dirty@, size, dx as int, dy as int, b, left@, cc, rr));
-            if covers(dst(m), x, y) {
-                assert(in_box(b, cc, rr));
-                assert(moved_equal(*prev, *cur, size, dx as int, dy as int, x, y));
-            } else {
-                assert(!in_box(b, cc, rr));
-            }
-        }
     }
-    Some(Found { m, left })
+    Some(Found { m: None, left, changed })
 }
 
 /// One colour plane of a frame as the pixels of F-3 and F-4.
@@ -857,9 +1081,17 @@ pub open spec fn frame_plane(frame: FrameRef, c: int) -> crate::damage::Pixels {
     |x: int, y: int| source_byte(frame, x, y, c)
 }
 
-/// F-4's premise for a found move: if `cur` differs from `prev` only under
+/// The moves of what was found: one or none.
+pub open spec fn found_moves(m: Option<Move>) -> Seq<Move> {
+    match m {
+        Some(mv) => seq![mv],
+        None => Seq::empty(),
+    }
+}
+
+/// F-4's premise for what was found: if `cur` differs from `prev` only under
 /// `dirty`, then it differs from `prev` after the move only under `left`.
-pub proof fn lemma_found_is_an_event(prev: FrameRef, cur: FrameRef, dirty: Seq<Rect>, m: Move, left: Seq<Rect>, c: int)
+pub proof fn lemma_found_is_an_event(prev: FrameRef, cur: FrameRef, dirty: Seq<Rect>, m: Option<Move>, left: Seq<Rect>, c: int)
     requires
         0 <= c < 4,
         found_ok(prev, cur, dirty, m, left),
@@ -867,7 +1099,7 @@ pub proof fn lemma_found_is_an_event(prev: FrameRef, cur: FrameRef, dirty: Seq<R
     ensures
         crate::damage::changed_only_in(
             frame_plane(cur, c),
-            crate::damage::apply_moves(frame_plane(prev, c), seq![m]),
+            crate::damage::apply_moves(frame_plane(prev, c), found_moves(m)),
             left,
             prev.size_spec(),
         ),
@@ -875,20 +1107,28 @@ pub proof fn lemma_found_is_an_event(prev: FrameRef, cur: FrameRef, dirty: Seq<R
     let size = prev.size_spec();
     let before = frame_plane(prev, c);
     let after = frame_plane(cur, c);
-    let one = seq![m];
-    assert(one.drop_last() =~= Seq::<Move>::empty());
-    assert(one.last() == m);
-    assert(crate::damage::apply_moves(before, one.drop_last()) == before);
-    let moved = crate::damage::apply_moves(before, one);
-    assert(moved == crate::damage::move_pixels(before, m));
+    let moves = found_moves(m);
+    let moved = crate::damage::apply_moves(before, moves);
+    if m is Some {
+        assert(moves.drop_last() =~= Seq::<Move>::empty());
+        assert(moves.last() == m->0);
+        assert(crate::damage::apply_moves(before, moves.drop_last()) == before);
+        assert(moved == crate::damage::move_pixels(before, m->0));
+    } else {
+        assert(moved == before);
+    }
     assert forall|x: int, y: int| in_frame(size, x, y) && !covered(left, x, y) implies #[trigger] after(x, y) == moved(
         x,
         y,
     ) by {
-        if covers(dst(m), x, y) {
-            assert(source_byte(cur, x, y, c) == source_byte(prev, x - m.dst_x + m.src.x, y - m.dst_y + m.src.y, c));
+        if m is Some && covers(dst(m->0), x, y) {
+            let mv = m->0;
+            assert(source_byte(cur, x, y, c) == source_byte(prev, x - mv.dst_x + mv.src.x, y - mv.dst_y + mv.src.y, c));
         } else {
-            assert(!covered(dirty, x, y));
+            if covered(dirty, x, y) {
+                assert(moved_equal(prev, cur, size, 0, 0, x, y));
+                assert(source_byte(cur, x, y, c) == source_byte(prev, x + 0, y + 0, c));
+            }
             assert(after(x, y) == before(x, y));
         }
     }
