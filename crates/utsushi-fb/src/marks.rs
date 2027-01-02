@@ -25,12 +25,12 @@ const LIMIT: u32 = 1 << 26;
 /// The places of the table of the marks of the frame before.
 const SLOTS: usize = 1 << 17;
 
-/// A move has at least this many cells, and a frame in which fewer have
-/// changed is not one without a move.
+/// A move has at least this many cells, and a frame with fewer under its dirty
+/// rectangles is not one that a resting finder counts.
 const MOVED: usize = 4;
 
-/// After this many frames without a move, and none with one between them,
-/// the finder rests.
+/// After this many frames in which at least half of the cells have changed and
+/// nothing has moved, and none with a move between them, the finder rests.
 const MISSES: u32 = 3;
 
 /// While it rests, the finder looks at one frame in this many.
@@ -95,6 +95,12 @@ fn marks_of(row: &[u8], base: usize, values: &mut [u32], keys: &mut [u32], out: 
 fn row_of<'a>(frame: &FrameRef<'a>, w: usize, y: usize) -> &'a [u8] {
     let start = y * frame.stride();
     &frame.pixels()[start..start + 4 * w]
+}
+
+/// Half of the cells of the frame, rounded down.
+fn most_of(frame: &FrameRef<'_>) -> usize {
+    let (w, h) = (frame.size().width as usize, frame.size().height as usize);
+    w.div_ceil(CELL_W) * h.div_ceil(CELL_H) / 2
 }
 
 /// The cells under the dirty rectangles; one under two of them counts twice.
@@ -212,7 +218,8 @@ impl Finder {
     /// What `cur`, the new frame, has changed against `prev`, the frame
     /// before, of which it differs only inside `dirty`: one move if there is
     /// one worth it, and the damage after it ([`crate::found::found_ok`]).
-    /// `None` if the finder rests or the frames do not fit: then `dirty` stands.
+    /// A finder that rests gives the changed cells and looks for no move.
+    /// `None` if the frames do not fit: then `dirty` stands.
     ///
     /// The frame before must be the new frame of the call before, or
     /// [`Finder::forget`] must have been called.
@@ -225,20 +232,21 @@ impl Finder {
         if self.misses >= MISSES {
             self.forget();
             // A frame too small for a move is not one that the finder waits for.
-            if cells_under(prev, dirty) < MOVED {
-                return None;
+            let waits = cells_under(prev, dirty) >= MOVED;
+            if waits {
+                self.rested += 1;
             }
-            self.rested += 1;
-            if self.rested < EVERY {
-                return None;
+            if !waits || self.rested < EVERY {
+                // Resting: no marks and no move, only what has changed.
+                return check(prev, cur, dirty, None);
             }
         }
         self.rested = 0;
         let found = self.look(prev, cur, dirty)?;
         if found.m.is_some() {
             self.misses = 0;
-        } else if found.changed >= MOVED {
-            // Enough has changed for a move, and there was none.
+        } else if found.changed >= most_of(prev) {
+            // Most of the frame has changed, and nothing of it has moved.
             self.misses = self.misses.saturating_add(1);
         }
         Some(found)
@@ -532,17 +540,43 @@ mod tests {
         }
     }
 
+    fn tiny_at(x: u32, y: u32) -> [Rect; 1] {
+        [Rect::new(x, y, 1, 1)]
+    }
+
     #[test]
     fn the_finder_rests_and_looks_again() {
         let mut finder = Finder::new();
         let dirty = [Rect::new(0, 0, W as u32, H as u32)];
+        let tiny = [Rect::new(0, 0, 8, 8)];
+        let less = [Rect::new(0, 0, W as u32, H as u32 / 4)];
         let mut before = noise(8);
+        // Frames in which less than half has changed do not make it rest,
+        // however many there are.
+        for step in 0..4 * MISSES {
+            let mut after = before.clone();
+            let other = noise(150 + step);
+            after[..4 * W * (H / 4)].copy_from_slice(&other[..4 * W * (H / 4)]);
+            let found = finder
+                .find(&frame(&before), &frame(&after), &less)
+                .expect("looked");
+            assert_eq!(found.m, None);
+            before = after;
+        }
+        let m = Move {
+            src: Rect::new(0, 32, W as u32, H as u32 - 32),
+            dst_x: 0,
+            dst_y: 0,
+        };
+        let after = scrolled(&before, m, 190);
+        let found = finder.find(&frame(&before), &frame(&after), &dirty);
+        assert!(found.is_some_and(|found| found.m.is_some()));
+        before = after;
         for step in 0..MISSES {
             // A frame with a small change between them does not count, and
             // neither does it make the finder start anew.
             let mut small = before.clone();
             small[0] ^= 1;
-            let tiny = [Rect::new(0, 0, 8, 8)];
             let found = finder
                 .find(&frame(&before), &frame(&small), &tiny)
                 .expect("looked");
@@ -554,11 +588,15 @@ mod tests {
             assert_eq!(found.m, None);
             before = after;
         }
-        // While it rests, a small frame is not one of the frames it counts.
+        // While it rests, a small frame is not one of the frames it counts,
+        // and the damage is still only what has changed.
         let mut small = before.clone();
-        small[0] ^= 1;
-        let tiny = [Rect::new(0, 0, 8, 8)];
-        assert_eq!(finder.find(&frame(&before), &frame(&small), &tiny), None);
+        small[4 * (100 * W + 300)] ^= 1;
+        let found = finder
+            .find(&frame(&before), &frame(&small), &tiny_at(300, 100))
+            .expect("the changed cells");
+        assert_eq!((found.m, found.changed), (None, 1));
+        assert_eq!(found.left, vec![Rect::new(300, 100, 1, 1)]);
         before = small;
         // It rests: a scroll is not found before the frame it looks at again.
         let m = Move {
@@ -569,14 +607,15 @@ mod tests {
         let mut found_at = None;
         for step in 1..=2 * EVERY {
             let after = scrolled(&before, m, 300 + step);
-            if let Some(found) = finder.find(&frame(&before), &frame(&after), &dirty) {
-                assert!(found.m.is_some());
-                assert_eq!(client(&before, &after, &found), after);
+            let found = finder
+                .find(&frame(&before), &frame(&after), &dirty)
+                .expect("a move or the changed cells");
+            assert_eq!(client(&before, &after, &found), after);
+            before = after;
+            if found.m.is_some() {
                 found_at = Some(step);
-                before = after;
                 break;
             }
-            before = after;
         }
         assert_eq!(found_at, Some(EVERY));
         // And it does not rest any more.
