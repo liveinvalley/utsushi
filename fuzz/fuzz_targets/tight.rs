@@ -67,11 +67,13 @@ fuzz_target!(|data: &[u8]| {
     let damage = Rect::new(side(18), side(19), side(20), side(21));
     let Some(damage) = damage.clip(size) else { return };
     let mut covered = 0;
+    // One room for all the pieces, as a thread of the product keeps one.
+    let mut room = utsushi_fb::tight::Room::new();
     for piece in pieces::<utsushi_fb::rows::Chunks>(&[damage], size, None) {
         let r = piece.rect;
         covered += r.w * r.h;
         let (stream, reset) = (head[15] & 3, head[15] & 4 != 0);
-        let parts = encode(&frame, r, &valid, stream, reset);
+        let parts = encode(&frame, r, &valid, stream, reset, &mut room);
         assert!(parts.data.len() <= MAX_TIGHT);
         let control = parts.head[0];
         if control != 0x80 {

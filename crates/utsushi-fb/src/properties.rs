@@ -708,7 +708,14 @@ proptest! {
         }
         let frame = FrameRef::new(&pixels, size, stride).expect("complete");
         let r = Rect::new(x, y, w, h);
-        let parts = tight::encode(&frame, r, &valid, stream, reset);
+        // The room has been used, as it is between two rectangles of a connection: what
+        // is left in it must not show.
+        let mut room = tight::Room::new();
+        let before = tight::encode(&frame, Rect::new(0, 0, 1, 1), &valid, (stream + 1) % 4, !reset, &mut room);
+        room.take_back(before.data);
+        let other = tight::encode(&frame, r, &valid, (stream + 1) % 4, !reset, &mut room);
+        room.take_back(other.data);
+        let parts = tight::encode(&frame, r, &valid, stream, reset, &mut room);
         let (mut expected, mut as_in_the_frame) = (Vec::new(), Vec::new());
         for py in y..y + h {
             for px in x..x + w {

@@ -14,6 +14,7 @@
 //! before its damage is cut ([`Uncut::open`]): what is looked at is cut and encoded
 //! while threads look at the rest (P5 specifications §4.2).
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +31,7 @@ use utsushi_fb::pieces::{CELL, MAX_PIECE_WIDTH, pictures, pieces_with};
 use utsushi_fb::pixel::ValidPixelFormat;
 use utsushi_fb::rect::Rect;
 use utsushi_fb::rows::Chunks;
+use utsushi_fb::tight::Room;
 use utsushi_fb::zrle;
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::jpeg::Pictures;
@@ -607,6 +609,12 @@ impl Sending {
     }
 }
 
+thread_local! {
+    /// What Tight works in. The threads that encode are few and go on from one
+    /// rectangle to the next, so each keeps its own.
+    static ROOM: RefCell<Room> = RefCell::new(Room::new());
+}
+
 /// One rectangle of pixels. `None`: it cannot be written, so the connection has to end.
 fn encode(
     ticket: Ticket<Deflate>,
@@ -623,11 +631,13 @@ fn encode(
             zrle::encode(&frame, *r, format, &mut plain);
             ticket.zrle(header, &plain)
         }
-        Body::Tight(r, _) => ticket.tight(header, &frame, *r, format),
+        Body::Tight(r, _) => {
+            ROOM.with_borrow_mut(|room| ticket.tight(header, &frame, *r, format, room))
+        }
         Body::Jpeg(r, _, quality) => {
             match jpeg_rectangle(header, &frame, *r, *quality, &mut Pictures) {
                 Some(bytes) => ticket.plain(bytes),
-                None => ticket.tight(header, &frame, *r, format),
+                None => ROOM.with_borrow_mut(|room| ticket.tight(header, &frame, *r, format, room)),
             }
         }
         Body::Bare | Body::Cursor(_) | Body::Copy(..) => None,

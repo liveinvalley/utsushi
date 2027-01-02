@@ -382,26 +382,59 @@ impl Cut {
             }
         } else if self.len == 3 {
             let (a, b, c) = if self.big_endian { (low + 2, low + 1, low) } else { (low, low + 1, low + 2) };
-            while k < values.len()
-                invariant
-                    self.wf(),
-                    self.len == 3,
-                    low == self.low,
-                    k <= values@.len(),
-                    a as int == (if self.big_endian { low + 2 } else { low as int }),
-                    b as int == (if self.big_endian { low + 1 } else { low + 1 }),
-                    c as int == (if self.big_endian { low as int } else { low + 2 }),
-                    self.written(before, out@, values@, k as int),
-                decreases values@.len() - k,
-            {
-                let v = values[k];
-                let ghost had = out@;
-                out.extend_from_slice([byte_of(v, a), byte_of(v, b), byte_of(v, c)].as_slice());
+            let (base, n) = (out.len(), values.len());
+            if n <= (usize::MAX - base) / 3 {
+                // Room for all of them, and then written in one loop ([`store3`]).
+                out.resize(base + 3 * n, 0);
+                let ghost made = out@;
+                let all = out.as_mut_slice();
+                let room = &mut all[base..base + 3 * n];
+                store3(values, room, a, b, c);
                 proof {
-                    assert(out@ =~= had + self.of(v));
-                    self.lemma_written_next(before, had, values@, k as int);
+                    assert(n * 3 == 3 * n) by (nonlinear_arith);
+                    assert(before.is_prefix_of(made));
+                    assert(out@.subrange(0, base as int) == made.subrange(0, base as int));
+                    assert(before =~= out@.subrange(0, base as int));
+                    assert forall|i: int| 0 <= i < n implies #[trigger] listed(
+                        out@,
+                        base as int,
+                        3,
+                        i,
+                    ) == self.of(values@[i]) by {
+                        assert((i + 1) * 3 == i * 3 + 3 && i * 3 == 3 * i) by (nonlinear_arith);
+                        assert(3 * i + 3 <= 3 * n) by (nonlinear_arith)
+                            requires
+                                i + 1 <= n,
+                        ;
+                        let v = values@[i];
+                        assert(out@[base + 3 * i] == room@[3 * i]);
+                        assert(out@[base + 3 * i + 1] == room@[3 * i + 1]);
+                        assert(out@[base + 3 * i + 2] == room@[3 * i + 2]);
+                        assert(listed(out@, base as int, 3, i) =~= self.of(v));
+                    }
                 }
-                k += 1;
+            } else {
+                while k < values.len()
+                    invariant
+                        self.wf(),
+                        self.len == 3,
+                        low == self.low,
+                        k <= values@.len(),
+                        a as int == (if self.big_endian { low + 2 } else { low as int }),
+                        b as int == (if self.big_endian { low + 1 } else { low + 1 }),
+                        c as int == (if self.big_endian { low as int } else { low + 2 }),
+                        self.written(before, out@, values@, k as int),
+                    decreases values@.len() - k,
+                {
+                    let v = values[k];
+                    let ghost had = out@;
+                    out.extend_from_slice([byte_of(v, a), byte_of(v, b), byte_of(v, c)].as_slice());
+                    proof {
+                        assert(out@ =~= had + self.of(v));
+                        self.lemma_written_next(before, had, values@, k as int);
+                    }
+                    k += 1;
+                }
             }
         } else {
             assert(self.len == 4);
@@ -455,6 +488,57 @@ fn below_24_bits(max: u16, shift: u8) -> (r: bool)
     (max as u64) * p < 0x100_0000
 }
 
+/// Three bytes of each value into `room`, which has been made for them: those that
+/// count `256^a`, `256^b` and `256^c`.
+///
+/// Written into slices of known lengths, and not added to a vector one at a time: so
+/// no step asks whether there is room.
+fn store3(values: &[u32], room: &mut [u8], a: u8, b: u8, c: u8)
+    requires
+        old(room)@.len() == 3 * values@.len(),
+        a < 4,
+        b < 4,
+        c < 4,
+    ensures
+        final(room)@.len() == old(room)@.len(),
+        forall|k: int|
+            0 <= k < values@.len() ==> {
+                &&& final(room)@[3 * k] == value_byte(#[trigger] values@[k], a as nat)
+                &&& final(room)@[3 * k + 1] == value_byte(values@[k], b as nat)
+                &&& final(room)@[3 * k + 2] == value_byte(values@[k], c as nat)
+            },
+{
+    let third = room.len() / 3;
+    let n = if third < values.len() { third } else { values.len() };
+    let mut k: usize = 0;
+    while k < n
+        invariant
+            n == values@.len(),
+            room@.len() == old(room)@.len(),
+            room@.len() == 3 * n,
+            3 * n <= usize::MAX,
+            k <= n,
+            a < 4,
+            b < 4,
+            c < 4,
+            forall|j: int|
+                0 <= j < k ==> {
+                    &&& room@[3 * j] == value_byte(#[trigger] values@[j], a as nat)
+                    &&& room@[3 * j + 1] == value_byte(values@[j], b as nat)
+                    &&& room@[3 * j + 2] == value_byte(values@[j], c as nat)
+                },
+        decreases n - k,
+    {
+        let v = values[k];
+        assert(3 * k + 2 < 3 * n);
+        let i = 3 * k;
+        room[i] = byte_of(v, a);
+        room[i + 1] = byte_of(v, b);
+        room[i + 2] = byte_of(v, c);
+        k += 1;
+    }
+}
+
 #[inline(always)]
 fn byte_of(v: u32, k: u8) -> (r: u8)
     requires
@@ -490,6 +574,92 @@ pub(crate) proof fn lemma_whole_channel(v: u8)
     assert((v * 255 + 127) / 255 == v as int);
 }
 
+/// The three colour bytes of a word that was read from a frame, lowest byte first.
+proof fn lemma_word(b: u8, g: u8, r: u8, a: u8)
+    ensures
+        ({
+            let v = (b as u32) | (g as u32) << 8 | (r as u32) << 16 | (a as u32) << 24;
+            &&& v & 255 == b as u32
+            &&& (v >> 8) & 255 == g as u32
+            &&& (v >> 16) & 255 == r as u32
+        }),
+{
+    let v = (b as u32) | (g as u32) << 8 | (r as u32) << 16 | (a as u32) << 24;
+    assert(v & 255 == b as u32 && (v >> 8) & 255 == g as u32 && (v >> 16) & 255 == r as u32)
+        by (bit_vector)
+        requires
+            v == (b as u32) | (g as u32) << 8 | (r as u32) << 16 | (a as u32) << 24,
+    ;
+}
+
+/// One row of pixels whose channels stay as they are: `line` has four bytes for each
+/// value of `room`.
+///
+/// In two steps, each of which a processor can do for many pixels at once: the four
+/// bytes of a pixel are read as one word, and then the colours are moved to their
+/// places inside the word. Reading three single bytes of four is what x64 without
+/// newer instructions does one pixel at a time.
+fn load_row(line: &[u8], room: &mut [u32], red: u32, green: u32, blue: u32)
+    requires
+        line@.len() == 4 * old(room)@.len(),
+        red < 32,
+        green < 32,
+        blue < 32,
+    ensures
+        final(room)@.len() == old(room)@.len(),
+        forall|x: int|
+            0 <= x < final(room)@.len() ==> #[trigger] final(room)@[x] == ((line@[4 * x + 2] as u32)
+                << red) | ((line@[4 * x + 1] as u32) << green) | ((line@[4 * x] as u32) << blue),
+{
+    // The smaller of the two, which are the same: so the compiler sees that no index
+    // is outside.
+    let quarter = line.len() / 4;
+    let n = if quarter < room.len() { quarter } else { room.len() };
+    let mut x: usize = 0;
+    while x < n
+        invariant
+            n == room@.len(),
+            room@.len() == old(room)@.len(),
+            line@.len() == 4 * n,
+            x <= n,
+            forall|k: int|
+                0 <= k < x ==> #[trigger] room@[k] == (line@[4 * k] as u32) | (line@[4 * k + 1] as u32)
+                    << 8 | (line@[4 * k + 2] as u32) << 16 | (line@[4 * k + 3] as u32) << 24,
+        decreases n - x,
+    {
+        let i = 4 * x;
+        room[x] = (line[i] as u32) | (line[i + 1] as u32) << 8 | (line[i + 2] as u32) << 16 | (line[i
+            + 3] as u32) << 24;
+        x += 1;
+    }
+    let mut x: usize = 0;
+    while x < n
+        invariant
+            n == room@.len(),
+            room@.len() == old(room)@.len(),
+            line@.len() == 4 * n,
+            x <= n,
+            red < 32,
+            green < 32,
+            blue < 32,
+            forall|k: int|
+                x <= k < n ==> #[trigger] room@[k] == (line@[4 * k] as u32) | (line@[4 * k + 1] as u32)
+                    << 8 | (line@[4 * k + 2] as u32) << 16 | (line@[4 * k + 3] as u32) << 24,
+            forall|k: int|
+                0 <= k < x ==> #[trigger] room@[k] == ((line@[4 * k + 2] as u32) << red) | ((line@[4 * k
+                    + 1] as u32) << green) | ((line@[4 * k] as u32) << blue),
+        decreases n - x,
+    {
+        let v = room[x];
+        proof {
+            let i = 4 * x as int;
+            lemma_word(line@[i], line@[i + 1], line@[i + 2], line@[i + 3]);
+        }
+        room[x] = (((v >> 16) & 255) << red) | (((v >> 8) & 255) << green) | ((v & 255) << blue);
+        x += 1;
+    }
+}
+
 /// The pixels of `t` in the client's format, row by row.
 pub(crate) fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, values: &mut Vec<u32>)
     requires
@@ -509,12 +679,23 @@ pub(crate) fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, val
 {
     frame.prove_valid();
     format.prove_valid();
-    values.clear();
     let (pixels, stride, f) = (frame.pixels(), frame.stride(), *format.format());
     let whole = f.red_max == 255 && f.green_max == 255 && f.blue_max == 255;
     let (red, green, blue) = (f.red_shift as u32, f.green_shift as u32, f.blue_shift as u32);
     let ghost size = frame.size_spec();
     let ghost w = t.w as int;
+    let (tw, th) = (t.w as usize, t.h as usize);
+    proof {
+        assert(tw * th <= 2048 * 64) by (nonlinear_arith)
+            requires
+                tw <= 2048,
+                th <= 64,
+        ;
+    }
+    // Room for all values at once, and each row is written into its place: so a row
+    // is a loop over two slices of known lengths.
+    values.clear();
+    values.resize(tw * th, 0);
     let _ = pixels.len();
     let mut y: u32 = 0;
     assert(0 * w == 0);
@@ -522,8 +703,11 @@ pub(crate) fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, val
         invariant
             y <= t.h,
             w == t.w,
+            tw == t.w,
+            th == t.h,
             0 < w,
-            values@.len() == y * w,
+            values@.len() == tw * th,
+            tw * th <= 2048 * 64,
             size == frame.size_spec(),
             right(t) <= size.width,
             bottom(t) <= size.height,
@@ -550,57 +734,94 @@ pub(crate) fn load(frame: &FrameRef<'_>, t: Rect, format: &ValidPixelFormat, val
             ;
             assert((size.height - 1) * stride == stride * (size.height - 1)) by (nonlinear_arith);
             assert(pixels@.len() >= stride * (size.height - 1) + 4 * size.width);
+            assert(y * w + w <= tw * th && 0 <= y * w) by (nonlinear_arith)
+                requires
+                    0 <= y < th,
+                    w == tw,
+                    0 < w,
+            ;
+            assert(y as usize * tw == y * w);
+            assert((y + 1) * w == y * w + w) by (nonlinear_arith);
         }
         let row = (t.y as usize + y as usize) * stride + FRAME_BYTES_PER_PIXEL * t.x as usize;
         let line = &pixels[row..row + FRAME_BYTES_PER_PIXEL * t.w as usize];
-        let mut x: u32 = 0;
-        while x < t.w
-            invariant
-                x <= t.w,
-                y < t.h,
-                w == t.w,
-                at_y == t.y + y,
-                row == at_y * stride + 4 * t.x,
-                row + 4 * w <= pixels@.len(),
-                line@ == pixels@.subrange(row as int, row + 4 * w),
-                pixels@.len() <= usize::MAX,
-                pixels@ == frame.pixels_spec(),
-                stride == frame.stride_spec(),
-                values@.len() == y * w + x,
-                f == format.format_spec(),
-                crate::pixel::format_is_valid(f),
-                whole == (f.red_max == 255 && f.green_max == 255 && f.blue_max == 255),
-                red == f.red_shift,
-                green == f.green_shift,
-                blue == f.blue_shift,
-                forall|i: int|
-                    0 <= i < y * w + x ==> #[trigger] values@[i] == value_at(*frame, t, f, i),
-            decreases t.w - x,
-        {
-            let i = FRAME_BYTES_PER_PIXEL * x as usize;
-            let (b, g, r) = (line[i], line[i + 1], line[i + 2]);
-            let value = if whole {
-                proof {
-                    lemma_whole_channel(b);
-                    lemma_whole_channel(g);
-                    lemma_whole_channel(r);
-                }
-                ((r as u32) << red) | ((g as u32) << green) | ((b as u32) << blue)
-            } else {
-                (channel(r, f.red_max) << red) | (channel(g, f.green_max) << green) | (channel(
-                    b,
-                    f.blue_max,
-                ) << blue)
-            };
-            values.push(value);
+        let start = y as usize * tw;
+        if whole && red < 32 && green < 32 && blue < 32 {
+            let ghost before = values@;
+            let all = values.as_mut_slice();
+            let room = &mut all[start..start + tw];
+            load_row(line, room, red, green, blue);
             proof {
-                lemma_place(w, x as int, y as int);
-                assert(value == value_at(*frame, t, f, y * w + x));
+                assert forall|i: int| 0 <= i < (y + 1) * w implies #[trigger] values@[i] == value_at(
+                    *frame,
+                    t,
+                    f,
+                    i,
+                ) by {
+                    if i < y * w {
+                        assert(values@[i] == before[i]);
+                    } else {
+                        let x = i - y * w;
+                        lemma_place(w, x, y as int);
+                        lemma_whole_channel(line@[4 * x]);
+                        lemma_whole_channel(line@[4 * x + 1]);
+                        lemma_whole_channel(line@[4 * x + 2]);
+                        assert(values@[i] == room@[x]);
+                    }
+                }
             }
-            x += 1;
-        }
-        proof {
-            assert((y + 1) * w == y * w + w) by (nonlinear_arith);
+        } else {
+            let mut x: u32 = 0;
+            while x < t.w
+                invariant
+                    x <= t.w,
+                    y < t.h,
+                    w == t.w,
+                    tw == t.w,
+                    th == t.h,
+                    start == y * w,
+                    start + w <= tw * th,
+                    tw * th <= 2048 * 64,
+                    at_y == t.y + y,
+                    row == at_y * stride + 4 * t.x,
+                    row + 4 * w <= pixels@.len(),
+                    line@ == pixels@.subrange(row as int, row + 4 * w),
+                    pixels@.len() <= usize::MAX,
+                    pixels@ == frame.pixels_spec(),
+                    stride == frame.stride_spec(),
+                    values@.len() == tw * th,
+                    f == format.format_spec(),
+                    crate::pixel::format_is_valid(f),
+                    whole == (f.red_max == 255 && f.green_max == 255 && f.blue_max == 255),
+                    red == f.red_shift,
+                    green == f.green_shift,
+                    blue == f.blue_shift,
+                    forall|i: int|
+                        0 <= i < y * w + x ==> #[trigger] values@[i] == value_at(*frame, t, f, i),
+                decreases t.w - x,
+            {
+                let i = FRAME_BYTES_PER_PIXEL * x as usize;
+                let (b, g, r) = (line[i], line[i + 1], line[i + 2]);
+                let value = if whole {
+                    proof {
+                        lemma_whole_channel(b);
+                        lemma_whole_channel(g);
+                        lemma_whole_channel(r);
+                    }
+                    ((r as u32) << red) | ((g as u32) << green) | ((b as u32) << blue)
+                } else {
+                    (channel(r, f.red_max) << red) | (channel(g, f.green_max) << green) | (channel(
+                        b,
+                        f.blue_max,
+                    ) << blue)
+                };
+                values.set(start + x as usize, value);
+                proof {
+                    lemma_place(w, x as int, y as int);
+                    assert(value == value_at(*frame, t, f, y * w + x));
+                }
+                x += 1;
+            }
         }
         y += 1;
     }
