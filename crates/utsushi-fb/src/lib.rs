@@ -15,6 +15,7 @@ pub mod placeholder;
 pub mod pointer;
 pub mod rect;
 pub mod region;
+pub mod rows;
 #[allow(unused_variables)] // Some are for the proofs only.
 pub mod scale;
 pub mod strips;

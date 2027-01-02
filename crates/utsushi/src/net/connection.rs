@@ -11,6 +11,7 @@ use utsushi_fb::encoding::{Coding, ENCODING_TIGHT, ENCODING_ZRLE, choose};
 use utsushi_fb::pieces::pieces;
 use utsushi_fb::pixel::{self, ValidPixelFormat};
 use utsushi_fb::rect::{FrameSize, Rect};
+use utsushi_fb::rows::Chunks;
 use utsushi_fb::strips::strips;
 use utsushi_rfb::clipboard::{Extended, Offer, Peer, Stream, Taken as Piece, unpack_text};
 use utsushi_rfb::handshake::Authenticated;
@@ -595,13 +596,13 @@ impl Connection<'_> {
         let mut uncut = None;
         match choose(&self.list, self.format.format().bits_per_pixel) {
             Coding::Zrle { level } => {
-                for p in pieces(&update.damage, frame.size(), None) {
+                for p in pieces::<Chunks>(&update.damage, frame.size(), None) {
                     let h = header(shown(p.rect), ENCODING_ZRLE);
                     add(h, Body::Zrle(p.rect, level));
                 }
             }
             Coding::Tight { level, jpeg: None } => {
-                for p in pieces(&update.damage, frame.size(), None) {
+                for p in pieces::<Chunks>(&update.damage, frame.size(), None) {
                     let h = header(shown(p.rect), ENCODING_TIGHT);
                     add(h, Body::Tight(p.rect, level));
                 }

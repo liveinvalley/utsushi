@@ -730,7 +730,11 @@ fn cut_list(rects: &[Rect], size: FrameSize, picture: &[bool], columns: usize) -
 /// cell that the damage touches is looked at ([`pictures`]). For the rest see
 /// [`pieces_with`].
 #[allow(clippy::manual_div_ceil)]
-pub fn pieces(rects: &[Rect], size: FrameSize, frame: Option<&FrameRef<'_>>) -> (r: Vec<Piece>)
+pub fn pieces<R: Rows>(
+    rects: &[Rect],
+    size: FrameSize,
+    frame: Option<&FrameRef<'_>>,
+) -> (r: Vec<Piece>)
     requires
         size.width <= 65_535,
         size.height <= 65_535,
@@ -749,7 +753,7 @@ pub fn pieces(rects: &[Rect], size: FrameSize, frame: Option<&FrameRef<'_>>) -> 
     match frame {
         Some(frame) => {
             let rows = (size.height + CELL - 1) / CELL;
-            pieces_with(rects, size, pictures(rects, size, frame, 0, rows).as_slice())
+            pieces_with(rects, size, pictures::<R>(rects, size, frame, 0, rows).as_slice())
         },
         None => pieces_with(rects, size, &[]),
     }
@@ -854,7 +858,7 @@ pub proof fn pieces_partition(r: Rect, size: FrameSize)
 ///
 /// The pixels are compared where they are, and it stops as soon as the first half
 /// of the rule is settled either way.
-pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
+pub fn is_picture<R: Rows>(frame: &FrameRef<'_>, cell: Rect) -> bool
     requires
         inside_frame(cell, frame.size_spec()),
         cell.w <= CELL,
@@ -884,7 +888,7 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
         if same * 2 >= all {
             return false;
         }
-        same += alike(frame, cell, y);
+        same += alike::<R>(frame, cell, y);
         y += 1;
         // The rows that are left, which can add this much at most.
         assert((cell.h - y) * cell.w <= 64 * 64) by (nonlinear_arith)
@@ -903,7 +907,7 @@ pub fn is_picture(frame: &FrameRef<'_>, cell: Rect) -> bool
 
 /// How many pixels of row `y` of the cell have the colour of the pixel to their left
 /// or above, as far as that one is in the cell.
-fn alike(frame: &FrameRef<'_>, cell: Rect, y: u32) -> (n: u32)
+fn alike<R: Rows>(frame: &FrameRef<'_>, cell: Rect, y: u32) -> (n: u32)
     requires
         inside_frame(cell, frame.size_spec()),
         0 < cell.w <= CELL,
@@ -941,33 +945,23 @@ fn alike(frame: &FrameRef<'_>, cell: Rect, y: u32) -> (n: u32)
     // index to check that it cannot see through.
     let here = vstd::slice::slice_subrange(pixels, row, row + bytes);
     let over = vstd::slice::slice_subrange(pixels, above, above + bytes);
-    // The first pixel has nobody to its left. No `&&` below: a processor guesses
-    // badly which pixels are alike, and is faster if it need not guess.
-    let mut n: u32 = 0;
-    if up & (here[0] == over[0]) & (here[1] == over[1]) & (here[2] == over[2]) {
-        n = 1;
+    // No proof rests on the count, so it is limited here.
+    let n = R::alike(here, over, up);
+    if n <= cell.w {
+        n
+    } else {
+        cell.w
     }
-    let mut i: usize = 4;
-    while i + 3 < here.len() && i + 3 < over.len()
-        invariant
-            4 <= i <= bytes,
-            i % 4 == 0,
-            4 * n <= i,
-            here@.len() == bytes,
-            over@.len() == bytes,
-            bytes == 4 * cell.w,
-        decreases bytes - i,
-    {
-        let left = (here[i] == here[i - 4]) & (here[i + 1] == here[i - 3]) & (here[i + 2] == here[i
-            - 2]);
-        let above = (here[i] == over[i]) & (here[i + 1] == over[i + 1]) & (here[i + 2] == over[i
-            + 2]);
-        if left | (up & above) {
-            n += 1;
-        }
-        i += 4;
-    }
-    n
+}
+
+/// Counts the pixels of a row that have the colour of a neighbour. Verus has no
+/// rules for the way of writing it that is fast ([`crate::rows`]), so it promises
+/// nothing here and tests show what it counts.
+pub trait Rows {
+    /// How many pixels of `here` have the first three bytes of the pixel before
+    /// them or, if `up`, of the pixel at their place in `over`. The rows are as
+    /// long as each other, four bytes a pixel.
+    fn alike(here: &[u8], over: &[u8], up: bool) -> u32;
 }
 
 /// The colour of a pixel. The byte that no channel uses is set, so none is 0.
@@ -1049,7 +1043,7 @@ fn more_colours_than(frame: &FrameRef<'_>, cell: Rect, most: usize) -> bool
 /// part after the other, are what [`pieces_with`] takes; so several threads can look at
 /// a frame.
 #[allow(clippy::manual_div_ceil)]
-pub fn pictures(
+pub fn pictures<R: Rows>(
     rects: &[Rect],
     size: FrameSize,
     frame: &FrameRef<'_>,
@@ -1147,7 +1141,7 @@ pub fn pictures(
                     let (x, y) = (column * CELL, row * CELL);
                     let w = if size.width - x < CELL { size.width - x } else { CELL };
                     let h = if size.height - y < CELL { size.height - y } else { CELL };
-                    let is = is_picture(frame, Rect::new(x, y, w, h));
+                    let is = is_picture::<R>(frame, Rect::new(x, y, w, h));
                     picture.set(at, is);
                     seen.set(at, true);
                 }
@@ -1164,6 +1158,7 @@ pub fn pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows::Chunks;
 
     /// The rule of [`is_picture`], written down as the specifications have it.
     fn rule(frame: &FrameRef<'_>, cell: Rect) -> bool {
@@ -1244,13 +1239,17 @@ mod tests {
                     };
                     let n = (0..cell.w).filter(|&x| like(x)).count();
                     assert_eq!(
-                        alike(&frame, cell, y) as usize,
+                        alike::<Chunks>(&frame, cell, y) as usize,
                         n,
                         "round {round}, {cell:?}"
                     );
                 }
                 let is = rule(&frame, cell);
-                assert_eq!(is_picture(&frame, cell), is, "round {round}, {cell:?}");
+                assert_eq!(
+                    is_picture::<Chunks>(&frame, cell),
+                    is,
+                    "round {round}, {cell:?}"
+                );
                 if is { yes += 1 } else { no += 1 }
             }
         }
@@ -1258,7 +1257,7 @@ mod tests {
     }
 
     fn whole(rects: &[Rect], w: u32, h: u32) -> Vec<Rect> {
-        let ps = pieces(rects, FrameSize::new(w, h), None);
+        let ps = pieces::<Chunks>(rects, FrameSize::new(w, h), None);
         assert!(ps.iter().all(|p| !p.jpeg));
         ps.iter().map(|p| p.rect).collect()
     }
@@ -1313,17 +1312,20 @@ mod tests {
         }
         let size = FrameSize::new(w, h);
         let frame = FrameRef::new(&pixels, size, 4 * w as usize).unwrap();
-        let ps = pieces(&[size.full()], size, Some(&frame));
+        let ps = pieces::<Chunks>(&[size.full()], size, Some(&frame));
         // Row by row, as threads look at it.
-        let mut map = pictures(&[size.full()], size, &frame, 0, 1);
-        map.extend(pictures(&[size.full()], size, &frame, 1, 2));
+        let mut map = pictures::<Chunks>(&[size.full()], size, &frame, 0, 1);
+        map.extend(pictures::<Chunks>(&[size.full()], size, &frame, 1, 2));
         assert_eq!(map, [true, true, false, false].repeat(2));
         assert_eq!(pieces_with(&[size.full()], size, &map), ps);
         // Only what the damage touches, and no answers of a wrong length.
         let corner = Rect::new(70, 70, 5, 5);
-        assert_eq!(pictures(&[corner], size, &frame, 0, 1), [false; 4]);
         assert_eq!(
-            pictures(&[corner], size, &frame, 1, 2),
+            pictures::<Chunks>(&[corner], size, &frame, 0, 1),
+            [false; 4]
+        );
+        assert_eq!(
+            pictures::<Chunks>(&[corner], size, &frame, 1, 2),
             [false, true, false, false]
         );
         let wrong = pieces_with(&[size.full()], size, &map[1..]);
