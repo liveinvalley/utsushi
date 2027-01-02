@@ -148,13 +148,15 @@ fn resize(width: u32, height: u32) -> io::Result<()> {
 }
 
 /// Until it is ended, or for `seconds`. At most one frame for each of the screen.
-pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<()> {
+/// Then the last frame stays for `hold` seconds, so that a client can be looked at
+/// once it has all of it. A size of 0 is that of the screen.
+pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64, hold: f64) -> io::Result<()> {
     // SAFETY: plain calls; the class and its name live as long as the process.
     let (window, width, height) = unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         // An RDP session has the size of its client and allows no other.
         let now = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        if now != (size.0 as i32, size.1 as i32) {
+        if size != (0, 0) && now != (size.0 as i32, size.1 as i32) {
             resize(size.0, size.1)?;
         }
         let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -189,7 +191,8 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
     let begin = Instant::now();
     let (mut next, mut number) = (begin, 0u32);
     let mut typed = Typed::default();
-    while begin.elapsed().as_secs_f64() < seconds {
+    while begin.elapsed().as_secs_f64() < seconds + hold {
+        let held = begin.elapsed().as_secs_f64() >= seconds;
         let mut message = MSG::default();
         // SAFETY: the message lives for the calls.
         unsafe {
@@ -203,19 +206,22 @@ pub fn run(kind: &str, size: (u32, u32), rate: f64, seconds: f64) -> io::Result<
                 DispatchMessageW(&message);
             }
         }
-        number += 1;
-        let stamp = Stamp {
-            number,
-            ms: now_ms(),
-        };
-        content.draw(stamp, &mut pixels);
+        if !held {
+            number += 1;
+            let stamp = Stamp {
+                number,
+                ms: now_ms(),
+            };
+            content.draw(stamp, &mut pixels);
+        }
+        // Also the held frame is shown again, so that the loop keeps its pace.
         screen.show(&pixels)?;
         next = (next + every).max(Instant::now());
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     println!(
         "{width}x{height} frames/s={:.1}",
-        f64::from(number) / begin.elapsed().as_secs_f64()
+        f64::from(number) / begin.elapsed().as_secs_f64().min(seconds)
     );
     if !typed.delays.is_empty() {
         println!(

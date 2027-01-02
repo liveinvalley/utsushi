@@ -235,18 +235,20 @@ case ${1:-} in
         # x64 with rfb-measure.exe beside it.
         bucket=$(output BucketName)
         aws s3 cp --only-show-errors "$3/rfb-measure" "s3://$bucket/measure/rfb-measure"
-        for f in performance.ps1 performance.sh; do
+        for f in performance.ps1 pointer.ps1 performance.sh clients.py login.py; do
           aws s3 cp --only-show-errors "remote/$f" "s3://$bucket/remote/$f"
         done
         "$0" measure-install "$3"
         ssm "$linux" AWS-RunShellScript \
           "export HOME=/root PATH=\$PATH:/snap/bin AWS_DEFAULT_REGION=$REGION; umask 077; set -e" \
           "aws s3 cp --only-show-errors s3://$bucket/measure/rfb-measure /root/rfb-measure" \
-          "aws s3 cp --only-show-errors s3://$bucket/remote/performance.sh /root/performance.sh" \
+          "for f in performance.sh clients.py login.py; do aws s3 cp --only-show-errors s3://$bucket/remote/\$f /root/\$f; done" \
           "chmod +x /root/rfb-measure" \
-          "aws secretsmanager get-secret-value --secret-id $(output VncSecret) --query SecretString --output text | cat > /root/vncpw"
+          "aws secretsmanager get-secret-value --secret-id $(output VncSecret) --query SecretString --output text | cat > /root/vncpw" \
+          "aws secretsmanager get-secret-value --secret-id $(output GuacSecret) --query SecretString --output text | cat > /root/guacpw"
         ssm "$windows" AWS-RunPowerShellScript \
-          "Read-S3Object -BucketName $bucket -Key remote/performance.ps1 -File C:\\setup\\performance.ps1 | Out-Null"
+          "Read-S3Object -BucketName $bucket -Key remote/performance.ps1 -File C:\\setup\\performance.ps1 | Out-Null" \
+          "Read-S3Object -BucketName $bucket -Key remote/pointer.ps1 -File C:\\setup\\pointer.ps1 | Out-Null"
         here -Start
         ;;
       show) here "-Show ${3:-text} -Seconds ${4:-600} -Size ${5:-1920x1080}" ;;
@@ -270,11 +272,62 @@ case ${1:-} in
           here -Report
         done
         ;;
+      sign-in)
+        # Signs tester in at the console, if nobody is: the keys go through utsushi.
+        who="(query user 2>\$null) -match 'tester'"
+        if ssm "$windows" AWS-RunPowerShellScript "if ($who) { 'signed in' }" | grep -q 'signed in'; then
+          echo "tester is signed in already"
+        else
+          there sign-in "$(output WindowsSecret)" "$REGION"
+        fi
+        ssm "$windows" AWS-RunPowerShellScript "query user; exit 0"
+        ;;
+      login)
+        # Check 1: guacd with a wrong password, the right one, and four sessions at once.
+        here -Mark
+        here "-Show text -Seconds 70"
+        there login
+        here -Report
+        here "-Since 'authentication failed|delaying the challenge|authenticated|had not authenticated|refused'"
+        ;;
+      clients-install) there clients-install ;;
+      clients)
+        # Check 3: each real client, without a screen, on the Linux instance.
+        # $3: the clients, $4: the kinds of content; without them, all.
+        for client in ${3:-tigervnc novnc guacamole}; do
+          for content in ${4:-full video still}; do
+            echo "== $client, $content"
+            here -Mark
+            here "-Show $content -Seconds 30 -Hold 45"
+            there clients "$client" "$content"
+            here "-Since 'encodings list| closing'"
+          done
+        done
+        ;;
+      pointer)
+        # Check 4: the pointer in the overview, and that the overview takes no input.
+        here "-Pointer -Seconds 45"
+        there pointer
+        here -Report
+        here "-Show text -Seconds 30"
+        there no-input
+        here -Report
+        ;;
+      pictures)
+        # $3: the folder for what clients and pointer have saved.
+        [ -n "${3:-}" ] || { echo "performance pictures: name a folder" >&2; exit 2; }
+        bucket=$(output BucketName)
+        ssm "$linux" AWS-RunShellScript \
+          "export HOME=/root PATH=\$PATH:/snap/bin AWS_DEFAULT_REGION=$REGION" \
+          "aws s3 cp --only-show-errors --recursive /root/p5-pictures s3://$bucket/pictures"
+        aws s3 cp --only-show-errors --recursive "s3://$bucket/pictures" "$3"
+        ls "$3"
+        ;;
       end)
-        ssm "$linux" AWS-RunShellScript "pkill rfb-measure; rm -f /root/vncpw /root/rfb-measure /root/performance.sh"
+        ssm "$linux" AWS-RunShellScript "pkill rfb-measure; cd /root && rm -f vncpw guacpw rfb-measure performance.sh clients.py login.py"
         here -End
         ;;
-      *) echo "performance: start <folder> | show [<content> [<seconds> [<size>]]] | targets [<content>] | overview | slow-line | end" >&2; exit 2 ;;
+      *) echo "performance: start <folder> | clients-install | sign-in | show [<content> [<seconds> [<size>]]] | login | targets [<content>] | clients [<clients> [<contents>]] | overview | pointer | slow-line | pictures <folder> | end" >&2; exit 2 ;;
     esac
     ;;
   probe)
@@ -316,7 +369,7 @@ case ${1:-} in
     aws s3 cp --only-show-errors "s3://$bucket/logs/utsushi.log" "$2"
     ;;
   *)
-    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-overview|vnc-rdp|rdp] | second-client button|cut | measure-install <folder> | measure [<content> [<encoding> [<size> [tester|rdptester]]]] | performance start|show|targets|overview|slow-line|end | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp [<size>] | rdp-end | log [lines] | save-log <file> | destroy" >&2
+    echo "usage: run.sh deploy [gpu] | gpu-driver | stop | start | guacamole [<extension.jar>] | windows <folder with the x64 build> [us|jis] | keyboard | passwords | novnc | forward [guacamole|novnc|vnc|vnc-exclusive|vnc-overview|vnc-rdp|rdp] | second-client button|cut | measure-install <folder> | measure [<content> [<encoding> [<size> [tester|rdptester]]]] | performance start|clients-install|sign-in|show|login|targets|clients|overview|pointer|slow-line|pictures|end | debug on|off | cad on|off | sas on|off | probe <utsushi-probe.exe> | rdp [<size>] | rdp-end | log [lines] | save-log <file> | destroy" >&2
     exit 2
     ;;
 esac

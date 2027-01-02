@@ -74,11 +74,21 @@ The checks of the [P5 test procedure](../../docs/p5/performance-test-procedure.m
 
 ```
 ./run.sh performance start <folder>   # the files of measure-install, and rfb-measure for x86_64-unknown-linux-gnu
+./run.sh performance clients-install  # once: the TigerVNC viewer and a Chromium without a screen, on the Linux instance
+./run.sh performance sign-in          # types the name and the password of tester into the sign-in screen
 ./run.sh performance show full 300    # the content in the session of tester, for 300 s
+./run.sh performance login            # guacd: a wrong password, the right one, four sessions at once
 ./run.sh performance targets [text]   # rates and sizes with each encoding; without a kind, all four
+./run.sh performance clients [novnc [still]]   # TigerVNC, noVNC and Guacamole: what each has decoded, compared
 ./run.sh performance overview         # four clients that watch, and one that operates
+./run.sh performance pointer          # the pointer in the overview, and that the overview takes no input
 ./run.sh performance slow-line        # a client on 2 Mbit/s types
+./run.sh performance pictures <folder>   # what clients and pointer have saved
 ./run.sh performance end              # puts everything back
 ```
+
+- `clients` needs `./run.sh novnc` and `./run.sh guacamole`. Each client runs by [remote/clients.py](remote/clients.py): the viewer on a screen in memory (Xvfb), the two others in Chromium, driven by Playwright. The picture is read from the client's own canvas or window, so nothing is scaled.
+- `login` talks to guacd in its container, as the web application does ([remote/login.py](remote/login.py)).
+- The pictures stay in `/root/p5-pictures` on the Linux instance until the stack is destroyed.
 
 `start` disables the Basic Display Adapter, and writes the old configuration beside the new one. **Run `end` before `./run.sh deploy`**, and before `./run.sh windows`, which writes the configuration anew.
