@@ -913,7 +913,7 @@ Status: Accepted (approved by the Owner on 2027-01-02).
 
 ---
 
-## ADR-031: x64 is built for processors with SSE4.2
+## ADR-031: x64 is built for processors with SSE4.2, arm64 for ARMv8.1
 
 Status: Proposed (2027-01-02).
 
@@ -922,18 +922,18 @@ Status: Proposed (2027-01-02).
 - Windows Server 2025: the [hardware requirements](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements) name SSE4.2, POPCNT, CMPXCHG16B, LAHF/SAHF and PrefetchW.
 - Windows 11 24H2 and later: does not start without SSE4.2 and POPCNT. This is from reports about build 26080, not from a Microsoft document.
 - AVX and AVX2 are not required by either. The list of supported Intel processors for Windows 11 has some without AVX (Celeron G4000 and N4000, Pentium Gold G5000), and a hypervisor may hide AVX from a guest.
-- arm64: the Windows ABI has NEON, which Rust uses already. That 24H2 needs ARMv8.1 (LSE, RDM) is from reports only.
+- arm64: the Windows ABI has NEON, which Rust uses already. That 24H2 needs ARMv8.1 (LSE, RDM) is from reports only: processors of ARMv8.0 are said to crash with it. No Microsoft document was found for it. The oldest processor on the list of supported Qualcomm processors for Windows 11 is the Snapdragon 850, which is ARMv8.2.
 
 ADR-028 left the flags alone and rewrote a loop, because AVX2 for the whole build would keep the service from starting on some supported machines. That reason does not hold for SSE4.2.
 
 **Decision.**
 
 1. **The x64 binaries are built with `-C target-cpu=x86-64-v2`** (`.cargo/config.toml`): SSSE3, SSE4.1, SSE4.2 and POPCNT, in addition to what Rust gives already. This holds for every build of the target: debug, release, tests, CI and `scripts/xbuild.sh`.
-2. **arm64 stays as it is.** `+lse,+rdm` is not set.
+2. **The arm64 binaries are built with `-C target-feature=+lse,+rdm`**, the instructions of ARMv8.1, in addition to NEON (the Owner, 2027-01-02). It rests on the list of supported processors and on the reports, not on a stated requirement.
 3. **Nothing is checked when the program starts.** A processor without these instructions cannot run a supported Windows.
 4. Instructions above this level (AVX2, AVX-512, DotProd) are used only where the code looks at the processor when running, as before (`utsushi-simd` in the design, the `simd` feature of the JPEG crate). `target-cpu=native` is never used.
 
-**Consequences.** The compiler may use the instructions of x86-64-v2 anywhere, also where it turns loops into operations on many values at once: the x64 `utsushi.exe` of the cross build has `pmulld`, `pblendw`, `pmovzxbw`, `pcmpgtq`, `ptest` and `pinsrb` in hundreds of places where the build before had next to none. On a processor without SSE4.2 the programs end with an illegal instruction and no message; such a machine is outside ADR-002. The flags apply only through `.cargo/config.toml`: a `RUSTFLAGS` variable in the environment replaces them, and with them the static CRT. What the product gains is not measured yet; it is measured on platform C before this is accepted.
+**Consequences.** The compiler may use the instructions of x86-64-v2 anywhere, also where it turns loops into operations on many values at once: the x64 `utsushi.exe` of the cross build has `pmulld`, `pblendw`, `pmovzxbw`, `pcmpgtq`, `ptest` and `pinsrb` in hundreds of places where the build before had next to none. On arm64 the atomic operations (`Arc`, the locks, tokio) become single instructions of LSE: the arm64 `utsushi.exe` of the cross build has `ldadd`, `cas`, `swp` and the like in about 3,500 places where the build before had 2, and the loops of `ldxr` and `stxr` fell from about 6,100 instructions to about 330 (what is left was compiled before, as the standard library). It has no instruction of RDM, which the compiler does not choose by itself. On a processor without SSE4.2, or of ARMv8.0, the programs end with an illegal instruction and no message; such a machine is outside ADR-002. The flags apply only through `.cargo/config.toml`: a `RUSTFLAGS` variable in the environment replaces them, and with them the static CRT. What the product gains is not measured yet; it is measured on platform C before this is accepted.
 
 **Alternatives.**
 
@@ -942,4 +942,5 @@ ADR-028 left the flags alone and rewrote a loop, because AVX2 for the whole buil
 | Leave it (SSE3) | Gives away instructions that every supported machine has |
 | `x86-64-v3` (AVX2, FMA, BMI) | The service would not start on supported processors without AVX2, and not in guests whose hypervisor hides it (ADR-028) |
 | Single features (`+sse4.2,+popcnt`) | The same instructions; the named level is shorter and is what GCC and Clang call it |
-| `+lse,+rdm` for arm64 | No Microsoft document says that ARMv8.1 is required; the gain would be in atomic operations only, and is not measured |
+| arm64 left as it is (NEON) | Safe without the reports, but every supported processor has ARMv8.1, and the atomic operations stay loops of two instructions that can fail and repeat |
+| DotProd, SVE for arm64 | Not part of ARMv8.1; the Snapdragon X Elite has no SVE |
