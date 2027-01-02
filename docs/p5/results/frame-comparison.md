@@ -168,7 +168,66 @@ Platform C (x64, 2 cores), the server of main (99ef5a6) → of the pull request,
 
 This is what the trial gave. `text` with Tight and JPEG had 59 updates a second before, where the trial's run had 38 to 45; the other numbers before are those of the trial's runs. The first rectangle with pixels came 15 to 16 ms after the request instead of 5 to 9 for `text`, `desktop` and `full`. A client that draws and compares (Tight, 3 seconds) found no picture that differs, for the four contents, before and after. The summary line of the server counted a found move for every frame (576 of 576 in 10 s). The log of the new server had no line with `closing` or `ERROR`.
 
-Not measured with the implementation: real operations on C (the table of "What a real screen does" is of the trial), and the time of the hub for a frame on C.
+### Real operations with the implementation
+
+Platform C, the real screen of 1280×800 (a second output exists; the connection shows the first), the operations of "What a real screen does" driven by the same script, each for about ten seconds, Tight, the client in step. Counted on the client, which only receives: the KB of all updates of the operation, and for the updates that sent or copied more than 2% of the screen, how many had a copy and the pixels sent as pixels in percent of the screen.
+
+| Operation | main (99ef5a6) | The implementation (1d9242f) | Without the rest | With the three changes below |
+|---|---|---|---|---|
+| Web page, arrow key down | 1,859 KB; 0 of 20; 64% | 1,428 KB; 8 of 21; 45% | 541 KB; 15 of 17; 21% | 177 KB; 12 of 14; 5% |
+| Web page, wheel | 3,104 KB; 0 of 31; 82% | 2,373 KB; 20 of 33; 54% | 1,742 KB; 32 of 33; 40% | 598 KB; 24 of 25; 15% |
+| Web page, Page Down | 1,108 KB; 0 of 8; 66% | 1,097 KB; 7 of 9; 56% | 800 KB; 9 of 10; 50% | 353 KB; 5 of 7; 27% |
+| Web page, scrollbar dragged | 3,441 KB; 0 of 25; 76% | 2,224 KB; 22 of 25; 47% | 1,359 KB; 19 of 22; 48% | 589 KB; 9 of 14; 27% |
+| Web page partly under another window, wheel | 3,043 KB; 0 of 35; 64% | 1,895 KB; 23 of 30; 48% | 1,554 KB; 29 of 31; 43% | 777 KB; 23 of 24; 23% |
+| Folder, wheel | 1,067 KB; 0 of 29; 27% | 713 KB; 27 of 28; 16% | 723 KB; 27 of 28; 17% | 165 KB; 11 of 26; 3% |
+| Folder window dragged | 387 KB; 0 of 14; 21% | 767 KB; 0 of 14; 38% | 625 KB; 14 of 15; 26% | 194 KB; 2 of 18; 6% |
+| Notepad, wheel | 431 KB; 0 of 28; 18% | 499 KB; 26 of 30; 13% | 503 KB; 27 of 28; 14% | 264 KB; 17 of 24; 8% |
+| Notepad window dragged | 1,161 KB; 0 of 21; 45% | 939 KB; 17 of 21; 31% | 990 KB; 19 of 21; 34% | 213 KB; 4 of 12; 12% |
+| Typing (as a control) | 296 KB; 0 of 46; 6% | 310 KB; 0 of 47; 6% | 487 KB; 44 of 45; 7% | 90 KB; 0 of 3; 5% |
+
+The runs are not the same updates: the script is the same, the screen is not to the pixel. The two runs of main, in step and held back, gave 387 and 681 KB for the dragged folder and 296 and 443 KB for typing, so a difference of that size says little. The last column was measured on another article of the same site than the first three (a click of the script had followed a link); "without the rest" measured again on that article gave 539, 1,811, 1,039, 1,302 and 1,617 KB for the five operations on the web page.
+
+With the request held back by 30 ms, main → the implementation, KB of the operation: 1,781 → 1,161; 3,117 → 2,042; 968 → 1,115; 2,526 → 2,383; 2,784 → 1,650; 922 → 729; 681 → 536; 525 → 479; 1,027 → 955; 443 → 461.
+
+**The implementation gains much less on a real screen than the trial said**, for three reasons that the server's log showed (a copy of the product that logs, for each frame it looks at, the pixels under the dirty rectangles, the pixels of the cells that differ from the frame before, and the pixels left after the move):
+
+1. **The dirty rectangles say more than has changed.** Over all operations they held 136 million pixels, and the cells that differ from the frame before 51 million; 332 of 924 frames had no cell that differs. A scrolled page is reported as one rectangle, and the columns at its sides that stay are in it. The trial counted as changed what differed in the client's own picture; the implementation takes the dirty rectangles. So under the move every cell of those columns is damage, and outside it every cell under a dirty rectangle.
+2. **The rest comes too early.** A frame with a small change (the clock, the pointer over the taskbar) counts as a frame without a move, so the finder rests before the scrolling begins and then looks at one frame in eight: 8 of 21 updates with a copy for the arrow key.
+3. **A move of a few blank cells is taken.** Four cells of one colour equal the frame before at any distance. While typing, 44 of 45 updates had such a copy, with more damage than without it (10 KB an update instead of 6).
+
+The last column is a trial of three changes in a copy of the product, without proofs: (a) a cell under a dirty rectangle that equals the frame before where it is counts as not changed: it is no damage outside the move and does not count as moved, also when no move is found; (b) a move is taken if the damage after it has fewer pixels than the changed cells; (c) no rest. Its server logged for the frames with more than 2% of the screen under dirty rectangles:
+
+| Operation | Frames, with a move | Under dirty rectangles | Cells that differ | Sent as pixels |
+|---|---|---|---|---|
+| Web page, arrow key down | 36, 12 | 36.7% of the screen | 18.0% | 2.9% |
+| Web page, wheel | 53, 24 | 53.4% | 22.1% | 7.6% |
+| Web page, Page Down | 29, 10 | 25.3% | 7.9% | 7.4% |
+| Web page, scrollbar dragged | 40, 15 | 43.6% | 15.2% | 11.0% |
+| Web page partly under another window, wheel | 56, 23 | 44.0% | 17.1% | 11.4% |
+| Folder, wheel | 49, 11 | 17.9% | 2.6% | 2.4% |
+| Folder window dragged | 43, 3 | 19.4% | 2.9% | 2.8% |
+| Notepad, wheel | 48, 17 | 13.5% | 8.2% | 4.6% |
+| Notepad window dragged | 41, 4 | 25.5% | 4.9% | 3.6% |
+| Typing | 68, 0 | 7.0% | 1.4% | 1.4% |
+
+These are near the numbers of the trial (2.9% and 5.8% for the first two). The dragged windows have few moves here: the frames in which the window moved were few among those that the pointer's path over the taskbar made.
+
+The time of the hub for a frame during these operations (`frame` and the trial's line in the log):
+
+| | Median | 95% | Most |
+|---|---|---|---|
+| main | 0.02 ms | 0.70 | 4.2 |
+| The implementation, frames without a move | 0.03 | 4.15 | 6.7 |
+| The implementation, frames with a move | 2.95 | 7.18 | 9.7 |
+| Without the rest, frames without a move | 0.27 | 0.85 | 3.6 |
+| Without the rest, frames with a move | 1.01 | 5.91 | 10.2 |
+| With the three changes, all frames | 0.28 to 0.39 | 0.5 to 3.1 | – |
+
+For the generated contents in the frame of 2720×1080, where everything changes in 1920×1080 of it, the hub of the implementation took 9.5 ms a frame (median; 95%: 11.5).
+
+The generated contents gave the same with the three changes in the devcontainer (`text` 11 KB, `full` 47 KB, `video` 394 KB an update at 60 updates a second, no picture that differs); they were not measured on C.
+
+Not measured: the three changes one by one; a rest that counts only frames large enough for a move; the three changes with a request held back.
 
 ## What was not measured
 
