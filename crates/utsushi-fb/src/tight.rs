@@ -47,6 +47,18 @@ pub struct Parts {
     pub data: Vec<u8>,
 }
 
+/// The room that [`encode`] works in: the values of a rectangle, their places in a
+/// palette, and the bytes that go to zlib. A thread keeps it from one rectangle to
+/// the next, so that each does not ask for a megabyte anew; what is in it between two
+/// rectangles means nothing.
+#[verus_verify]
+#[derive(Default)]
+pub struct Room {
+    values: Vec<u32>,
+    places: Vec<u8>,
+    data: Vec<u8>,
+}
+
 verus! {
 
 // ---- The control byte ---------------------------------------------------------------
@@ -527,6 +539,22 @@ proof fn lemma_values(
     }
 }
 
+impl Room {
+    pub fn new() -> Self {
+        Room { values: Vec::new(), places: Vec::new(), data: Vec::new() }
+    }
+
+    /// The data of [`Parts`], when they are packed: [`encode`] has taken them from
+    /// here.
+    pub fn take_back(&mut self, data: Vec<u8>) {
+        if self.places.is_empty() {
+            self.places = data;
+        } else if self.data.len() < data.len() {
+            self.data = data;
+        }
+    }
+}
+
 /// The rectangle `r` of the frame as Tight without JPEG: a fill if it has one
 /// colour, a palette if it has at most 256 colours and that is shorter, or its
 /// pixels.
@@ -535,8 +563,14 @@ proof fn lemma_values(
 /// frame, in the client's format. The width is at most 2048. Data that goes through
 /// zlib names `stream`, and resets it if `reset` says so; nothing else is reset.
 #[allow(clippy::manual_div_ceil)] // Verus does not know `div_ceil`.
-pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: u8, reset: bool)
-    -> (parts: Parts)
+pub fn encode(
+    frame: &FrameRef<'_>,
+    r: Rect,
+    format: &ValidPixelFormat,
+    stream: u8,
+    reset: bool,
+    room: &mut Room,
+) -> (parts: Parts)
     requires
         stream < 4,
         !empty(r),
@@ -575,13 +609,15 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                 0 < len <= 4,
         ;
     }
-    let mut values: Vec<u32> = Vec::with_capacity(w * h);
+    let mut values: Vec<u32> = Vec::new();
+    core::mem::swap(&mut values, &mut room.values);
     load(frame, r, &plain, &mut values);
     proof {
         lemma_values(*frame, r, format.format_spec(), plain.format_spec(), cut, values@);
     }
     let whole = w * h * len;
-    let mut places: Vec<u8> = Vec::with_capacity(w * h);
+    let mut places: Vec<u8> = Vec::new();
+    core::mem::swap(&mut places, &mut room.places);
     let mut head: Vec<u8> = Vec::new();
     if let Some(colours) = find_colours(&values, &mut places) {
         let n = colours.len();
@@ -602,6 +638,8 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                     assert(places@[y * w + x] == 0);
                 }
             }
+            room.values = values;
+            room.places = places;
             return Parts { head, data: Vec::new() };
         }
         let two = n == 2;
@@ -658,11 +696,15 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
                     h as int,
                 ));
             }
+            room.values = values;
             return Parts { head, data };
         }
     }
+    room.places = places;
     head.push(control(stream, reset && whole >= MIN_PACKED, false));
-    let mut data: Vec<u8> = Vec::with_capacity(whole);
+    let mut data: Vec<u8> = Vec::new();
+    core::mem::swap(&mut data, &mut room.data);
+    data.clear();
     cut.put_all(&values, &mut data);
     proof {
         assert forall|x: int, y: int| 0 <= x < w && 0 <= y < h implies listed(
@@ -675,6 +717,7 @@ pub fn encode(frame: &FrameRef<'_>, r: Rect, format: &ValidPixelFormat, stream: 
             assert(cut.of(values@[y * w + x]) == p(x, y));
         }
     }
+    room.values = values;
     Parts { head, data }
 }
 

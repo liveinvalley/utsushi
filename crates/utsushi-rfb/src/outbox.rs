@@ -257,6 +257,7 @@ impl<P: Pack> Ticket<P> {
         frame: &FrameRef<'_>,
         r: Rect,
         format: &ValidPixelFormat,
+        room: &mut utsushi_fb::tight::Room,
     ) -> (done: Option<Done<P>>)
         requires
             self.wf(),
@@ -279,7 +280,7 @@ impl<P: Pack> Ticket<P> {
             Work::Tight { stream, reset, .. } => (*stream, *reset),
             _ => return None,
         };
-        let parts = utsushi_fb::tight::encode(frame, r, format, stream, reset);
+        let parts = utsushi_fb::tight::encode(frame, r, format, stream, reset, room);
         proof {
             lemma_fit(parts.head@, parts.data@, r, h, *frame, format);
         }
@@ -294,9 +295,13 @@ impl<P: Pack> Ticket<P> {
                 assert(body =~= parts.head@ + parts.data@);
                 assert(tight_data_ok(parts.data@, parts.data@.len() as int));
             }
-            return self.plain(bytes);
+            let done = self.plain(bytes);
+            room.take_back(parts.data);
+            return done;
         }
-        self.through_zlib(h, &parts, bytes, Ghost(format))
+        let done = self.through_zlib(h, &parts, bytes, Ghost(format));
+        room.take_back(parts.data);
+        done
     }
 
     /// The second half of [`Self::tight`]: a length and the data packed.
@@ -1084,6 +1089,7 @@ mod tests {
             (on(3, true), 1, false),
             (on(3, true), 40, true),
         ];
+        let mut room = utsushi_fb::tight::Room::new();
         for three in steps.chunks(3) {
             let mut done = vec![];
             let mut expected = vec![];
@@ -1099,7 +1105,11 @@ mod tests {
                 let frame = FrameRef::new(&pixels, size, side * 4).unwrap();
                 let h = header(ENCODING_TIGHT, side as u16, side as u16);
                 let ticket = ticket.unwrap();
-                done.push(ticket.tight(h, &frame, size.full(), &format).unwrap());
+                done.push(
+                    ticket
+                        .tight(h, &frame, size.full(), &format, &mut room)
+                        .unwrap(),
+                );
                 let plain: Vec<u8> = pixels.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
                 let Need::Tight { stream, .. } = need else {
                     unreachable!()

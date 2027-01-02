@@ -315,6 +315,11 @@ fn one(source: &FrameRef<'_>, pieces: &[Piece], way: Way, threads: usize) -> usi
     })
 }
 
+thread_local! {
+    /// As in the product: each thread keeps what Tight works in.
+    static ROOM: std::cell::RefCell<utsushi_fb::tight::Room> = std::cell::RefCell::new(utsushi_fb::tight::Room::new());
+}
+
 fn encode_piece(
     source: &FrameRef<'_>,
     ticket: Ticket<Deflate>,
@@ -338,7 +343,7 @@ fn encode_piece(
         let picture = jpeg_rectangle(header, source, r, 8, &mut Pictures);
         ticket.plain(picture.expect("a picture"))
     } else {
-        ticket.tight(header, source, r, format)
+        ROOM.with_borrow_mut(|room| ticket.tight(header, source, r, format, room))
     };
     done.expect("a rectangle")
 }
