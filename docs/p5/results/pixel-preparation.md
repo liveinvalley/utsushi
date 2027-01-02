@@ -50,4 +50,29 @@ The steps alone, with the throw-away program (one thread, whole frame): reading 
 
 ## On platform C
 
-Not measured yet.
+Measured on 2027-01-02 on `g4dn.xlarge` (x64, 2 cores, 4 threads). Before is `main` at 5088bca, now is this change; both built with `cargo xwin build --release --target x86_64-pc-windows-msvc`.
+
+The encoders alone, `rfb-measure.exe bench`, 1920×1080, median in ms of one frame, each build run twice in turn (both runs given where they differ by more than 0.3):
+
+| Content | Tight, 1 thread | Tight, 3 threads | ZRLE, 1 thread | ZRLE, 3 threads | Tight and JPEG, 3 threads |
+|---|---|---|---|---|---|
+| text | 20.2 → 15.7 | 10.6 → 9.0 | 30.1 to 31.8 → 25.9 | 15.8 to 16.9 → 13.1 | 11.4 → 9.5 |
+| desktop | 19.2 → 15.2 | 9.5 → 8.1 to 8.6 | 19.7 → 16.0 | 9.8 → 7.7 | 10.7 → 8.9 |
+| full | 36.3 → 32.5 | 16.5 → 15.0 | 37.2 → 33.6 | 17.7 → 15.2 to 16.1 | 21.5 → 19.1 |
+| video | 25.1 → 21.1 to 22.0 | 17.4 → 16.9 | 20.1 to 20.8 → 17.4 | 13.2 → 11.6 | 8.8 → 8.9 |
+
+The server, with the client of `rfb-measure` on the Linux machine of the same network (`--no-draw`, 4 seconds, the screen at 60 frames a second, 1280×800): two rounds for each build in turn, two runs in a round; the range of the four runs.
+
+| Content | Encoding | Updates a second | Request to end, ms |
+|---|---|---|---|
+| text | Tight and JPEG | 52.4 to 55.4 → 54.9 to 59.8 | 17.3 to 17.8 → 16.6 to 16.8 |
+| desktop | Tight and JPEG | 51.7 to 56.4 → 56.2 to 60.2 | 17.0 to 17.7 → 16.5 to 16.6 |
+| full | Tight and JPEG | 30.0 to 31.6 → 33.5 to 35.4 | 31.0 to 32.0 → 28.1 to 28.9 |
+| full | Tight | 37.0 to 40.5 → 41.8 to 42.6 | 23.8 to 24.6 → 22.4 to 23.6 |
+| full | ZRLE | 35.0 to 38.8 → 38.6 to 41.3 | 25.2 to 26.2 → 23.5 to 24.2 |
+| video | Tight | 30.6 to 35.4 → 30.6 to 35.1 | 27.9 to 31.4 → 27.7 to 31.0 |
+| video | ZRLE | 32.6 to 37.5 → 35.8 to 39.5 | 25.5 to 27.7 → 23.9 to 26.6 |
+
+Text and desktop without JPEG, and video with JPEG, were within a few updates of the pace of the screen before and are now. The time from the request to the first rectangle went from about 6 ms to about 8.5 ms for text and desktop: the server now keeps the pace of the screen, so a request more often waits for the next frame instead of finding one waiting; the time to the end of the update went down. This explanation was not measured on its own.
+
+The client that draws found no pixel that differs, for Tight and for ZRLE, in all four contents and all four rounds, and the log of the server had no line of an error or of a closed connection.
