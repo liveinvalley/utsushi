@@ -272,11 +272,12 @@ impl FrameHub {
                 mut dirty,
             } => {
                 let state = &mut *state;
-                let reported = moves.len();
-                // The move that the source does not report, found by comparing
-                // the frame with the copy before the copy takes it (ADR-030).
-                // The finder's marks are of the copy: they are no use after a
-                // frame that it has not seen.
+                let (reported, reported_dirty) = (moves.len(), dirty.len());
+                // What has changed, found by comparing the frame with the copy
+                // before the copy takes it (ADR-030): the move that the source
+                // does not report, and of the dirty rectangles only the cells
+                // that differ. The finder's marks are of the copy: they are no
+                // use after a frame that it has not seen.
                 if let Some(finder) = &mut state.finder {
                     let looks = moves.is_empty()
                         && !state.clients.is_empty()
@@ -288,8 +289,10 @@ impl FrameHub {
                         None
                     };
                     if let Some(found) = found {
-                        self.stats.found_moves.fetch_add(1, Ordering::Relaxed);
-                        moves.push(found.m);
+                        if let Some(m) = found.m {
+                            self.stats.found_moves.fetch_add(1, Ordering::Relaxed);
+                            moves.push(m);
+                        }
                         dirty = found.left;
                     }
                 }
@@ -317,7 +320,7 @@ impl FrameHub {
                 self.stats.frames.fetch_add(1, Ordering::Relaxed);
                 self.stats
                     .dirty_rects
-                    .fetch_add(dirty.len() as u64, Ordering::Relaxed);
+                    .fetch_add(reported_dirty as u64, Ordering::Relaxed);
                 self.stats
                     .move_rects
                     .fetch_add(reported as u64, Ordering::Relaxed);

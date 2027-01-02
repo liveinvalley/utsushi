@@ -823,25 +823,25 @@ fn any_moved_frame() -> impl Strategy<Value = Moved> {
 }
 
 proptest! {
-    /// F-10: for a move and the damage left that `found::check` gives, the
-    /// move is not empty and lies in the frame with its destination, and the
-    /// damage lies in the frame. Every pixel outside the damage is, under the
-    /// move's destination, the pixel of the frame before at the source, and
-    /// elsewhere under no dirty rectangle. So a client that has the frame
-    /// before, copies the move and takes the damage from the new frame shows
-    /// the new frame.
+    /// F-10: for what `found::check` gives, the move, if there is one, is not
+    /// empty and lies in the frame with its destination, and the damage lies
+    /// in the frame. Every pixel outside the damage is, under the move's
+    /// destination, the pixel of the frame before at the source, and
+    /// elsewhere under no dirty rectangle or the pixel of the frame before.
+    /// So a client that has the frame before, copies the move and takes the
+    /// damage from the new frame shows the new frame.
     #[test]
-    fn f10_a_checked_distance_describes_the_frame(moved in any_moved_frame()) {
+    fn f10_what_is_found_describes_the_frame(moved in any_moved_frame(), with in any::<bool>()) {
         let Moved { size, stride, before, after, dirty, distance } = moved;
         let prev = FrameRef::new(&before, size, stride).expect("complete frame");
         let cur = FrameRef::new(&after, size, stride).expect("complete frame");
-        let Some(found) = crate::found::check(&prev, &cur, &dirty, distance.0, distance.1) else {
-            return Ok(());
-        };
-        let m = found.m;
-        let dst = Rect::new(m.dst_x, m.dst_y, m.src.w, m.src.h);
-        prop_assert!(m.src.w > 0 && m.src.h > 0);
-        prop_assert!(inside_frame(&m.src, size) && inside_frame(&dst, size));
+        let found = crate::found::check(&prev, &cur, &dirty, with.then_some(distance)).expect("the frames fit");
+        prop_assert!(with || found.m.is_none());
+        let dst = found.m.map(|m| Rect::new(m.dst_x, m.dst_y, m.src.w, m.src.h));
+        if let (Some(m), Some(dst)) = (found.m, dst) {
+            prop_assert!(m.src.w > 0 && m.src.h > 0);
+            prop_assert!(inside_frame(&m.src, size) && inside_frame(&dst, size));
+        }
         for r in &found.left {
             prop_assert!(inside_frame(r, size));
         }
@@ -854,12 +854,16 @@ proptest! {
                 if found.left.iter().any(|r| covers(r, x, y)) {
                     continue;
                 }
-                if covers(&dst, x, y) {
-                    let from = pixel(&before, x - m.dst_x + m.src.x, y - m.dst_y + m.src.y);
-                    prop_assert_eq!(pixel(&after, x, y), from, "under the move at ({}, {})", x, y);
-                } else {
-                    prop_assert!(!dirty.iter().any(|r| covers(r, x, y)), "dirty at ({}, {})", x, y);
-                    prop_assert_eq!(pixel(&after, x, y), pixel(&before, x, y));
+                match (found.m, dst) {
+                    (Some(m), Some(dst)) if covers(&dst, x, y) => {
+                        let from = pixel(&before, x - m.dst_x + m.src.x, y - m.dst_y + m.src.y);
+                        prop_assert_eq!(pixel(&after, x, y), from, "under the move at ({}, {})", x, y);
+                    }
+                    _ => {
+                        let dirty_here = dirty.iter().any(|r| covers(r, x, y));
+                        prop_assert!(!dirty_here || pixel(&after, x, y) == pixel(&before, x, y), "changed at ({}, {})", x, y);
+                        prop_assert_eq!(pixel(&after, x, y), pixel(&before, x, y));
+                    }
                 }
             }
         }
