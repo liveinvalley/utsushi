@@ -421,6 +421,7 @@ When Verus proves a property, a Kani harness for it may stay as a smaller cross-
 - Development in a Linux devcontainer (arm64 host). `cargo-xwin` cross-compiles both Windows targets for compile checks.
 - zlib and JPEG are pure Rust. The one exception to Rust is AWS-LC, for TLS, in C and assembler (ADR-022).
 - The C runtime is linked statically (`.cargo/config.toml`, ADR-017); no Visual C++ redistributable is installed.
+- Release builds are optimised across the whole program: `lto = "fat"` and `codegen-units = 1` in the release profile of the workspace (`Cargo.toml`, ADR-032). Debug builds and `cargo test` without `--release` are as before.
 - CI (GitHub Actions, public repository):
   - Linux: Verus, Kani, unit/property tests, fuzz smoke run, `cargo-deny` (licence allow-list, no GPL).
   - `windows-latest` (x64) and `windows-11-arm`: build, integration tests, release artefacts.

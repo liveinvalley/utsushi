@@ -910,3 +910,29 @@ Status: Accepted (approved by the Owner on 2027-01-02).
 | Two threads | 2.0 to 2.9 ms instead of 3.4 to 4.8 alone, but 3.7 to 4.4 instead of 3.8 to 5 beside the encoders, whose cores it takes |
 | The check of the cells on the GPU | 0.8 ms instead of 1.2 to 2.2 with a GPU, 9.4 ms without one; much new `unsafe` code, and the frames are on the GPU only in the helper |
 | The marks on the GPU | 2.4 to 2.6 ms to bring the keys back, more than the CPU needs for all of it; 25 ms without a GPU |
+
+---
+
+## ADR-032: Release builds are optimised across the whole program
+
+Status: Proposed (2027-01-02).
+
+**Context.** The release profile was Cargo's default: each crate is compiled in up to 16 units at once, and only a thin optimisation across the units of one crate follows. A call from one crate into another (`utsushi-session` into `utsushi-fb`, `utsushi-rfb` into the zlib and JPEG crates) is put in line only where the function is generic or marked `#[inline]`. The work of the product is in loops over pixels that cross these borders.
+
+**Decision.**
+
+1. **`lto = "fat"`** in `[profile.release]` of the workspace (`Cargo.toml`): the code of all crates of a program is optimised as one module when it is linked.
+2. **`codegen-units = 1`** in the same profile: each crate is compiled as one unit.
+3. The debug profile stays as it is, and so do `cargo test` and `cargo clippy` without `--release`. The profile of benchmarks follows the release profile.
+
+**Consequences.** Every release build has the settings: CI, `scripts/xbuild.sh`, the release artefacts and `rfb-measure`. The programs of the cross build get smaller: `utsushi.exe` from 5.03 to 4.71 MB on x64 and from 4.44 to 4.18 MB on arm64, `utsushi-helper.exe` from 2.18 to 0.66 MB and from 1.94 to 0.60 MB. A release build of the whole workspace for both targets took 2 min 20 s instead of 2 min 06 s in the devcontainer (8 cores), with less processor time (7 min 48 s instead of 10 min 03 s), because less runs at once; a change to one crate now optimises every program that contains it again. AWS-LC, in C and assembler, is not part of the optimisation. Numbers in the reports of P5 that were taken with a release build are from the profile before. What the product gains is not measured yet; it is measured on platform C before this is accepted.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it (thin optimisation within a crate, 16 units) | Calls between crates stay calls where nothing is marked `#[inline]` |
+| `lto = "thin"` | Builds faster and usually comes close; to be taken in place of `"fat"` if the measurement shows no difference between the two |
+| `codegen-units = 1` alone | Helps within a crate only; the loops over pixels cross crates |
+| `#[inline]` on the functions that matter | By hand, and for the crates of others not possible |
+| `panic = "abort"`, `opt-level`, optimisation guided by a profile | Not asked for here; each is a decision of its own |
