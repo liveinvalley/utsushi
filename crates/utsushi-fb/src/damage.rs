@@ -65,31 +65,35 @@ pub open spec fn move_inside(m: Move, size: FrameSize) -> bool {
     inside_frame(m.src, size) && inside_frame(dst(m), size)
 }
 
-/// F-3: what a move that `on_frame` queues satisfies. `given` are the moves of
-/// that call, `queued` the indices of those it queued, `index` this move's.
-/// The pending damage when it was queued covers the damage before the call
-/// and the destinations of the earlier moves of the call that were not
-/// queued; the source has no pixel in common with either.
-pub open spec fn queued_ok(
-    m: Move,
+/// F-3: what a move that `on_frame` queues satisfies: it is not empty and lies
+/// inside the frame. Its source may touch pending damage (ADR-030).
+pub open spec fn queued_ok(m: Move, size: FrameSize) -> bool {
+    &&& !empty(m.src)
+    &&& move_inside(m, size)
+}
+
+/// F-3: `(qx, qy)` was damage when `on_frame` decided about the move
+/// `given[index]`: damage before the call, or in the destination of an earlier
+/// move of the call that was not queued.
+pub open spec fn pending_at(
     damage_before: Seq<Rect>,
     given: Seq<Move>,
     queued: Seq<int>,
     index: int,
-    size: FrameSize,
+    qx: int,
+    qy: int,
 ) -> bool {
-    &&& !empty(m.src)
-    &&& move_inside(m, size)
-    &&& forall|d: int| 0 <= d < damage_before.len() ==> !overlap(#[trigger] damage_before[d], m.src)
-    &&& forall|i: int|
-        0 <= i < index && !queued.contains(i) ==> !overlap(dst(#[trigger] given[i]), m.src)
+    covered(damage_before, qx, qy) || exists|i: int|
+        0 <= i < index && !queued.contains(i) && covers(dst(#[trigger] given[i]), qx, qy)
 }
 
 /// F-3 and F-4: one call `on_frame(given, dirty)` that queued the moves with
 /// the indices `queued`, taking the state (`moves`, `damage`) to (`moves2`,
 /// `damage2`). The queue grows by those moves, in order and unchanged, each
 /// satisfying [`queued_ok`]; the damage afterwards covers, inside the frame,
-/// the damage before, the destinations of the moves not queued, and `dirty`.
+/// the damage before, the destinations of the moves not queued, and `dirty`;
+/// and for each queued move, every pixel that it copies from what was damage
+/// when it was decided ([`pending_at`]).
 pub open spec fn frame_step(
     moves: Seq<Move>,
     damage: Seq<Rect>,
@@ -105,11 +109,24 @@ pub open spec fn frame_step(
     &&& forall|j: int, k: int| 0 <= j < k < queued.len() ==> queued[j] < queued[k]
     &&& forall|j: int|
         0 <= j < queued.len() ==> 0 <= #[trigger] queued[j] < given.len() && moves2[moves.len() + j]
-            == given[queued[j]] && queued_ok(given[queued[j]], damage, given, queued, queued[j], size)
+            == given[queued[j]] && queued_ok(given[queued[j]], size)
     &&& forall|px: int, py: int|
         in_frame(size, px, py) && (covered(damage, px, py) || covered(dirty, px, py) || exists|i: int|
             0 <= i < given.len() && !queued.contains(i) && covers(dst(#[trigger] given[i]), px, py))
             ==> #[trigger] covered(damage2, px, py)
+    &&& forall|j: int, qx: int, qy: int|
+        0 <= j < queued.len() && #[trigger] covers(given[queued[j]].src, qx, qy) && pending_at(
+            damage,
+            given,
+            queued,
+            queued[j],
+            qx,
+            qy,
+        ) ==> covered(
+            damage2,
+            qx - given[queued[j]].src.x + given[queued[j]].dst_x,
+            qy - given[queued[j]].src.y + given[queued[j]].dst_y,
+        )
 }
 
 /// A frame: pixel value at `(x, y)`. Values outside the frame are not used.
@@ -236,10 +253,12 @@ proof fn lemma_full_damage(moves: Seq<Move>, damage: Seq<Rect>, size: FrameSize)
     }
 }
 
-/// A queued move: the client copies what the server copied.
+/// A queued move: the client copies what the server copied, and what it
+/// copies from damage is damage again where it arrives.
 proof fn lemma_queue_step(
     moves: Seq<Move>,
     damage: Seq<Rect>,
+    damage2: Seq<Rect>,
     size: FrameSize,
     client: Pixels,
     server: Pixels,
@@ -248,9 +267,17 @@ proof fn lemma_queue_step(
     requires
         in_sync(moves, damage, size, client, server),
         move_inside(m, size),
-        forall|d: int| 0 <= d < damage.len() ==> !overlap(#[trigger] damage[d], m.src),
+        !empty(m.src),
+        forall|px: int, py: int|
+            in_frame(size, px, py) && covered(damage, px, py) ==> #[trigger] covered(damage2, px, py),
+        forall|qx: int, qy: int|
+            #[trigger] covers(m.src, qx, qy) && covered(damage, qx, qy) ==> covered(
+                damage2,
+                qx - m.src.x + m.dst_x,
+                qy - m.src.y + m.dst_y,
+            ),
     ensures
-        in_sync(moves.push(m), damage, size, client, move_pixels(server, m)),
+        in_sync(moves.push(m), damage2, size, client, move_pixels(server, m)),
 {
     lemma_moves_push(client, moves, m);
     let s2 = move_pixels(server, m);
@@ -259,21 +286,19 @@ proof fn lemma_queue_step(
         client,
         s2,
         moves.push(m),
-        damage,
+        damage2,
     )(px, py) == s2(px, py) by {
-        if !covered(damage, px, py) {
+        if !covered(damage2, px, py) {
             if covers(dst(m), px, py) {
                 let qx = px - m.dst_x + m.src.x;
                 let qy = py - m.dst_y + m.src.y;
                 assert(covers(m.src, qx, qy));
                 assert(in_frame(size, qx, qy));
-                if covered(damage, qx, qy) {
-                    let d = choose|d: int| 0 <= d < damage.len() && #[trigger] covers(damage[d], qx, qy);
-                    assert(covers(damage[d], qx, qy) && covers(m.src, qx, qy));
-                    assert(overlap(damage[d], m.src));
-                }
+                assert(qx - m.src.x + m.dst_x == px && qy - m.src.y + m.dst_y == py);
+                assert(!covered(damage, qx, qy));
                 assert(before(qx, qy) == server(qx, qy));
             } else {
+                assert(!covered(damage, px, py));
                 assert(before(px, py) == server(px, py));
             }
         }
@@ -367,9 +392,10 @@ impl ConnectionDamage {
     }
 
     /// One captured frame. Each move in order: if its source or destination is
-    /// empty or not inside the frame, or its source intersects pending damage,
-    /// or the queue is full, its destination (clipped) becomes damage; otherwise
-    /// it is queued unchanged. Then every dirty rectangle (clipped) becomes damage.
+    /// empty or not inside the frame, or the queue is full, its destination
+    /// (clipped) becomes damage; otherwise it is queued unchanged, and the
+    /// pending damage inside its source becomes damage again where the move
+    /// takes it (ADR-030). Then every dirty rectangle (clipped) becomes damage.
     ///
     /// F-3: the moves it queues satisfy [`queued_ok`] ([`frame_step`]).
     /// F-4: if the server frame changes by the moves (each inside the frame),
@@ -448,18 +474,24 @@ impl ConnectionDamage {
                 forall|j: int, k: int| 0 <= j < k < queued.len() ==> queued[j] < queued[k],
                 forall|j: int|
                     0 <= j < queued.len() ==> 0 <= #[trigger] queued[j] < i && self.moves@[moves0.len()
-                        + j] == given[queued[j]] && queued_ok(
-                        given[queued[j]],
-                        damage0,
-                        given,
-                        queued,
-                        queued[j],
-                        size,
-                    ),
+                        + j] == given[queued[j]] && queued_ok(given[queued[j]], size),
                 forall|px: int, py: int|
                     in_frame(size, px, py) && (covered(damage0, px, py) || exists|k: int|
                         0 <= k < i && !queued.contains(k) && covers(dst(#[trigger] given[k]), px, py))
                         ==> #[trigger] covered(self.damage_spec(), px, py),
+                forall|j: int, qx: int, qy: int|
+                    0 <= j < queued.len() && #[trigger] covers(given[queued[j]].src, qx, qy) && pending_at(
+                        damage0,
+                        given,
+                        queued,
+                        queued[j],
+                        qx,
+                        qy,
+                    ) ==> covered(
+                        self.damage_spec(),
+                        qx - given[queued[j]].src.x + given[queued[j]].dst_x,
+                        qy - given[queued[j]].src.y + given[queued[j]].dst_y,
+                    ),
                 forall|client: Pixels, server: Pixels|
                     #![trigger in_sync(moves0, damage0, size, client, server)]
                     in_sync(moves0, damage0, size, client, server) && (forall|k: int|
@@ -480,27 +512,152 @@ impl ConnectionDamage {
             proof {
                 assert(given.take(i + 1) =~= given.take(i as int).push(m));
             }
-            if !m.src.is_empty() && src_inside && dst_inside && self.moves.len() < MAX_QUEUED_MOVES
-                && !self.damage.intersects(&m.src) {
-                self.moves.push(m);
-                proof {
-                    // The source has no pixel in common with the damage now,
-                    // which covers the damage before the call and the
-                    // destinations of the moves not queued.
-                    assert forall|d: int| 0 <= d < damage_i.len() implies !overlap(#[trigger] damage_i[d], m.src) by {
-                        if overlap(damage_i[d], m.src) {
-                            assert(self.damage.rects_spec() == damage_i);
+            if !m.src.is_empty() && src_inside && dst_inside && self.moves.len() < MAX_QUEUED_MOVES {
+                // The damage inside the source, where the move takes it.
+                let mut extra: Vec<Rect> = Vec::new();
+                let rects = self.damage.rects();
+                let count = rects.len();
+                let mut k: usize = 0;
+                while k < count
+                    invariant
+                        rects@ == damage_i,
+                        count == rects@.len(),
+                        k <= count,
+                        !empty(m.src),
+                        move_inside(m, size),
+                        forall|e: int| 0 <= e < extra@.len() ==> inside_frame(#[trigger] extra@[e], size),
+                        forall|t: int, qx: int, qy: int|
+                            0 <= t < k && covers(m.src, qx, qy) && #[trigger] covers(rects@[t], qx, qy)
+                                ==> covered(extra@, qx - m.src.x + m.dst_x, qy - m.src.y + m.dst_y),
+                    decreases count - k,
+                {
+                    let ghost extra_k = extra@;
+                    let r = rects[k];
+                    let common = r.intersect(&m.src);
+                    proof {
+                        if common.is_none() {
+                            assert forall|t: int, qx: int, qy: int|
+                                0 <= t < k + 1 && covers(m.src, qx, qy) && #[trigger] covers(rects@[t], qx, qy) implies covered(
+                                extra@,
+                                qx - m.src.x + m.dst_x,
+                                qy - m.src.y + m.dst_y,
+                            ) by {
+                                if t == k {
+                                    assert(overlap(r, m.src));
+                                }
+                            }
                         }
                     }
-                    assert forall|d: int| 0 <= d < damage0.len() implies !overlap(#[trigger] damage0[d], m.src) by {
-                        if overlap(damage0[d], m.src) {
-                            let (qx, qy) = choose|qx: int, qy: int| covers(damage0[d], qx, qy) && covers(m.src, qx, qy);
-                            assert(in_frame(size, qx, qy));
-                            assert(covered(damage0, qx, qy));
-                            assert(covered(damage_i, qx, qy));
-                            let e = choose|e: int| 0 <= e < damage_i.len() && #[trigger] covers(damage_i[e], qx, qy);
-                            assert(overlap(damage_i[e], m.src));
+                    if let Some(part) = common {
+                        {
+                            let moved = Rect::new(
+                                part.x - m.src.x + m.dst_x,
+                                part.y - m.src.y + m.dst_y,
+                                part.w,
+                                part.h,
+                            );
+                            extra.push(moved);
+                            proof {
+                                assert(inside_frame(moved, size));
+                                assert forall|e: int| 0 <= e < extra@.len() implies inside_frame(
+                                    #[trigger] extra@[e],
+                                    size,
+                                ) by {
+                                    if e < extra_k.len() {
+                                        assert(extra@[e] == extra_k[e]);
+                                    }
+                                }
+                                assert forall|t: int, qx: int, qy: int|
+                                    0 <= t < k + 1 && covers(m.src, qx, qy) && #[trigger] covers(
+                                        rects@[t],
+                                        qx,
+                                        qy,
+                                    ) implies covered(
+                                    extra@,
+                                    qx - m.src.x + m.dst_x,
+                                    qy - m.src.y + m.dst_y,
+                                ) by {
+                                    let (px, py) = (qx - m.src.x + m.dst_x, qy - m.src.y + m.dst_y);
+                                    if t < k {
+                                        assert(covered(extra_k, px, py));
+                                        let e = choose|e: int| 0 <= e < extra_k.len() && #[trigger] covers(extra_k[e], px, py);
+                                        assert(covers(extra@[e], px, py));
+                                    } else {
+                                        assert(covers(part, qx, qy));
+                                        assert(covers(extra@[extra_k.len() as int], px, py));
+                                    }
+                                }
+                            }
                         }
+                    }
+                    k += 1;
+                }
+                let more = extra.len();
+                let mut e: usize = 0;
+                while e < more
+                    invariant
+                        more == extra@.len(),
+                        e <= more,
+                        size == self.size_spec(),
+                        self.moves@ == moves_i,
+                        self.damage.wf(),
+                        self.damage.size_spec() == size,
+                        forall|k: int|
+                            0 <= k < self.damage.rects_spec().len() ==> inside_frame(
+                                #[trigger] self.damage.rects_spec()[k],
+                                size,
+                            ),
+                        forall|px: int, py: int|
+                            in_frame(size, px, py) && covered(damage_i, px, py) ==> #[trigger] covered(
+                                self.damage_spec(),
+                                px,
+                                py,
+                            ),
+                        forall|t: int, px: int, py: int|
+                            0 <= t < e && in_frame(size, px, py) && #[trigger] covers(extra@[t], px, py)
+                                ==> covered(self.damage_spec(), px, py),
+                    decreases more - e,
+                {
+                    let ghost damage_e = self.damage_spec();
+                    self.damage.add(extra[e]);
+                    proof {
+                        assert forall|px: int, py: int|
+                            in_frame(size, px, py) && covered(damage_i, px, py) implies #[trigger] covered(
+                            self.damage_spec(),
+                            px,
+                            py,
+                        ) by {
+                            assert(covered(damage_e, px, py));
+                        }
+                        assert forall|t: int, px: int, py: int|
+                            0 <= t < e + 1 && in_frame(size, px, py) && #[trigger] covers(
+                                extra@[t],
+                                px,
+                                py,
+                            ) implies covered(self.damage_spec(), px, py) by {
+                            if t < e {
+                                assert(covered(damage_e, px, py));
+                            }
+                        }
+                    }
+                    e += 1;
+                }
+                self.moves.push(m);
+                proof {
+                    // What the move copies from damage is damage where it arrives.
+                    assert forall|qx: int, qy: int|
+                        #[trigger] covers(m.src, qx, qy) && covered(damage_i, qx, qy) implies covered(
+                        self.damage_spec(),
+                        qx - m.src.x + m.dst_x,
+                        qy - m.src.y + m.dst_y,
+                    ) by {
+                        let (px, py) = (qx - m.src.x + m.dst_x, qy - m.src.y + m.dst_y);
+                        let d = choose|d: int| 0 <= d < damage_i.len() && #[trigger] covers(damage_i[d], qx, qy);
+                        assert(covers(rects@[d], qx, qy));
+                        assert(covered(extra@, px, py));
+                        let t = choose|t: int| 0 <= t < extra@.len() && #[trigger] covers(extra@[t], px, py);
+                        assert(covers(dst(m), px, py));
+                        assert(in_frame(size, px, py));
                     }
                     let q2 = queued.push(i as int);
                     assert forall|k: int| 0 <= k < i implies #[trigger] q2.contains(k) == queued.contains(k) by {
@@ -514,37 +671,13 @@ impl ConnectionDamage {
                             assert(q2[t] == k);
                         }
                     }
-                    assert forall|k: int| 0 <= k < i && !q2.contains(k) implies !overlap(dst(#[trigger] given[k]), m.src) by {
-                        if overlap(dst(given[k]), m.src) {
-                            let (qx, qy) = choose|qx: int, qy: int| covers(dst(given[k]), qx, qy) && covers(m.src, qx, qy);
-                            assert(in_frame(size, qx, qy));
-                            assert(!queued.contains(k));
-                            assert(covered(damage_i, qx, qy));
-                            let e = choose|e: int| 0 <= e < damage_i.len() && #[trigger] covers(damage_i[e], qx, qy);
-                            assert(overlap(damage_i[e], m.src));
-                        }
-                    }
                     assert(self.moves@.subrange(0, moves0.len() as int) =~= moves0);
                     assert(self.moves@ =~= moves_i.push(m));
                     assert forall|j: int| 0 <= j < q2.len() implies 0 <= #[trigger] q2[j] < i + 1
-                        && self.moves@[moves0.len() + j] == given[q2[j]] && queued_ok(
-                        given[q2[j]],
-                        damage0,
-                        given,
-                        q2,
-                        q2[j],
-                        size,
-                    ) by {
+                        && self.moves@[moves0.len() + j] == given[q2[j]] && queued_ok(given[q2[j]], size) by {
                         if j < queued.len() {
                             assert(q2[j] == queued[j]);
-                            assert(queued_ok(given[queued[j]], damage0, given, queued, queued[j], size));
                             assert(self.moves@[moves0.len() + j] == moves_i[moves0.len() + j]);
-                            assert forall|k: int| 0 <= k < q2[j] && !q2.contains(k) implies !overlap(
-                                dst(#[trigger] given[k]),
-                                given[q2[j]].src,
-                            ) by {
-                                assert(q2.contains(k) == queued.contains(k));
-                            }
                         } else {
                             assert(q2[j] == i);
                         }
@@ -561,19 +694,51 @@ impl ConnectionDamage {
                         ) by {
                         let s_i = apply_moves(server, given.take(i as int));
                         lemma_moves_push(server, given.take(i as int), m);
-                        lemma_queue_step(moves_i, damage_i, size, client, s_i, m);
+                        lemma_queue_step(moves_i, damage_i, self.damage_spec(), size, client, s_i, m);
                         assert(self.moves@ =~= moves_i.push(m));
                     }
                     assert forall|px: int, py: int|
                         in_frame(size, px, py) && (covered(damage0, px, py) || exists|k: int|
                             0 <= k < i + 1 && !q2.contains(k) && covers(dst(#[trigger] given[k]), px, py))
                             implies #[trigger] covered(self.damage_spec(), px, py) by {
-                        assert(self.damage_spec() == damage_i);
                         if !covered(damage0, px, py) {
                             let k = choose|k: int| 0 <= k < i + 1 && !q2.contains(k) && covers(dst(#[trigger] given[k]), px, py);
                             assert(q2[queued.len() as int] == i);
                             assert(k < i);
                             assert(q2.contains(k) == queued.contains(k));
+                        }
+                        assert(covered(damage_i, px, py));
+                    }
+                    assert forall|j: int, qx: int, qy: int|
+                        0 <= j < q2.len() && #[trigger] covers(given[q2[j]].src, qx, qy) && pending_at(
+                            damage0,
+                            given,
+                            q2,
+                            q2[j],
+                            qx,
+                            qy,
+                        ) implies covered(
+                        self.damage_spec(),
+                        qx - given[q2[j]].src.x + given[q2[j]].dst_x,
+                        qy - given[q2[j]].src.y + given[q2[j]].dst_y,
+                    ) by {
+                        let g = given[q2[j]];
+                        let (px, py) = (qx - g.src.x + g.dst_x, qy - g.src.y + g.dst_y);
+                        if !covered(damage0, qx, qy) {
+                            let k = choose|k: int| 0 <= k < q2[j] && !q2.contains(k) && covers(dst(#[trigger] given[k]), qx, qy);
+                            assert(q2.contains(k) == queued.contains(k));
+                        }
+                        if j < queued.len() {
+                            assert(q2[j] == queued[j]);
+                            assert(queued_ok(g, size));
+                            assert(pending_at(damage0, given, queued, queued[j], qx, qy));
+                            assert(covered(damage_i, px, py));
+                            assert(covers(dst(g), px, py));
+                            assert(in_frame(size, px, py));
+                        } else {
+                            assert(q2[j] == i);
+                            assert(in_frame(size, qx, qy));
+                            assert(covered(damage_i, qx, qy));
                         }
                     }
                     queued = q2;
@@ -584,6 +749,26 @@ impl ConnectionDamage {
                     assert(self.moves@ == moves_i);
                     assert forall|j: int| 0 <= j < queued.len() implies queued[j] < i by {}
                     assert(!queued.contains(i as int));
+                    assert forall|j: int, qx: int, qy: int|
+                        0 <= j < queued.len() && #[trigger] covers(given[queued[j]].src, qx, qy) && pending_at(
+                            damage0,
+                            given,
+                            queued,
+                            queued[j],
+                            qx,
+                            qy,
+                        ) implies covered(
+                        self.damage_spec(),
+                        qx - given[queued[j]].src.x + given[queued[j]].dst_x,
+                        qy - given[queued[j]].src.y + given[queued[j]].dst_y,
+                    ) by {
+                        let g = given[queued[j]];
+                        let (px, py) = (qx - g.src.x + g.dst_x, qy - g.src.y + g.dst_y);
+                        assert(queued_ok(g, size));
+                        assert(covered(damage_i, px, py));
+                        assert(covers(dst(g), px, py));
+                        assert(in_frame(size, px, py));
+                    }
                     assert forall|client: Pixels, server: Pixels|
                         #![trigger in_sync(moves0, damage0, size, client, server)]
                         in_sync(moves0, damage0, size, client, server) && (forall|k: int|
@@ -698,6 +883,26 @@ impl ConnectionDamage {
                 if !covered(dirty@, px, py) {
                     assert(covered(damage_m, px, py));
                 }
+            }
+            assert forall|j: int, qx: int, qy: int|
+                0 <= j < queued.len() && #[trigger] covers(given[queued[j]].src, qx, qy) && pending_at(
+                    damage0,
+                    given,
+                    queued,
+                    queued[j],
+                    qx,
+                    qy,
+                ) implies covered(
+                self.damage_spec(),
+                qx - given[queued[j]].src.x + given[queued[j]].dst_x,
+                qy - given[queued[j]].src.y + given[queued[j]].dst_y,
+            ) by {
+                let g = given[queued[j]];
+                let (px, py) = (qx - g.src.x + g.dst_x, qy - g.src.y + g.dst_y);
+                assert(queued_ok(g, size));
+                assert(covered(damage_m, px, py));
+                assert(covers(dst(g), px, py));
+                assert(in_frame(size, px, py));
             }
             assert(frame_step(moves0, damage0, self.moves_spec(), self.damage_spec(), given, dirty@, queued, size));
             assert forall|client: Pixels, server: Pixels, server2: Pixels|
@@ -897,5 +1102,127 @@ impl ConnectionDamage {
             }
         }
         Update { moves, damage }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u32 = 24;
+    const H: u32 = 16;
+
+    fn size() -> FrameSize {
+        FrameSize::new(W, H)
+    }
+
+    /// The client of the model: the moves in order, each through a copy, then
+    /// the damage from the server.
+    fn apply(client: &mut [u8], server: &[u8], update: &Update) {
+        for m in &update.moves {
+            let before = client.to_vec();
+            for y in 0..m.src.h {
+                for x in 0..m.src.w {
+                    client[((m.dst_y + y) * W + m.dst_x + x) as usize] =
+                        before[((m.src.y + y) * W + m.src.x + x) as usize];
+                }
+            }
+        }
+        for r in &update.damage {
+            for y in r.y..r.y + r.h {
+                for x in r.x..r.x + r.w {
+                    client[(y * W + x) as usize] = server[(y * W + x) as usize];
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_out_of_damage_is_queued_and_takes_the_damage_along() {
+        let mut d = ConnectionDamage::new(size());
+        d.take_update();
+        d.on_frame(&[], &[Rect::new(2, 2, 4, 4)]);
+        let m = Move {
+            src: Rect::new(0, 0, 10, 8),
+            dst_x: 10,
+            dst_y: 6,
+        };
+        d.on_frame(&[m], &[]);
+        assert_eq!(d.queued_moves(), &[m]);
+        let covered = |x: u32, y: u32| {
+            let here = Rect::new(x, y, 1, 1);
+            d.pending_damage().iter().any(|r| r.intersects(&here))
+        };
+        // The damage where it was, and where the move took it.
+        assert!(covered(2, 2) && covered(5, 5));
+        assert!(covered(12, 8) && covered(15, 11));
+        assert!(!covered(11, 7) && !covered(16, 12));
+    }
+
+    #[test]
+    fn a_move_beyond_the_queue_becomes_damage() {
+        let mut d = ConnectionDamage::new(size());
+        d.take_update();
+        let m = Move {
+            src: Rect::new(0, 0, 4, 4),
+            dst_x: 8,
+            dst_y: 8,
+        };
+        for _ in 0..MAX_QUEUED_MOVES + 1 {
+            d.on_frame(&[m], &[]);
+        }
+        assert_eq!(d.queued_moves().len(), MAX_QUEUED_MOVES);
+        assert_eq!(d.pending_damage(), &[m.dst()]);
+    }
+
+    /// F-4 on a small frame: whatever moves and changes the frames bring and
+    /// however late the client takes its update, it then shows the server.
+    #[test]
+    fn a_client_that_takes_its_updates_late_shows_the_server() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as u32 % below
+        };
+        let mut server: Vec<u8> = (0..W * H).map(|i| i as u8).collect();
+        let mut client = vec![0u8; (W * H) as usize];
+        let mut d = ConnectionDamage::new(size());
+        for step in 0..20_000u32 {
+            let mut moves = Vec::new();
+            for _ in 0..next(3) {
+                let (w, h) = (1 + next(W - 1), 1 + next(H - 1));
+                let m = Move {
+                    src: Rect::new(next(W - w + 1), next(H - h + 1), w, h),
+                    dst_x: next(W - w + 1),
+                    dst_y: next(H - h + 1),
+                };
+                let before = server.clone();
+                for y in 0..h {
+                    for x in 0..w {
+                        server[((m.dst_y + y) * W + m.dst_x + x) as usize] =
+                            before[((m.src.y + y) * W + m.src.x + x) as usize];
+                    }
+                }
+                moves.push(m);
+            }
+            let mut dirty = Vec::new();
+            for _ in 0..next(3) {
+                let (w, h) = (1 + next(6), 1 + next(4));
+                let r = Rect::new(next(W - w + 1), next(H - h + 1), w, h);
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        server[(y * W + x) as usize] = next(256) as u8;
+                    }
+                }
+                dirty.push(r);
+            }
+            d.on_frame(&moves, &dirty);
+            if next(4) == 0 {
+                apply(&mut client, &server, &d.take_update());
+                assert_eq!(client, server, "after step {step}");
+            }
+        }
     }
 }

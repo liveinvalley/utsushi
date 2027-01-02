@@ -20,6 +20,7 @@ use tracing::{Span, debug, info, warn};
 use utsushi_fb::copy::FrameCopy;
 use utsushi_fb::damage::{ConnectionDamage, Update};
 use utsushi_fb::frame::FrameRef;
+use utsushi_fb::marks::Finder;
 use utsushi_fb::pointer::Pointer;
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_os::service::monitor::{Monitor, part};
@@ -138,6 +139,9 @@ struct State {
     /// Where the pointer is, once the source has said so.
     position: Option<(i32, i32)>,
     clients: HashMap<Viewer, Client>,
+    /// Finds the moves that the source does not report (ADR-030). `None` in the
+    /// hub of a View and in a hub without a source.
+    finder: Option<Finder>,
 }
 
 impl State {
@@ -167,6 +171,9 @@ pub(crate) struct Stats {
     pub(crate) frames: AtomicU64,
     pub(crate) dirty_rects: AtomicU64,
     pub(crate) move_rects: AtomicU64,
+    /// The frames in which a move was found by comparing (ADR-030). They are
+    /// not among `move_rects`, which the source reported.
+    pub(crate) found_moves: AtomicU64,
 }
 
 /// One frame source shared by any number of connections, or a frame that never
@@ -184,6 +191,7 @@ impl FrameHub {
             Arc::new(copy_of(&source.frame())),
             source.outputs(),
             source.has_picture(),
+            Some(Finder::new()),
         ));
         let pump = Arc::clone(&hub);
         let span = Span::current();
@@ -203,16 +211,16 @@ impl FrameHub {
     pub(crate) fn of_view() -> Arc<Self> {
         let pixels = [0; 4];
         let one = FrameRef::new(&pixels, FrameSize::new(1, 1), 4).expect("holds its pixel");
-        Arc::new(Self::new(Arc::new(copy_of(&one)), Vec::new(), false))
+        Arc::new(Self::new(Arc::new(copy_of(&one)), Vec::new(), false, None))
     }
 
     /// A hub without a source: this frame, for good, and no cursor.
     pub(crate) fn still(frame: Arc<Frame>) -> Arc<Self> {
         let whole = vec![frame.size().full()];
-        Arc::new(Self::new(frame, whole, true))
+        Arc::new(Self::new(frame, whole, true, None))
     }
 
-    fn new(frame: Arc<Frame>, outputs: Vec<Rect>, picture: bool) -> Self {
+    fn new(frame: Arc<Frame>, outputs: Vec<Rect>, picture: bool, finder: Option<Finder>) -> Self {
         Self {
             state: Mutex::new(State {
                 frame,
@@ -222,6 +230,7 @@ impl FrameHub {
                 cursor_visible: true,
                 position: None,
                 clients: HashMap::new(),
+                finder,
             }),
             stats: Stats::default(),
         }
@@ -258,7 +267,32 @@ impl FrameHub {
         }
         state.picture = picture;
         match event {
-            SourceEvent::Frame { moves, dirty } => {
+            SourceEvent::Frame {
+                mut moves,
+                mut dirty,
+            } => {
+                let state = &mut *state;
+                let reported = moves.len();
+                // The move that the source does not report, found by comparing
+                // the frame with the copy before the copy takes it (ADR-030).
+                // The finder's marks are of the copy: they are no use after a
+                // frame that it has not seen.
+                if let Some(finder) = &mut state.finder {
+                    let looks = moves.is_empty()
+                        && !state.clients.is_empty()
+                        && cropped(frame.size()) == state.frame.size();
+                    let found = if looks {
+                        finder.find(&state.frame.as_frame_ref(), frame, &dirty)
+                    } else {
+                        finder.forget();
+                        None
+                    };
+                    if let Some(found) = found {
+                        self.stats.found_moves.fetch_add(1, Ordering::Relaxed);
+                        moves.push(found.m);
+                        dirty = found.left;
+                    }
+                }
                 // A copy of another size than the source's would mean that
                 // the source changed its size without saying so.
                 let held = Arc::strong_count(&state.frame) > 1;
@@ -270,7 +304,7 @@ impl FrameHub {
                         height = frame.size().height,
                         "frame event with a new size; treated as a size change"
                     );
-                    Self::resize(&mut state, frame, outputs);
+                    Self::resize(state, frame, outputs);
                     return;
                 }
                 debug!(
@@ -286,7 +320,7 @@ impl FrameHub {
                     .fetch_add(dirty.len() as u64, Ordering::Relaxed);
                 self.stats
                     .move_rects
-                    .fetch_add(moves.len() as u64, Ordering::Relaxed);
+                    .fetch_add(reported as u64, Ordering::Relaxed);
                 for client in state.clients.values_mut() {
                     client.damage.on_frame(&moves, &dirty);
                     if !client.quiet {
@@ -329,6 +363,9 @@ impl FrameHub {
             "frame size changed"
         );
         state.frame = Arc::new(copy);
+        if let Some(finder) = &mut state.finder {
+            finder.forget();
+        }
         state.outputs = outputs;
         for client in state.clients.values_mut() {
             client.damage.on_resize(size);

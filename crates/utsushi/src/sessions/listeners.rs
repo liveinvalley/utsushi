@@ -91,7 +91,8 @@ fn summary_interval() -> Interval {
 }
 
 /// A summary line for each session every 10 s: frames, dirty and move
-/// rectangles, and the connections bound to it.
+/// rectangles, the moves found by comparing frames, and the connections
+/// bound to it.
 async fn summary(bindings: Arc<Bindings>) -> io::Result<()> {
     let mut interval = summary_interval();
     interval.tick().await;
@@ -101,14 +102,20 @@ async fn summary(bindings: Arc<Bindings>) -> io::Result<()> {
         let mut counts = HashMap::new();
         for (key, screen) in bindings.screens() {
             let stats = &screen.frames.stats;
-            let now = [&stats.frames, &stats.dirty_rects, &stats.move_rects]
-                .map(|count| count.load(Ordering::Relaxed));
-            let before = last.get(&key).copied().unwrap_or([0; 3]);
+            let now = [
+                &stats.frames,
+                &stats.dirty_rects,
+                &stats.move_rects,
+                &stats.found_moves,
+            ]
+            .map(|count| count.load(Ordering::Relaxed));
+            let before = last.get(&key).copied().unwrap_or([0; 4]);
             info!(
                 session = screen.session,
                 frames = now[0] - before[0],
                 dirty_rects = now[1] - before[1],
                 move_rects = now[2] - before[2],
+                found_moves = now[3] - before[3],
                 clients = screen.frames.clients(),
                 "last 10 s"
             );

@@ -539,14 +539,22 @@ impl Connection<'_> {
             ));
         }
         let whole = part == frame.size().full();
-        if !self.encodings.copy_rect || !whole {
-            // The frame matches the damage, so sending the destinations as
-            // pixels is as good as the copies. A move can come from outside the
-            // part.
+        // The moves that stay copies: those that lie in the part, up to the
+        // first that does not (ADR-030). A move after that one could copy
+        // what it should have moved. The frame matches the damage, so sending
+        // the destinations of the others as pixels is as good as the copies.
+        let copies = if self.encodings.copy_rect {
             update
-                .damage
-                .extend(update.moves.drain(..).map(|m| m.dst()));
-        }
+                .moves
+                .iter()
+                .take_while(|m| part.contains(&m.src) && part.contains(&m.dst()))
+                .count()
+        } else {
+            0
+        };
+        update
+            .damage
+            .extend(update.moves.drain(copies..).map(|m| m.dst()));
         if !whole {
             update.damage = update
                 .damage
@@ -584,14 +592,14 @@ impl Connection<'_> {
         if let Some((header, body)) = cursor {
             add(header, body);
         }
+        let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
         for m in &update.moves {
-            let src = header(m.src, ENCODING_COPY_RECT);
+            let src = header(shown(m.src), ENCODING_COPY_RECT);
             add(
-                header(m.dst(), ENCODING_COPY_RECT),
+                header(shown(m.dst()), ENCODING_COPY_RECT),
                 Body::Copy(src.x, src.y),
             );
         }
-        let shown = |r: Rect| Rect::new(r.x - part.x, r.y - part.y, r.w, r.h);
         // The hub cuts the frame to `MAX_FRAME_DIMENSION` and the damage lies in it.
         let mut uncut = None;
         match choose(&self.list, self.format.format().bits_per_pixel) {

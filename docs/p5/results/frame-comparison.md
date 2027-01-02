@@ -121,6 +121,55 @@ The same real updates given to the finder with all rows and to the others at onc
 
 With fewer rows, scrolled text in a small window is missed; taking all rows for small changes mends that, and a dragged scrollbar stays worse.
 
+## The implementation
+
+The pull request that follows ADR-030: the check of the distance proved (`utsushi-fb/src/found.rs`, F-10), the marks and votes in `marks.rs`, the finder in the hub of a session, the rule of the queue changed (F-3), and the moves kept for a connection that shows one output. Only the changed columns are read, and the finder rests (ideas 1 and 3); one thread.
+
+The devcontainer (arm64), `rfb-measure serve` and `client` on one machine at 1920×1080, 4 seconds each, main (99ef5a6) → the pull request. The client draws. KB an update, and the time from the request to the end of the update (median):
+
+| Content | Encoding | In step | Request held back 30 ms |
+|---|---|---|---|
+| `text` | Tight | 500 KB, 16.7 ms → 13 KB, 16.6 ms | 498 KB, 45 ms → 23 KB, 34 ms |
+| `text` | Tight and JPEG | 500 KB → 13 KB | 502 KB, 47 ms → 23 KB, 35 ms |
+| `desktop` | Tight | 494 KB → 13 KB | 497 KB, 47 ms → 19 KB, 33 ms |
+| `desktop` | Tight and JPEG | 339 KB → 9 KB | 337 KB, 47 ms → 15 KB, 34 ms |
+| `full` | Tight | 1,772 KB → 48 KB | 1,773 KB, 50 ms → 86 KB, 35 ms |
+| `full` | Tight and JPEG | 1,490 KB → 38 KB | 1,489 KB, 49 ms → 77 KB, 38 ms |
+| `video` | Tight | 6,207 KB → 387 KB | 6,207 KB, 48 ms → 749 KB, 38 ms |
+| `video` | Tight and JPEG | 270 KB → 29 KB | 270 KB, 48 ms → 59 KB, 36 ms |
+
+In step, both gave 60 updates a second and ended 16.6 ms after the request: this machine keeps the pace of the source without the finder too. Held back, the updates a second rose from 19 to 22 to 25 to 30. The first rectangle with pixels of `text`, `desktop` and `full` came 14 to 15 ms after the request instead of 4 to 11, as in the trial. A client that draws and compares (`--content`, Tight, 3 seconds) found no picture that differs, for the four contents, before and after.
+
+The time that the hub takes for one frame (`frame` in the log with `--debug`: finding and copying; before, copying alone), Tight, one client:
+
+| Content | main, median / 95% | The pull request, median / 95% |
+|---|---|---|
+| `text` | 0.37 / 0.84 ms | 3.55 / 5.66 ms |
+| `full` | 0.30 / 0.89 | 4.31 / 6.24 |
+| `video` | 0.31 / 1.04 | 2.93 / 4.35 |
+
+These frames change everywhere and move with every frame, so this is the most that finding costs here. The longest single frame took 16 to 36 ms: the first after a client came or after a rest, when the marks of the whole frame before are made and their room is taken. While nobody is registered the hub does not look.
+
+Platform C (x64, 2 cores), the server of main (99ef5a6) → of the pull request, `rfb-measure show` at 1920×1080 in a frame of 2720×1080 with two outputs, the connection showing one; `rfb-measure client --no-draw` on the Linux machine, 4 seconds each. Updates a second, KB an update, and the time from the request to the end of the update (median):
+
+| Content | Encoding | In step | Request held back 30 ms |
+|---|---|---|---|
+| `text` | Tight | 56.4, 503 KB, 16.7 ms → 56.6, 14 KB, 16.7 ms | 24.1, 497 KB, 41 ms → 28.6, 23 KB, 33 ms |
+| `text` | Tight and JPEG | 59.0, 504 KB, 16.8 → 56.8, 14 KB, 16.7 | 23.3, 499 KB, 43 → 28.5, 24 KB, 33 |
+| `text` | ZRLE | 58.4, 524 KB, 16.7 → 56.4, 14 KB, 16.5 | – |
+| `desktop` | Tight | 56.8, 494 KB, 16.6 → 56.8, 12 KB, 16.6 | 24.2, 496 KB, 41 → 28.7, 21 KB, 33 |
+| `desktop` | Tight and JPEG | 56.1, 336 KB, 16.6 → 57.1, 9 KB, 16.6 | 23.9, 334 KB, 42 → 28.6, 14 KB, 33 |
+| `full` | Tight | 42.8, 1,773 KB, 22.2 → 60.2, 47 KB, 16.6 | 19.3, 1,771 KB, 52 → 29.5, 79 KB, 34 |
+| `full` | Tight and JPEG | 35.6, 1,488 KB, 27.9 → 56.9, 40 KB, 16.5 | 17.3, 1,493 KB, 58 → 26.6, 74 KB, 35 |
+| `full` | ZRLE | 41.6, 1,928 KB, 23.4 → 60.4, 44 KB, 16.6 | – |
+| `video` | Tight | 36.0, 6,207 KB, 27.6 → 56.5, 398 KB, 16.6 | 16.5, 6,208 KB, 58 → 22.7, 791 KB, 46 |
+| `video` | Tight and JPEG | 56.5, 270 KB, 16.6 → 60.1, 30 KB, 16.7 | 22.5, 270 KB, 43 → 28.2, 57 KB, 34 |
+| `video` | ZRLE | 40.0, 6,210 KB, 24.4 → 56.9, 395 KB, 16.6 | – |
+
+This is what the trial gave. `text` with Tight and JPEG had 59 updates a second before, where the trial's run had 38 to 45; the other numbers before are those of the trial's runs. The first rectangle with pixels came 15 to 16 ms after the request instead of 5 to 9 for `text`, `desktop` and `full`. A client that draws and compares (Tight, 3 seconds) found no picture that differs, for the four contents, before and after. The summary line of the server counted a found move for every frame (576 of 576 in 10 s). The log of the new server had no line with `closing` or `ERROR`.
+
+Not measured with the implementation: real operations on C (the table of "What a real screen does" is of the trial), and the time of the hub for a frame on C.
+
 ## What was not measured
 
 - A real client over a slow line. The connection that is behind was the client of `rfb-measure` with its request held back.

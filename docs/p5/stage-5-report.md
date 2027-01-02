@@ -66,7 +66,7 @@ Likewise, on 2027-01-02: [LastRect for large updates with JPEG](results/last-rec
 
 Also on 2027-01-02, asked for by the Owner: [the pixels of a rectangle are read and written in loops that take many at once, and in memory that a thread keeps](results/pixel-preparation.md). No specification changes; the bytes are the same.
 
-Also on 2027-01-02, asked for by the Owner: [moves found by comparing frames](results/frame-comparison.md), tried outside the repository and decided as [ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames). The implementation follows in its own pull request.
+Also on 2027-01-02, asked for by the Owner: [moves found by comparing frames](results/frame-comparison.md), tried outside the repository and decided as [ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames). The implementation came in its own pull request, with F-3 changed and F-10 new ([specifications](specifications.md) §13, version 1.8), and was measured again ([the implementation](results/frame-comparison.md#the-implementation)).
 
 Both libraries measured on C with the server: [results/C/libraries.md](results/C/libraries.md). `video` with JPEG: 23 → 58 updates a second; `video` without: 18 → 33 to 37; `full` without JPEG: 31 → 38.
 

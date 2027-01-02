@@ -21,4 +21,5 @@ crates/utsushi-session/src/fold.rs
 # Compares a row of pixels over groups of four bytes, which Verus has no rules
 # for, behind the trait `Rows` of `pieces.rs`. No proof rests on its answer:
 # `pieces::alike` limits it, and the test `is_picture_is_the_rule` checks it.
+crates/utsushi-fb/src/marks.rs
 crates/utsushi-fb/src/rows.rs
