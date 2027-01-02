@@ -33,6 +33,7 @@ rfb-measure client --address 127.0.0.1:5990 --password-file password --encoding 
 
 - `--rtt-ms` holds each request back, as a longer way to the server would.
 - `--ahead` asks again as soon as an update begins to arrive.
+- `--last-rect` puts LastRect on the list: the server may then send the pieces of a large update with JPEG while it still looks at the rest. The second line of times says when the first rectangle with pixels had arrived and when the update ended, both from the request.
 
 ## Recording a client
 

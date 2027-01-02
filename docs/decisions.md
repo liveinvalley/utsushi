@@ -856,3 +856,27 @@ Status: Accepted (Owner, 2027-01-02).
 | Look at the processor when running, with AVX2 code apart | Needs `unsafe` and leaves the proofs; it is what `utsushi-simd` would be (P5 instruction §2 rule 7) |
 | A specification for `as_chunks` given to Verus | A proof escape, which the rules forbid |
 
+## ADR-029: LastRect for large updates with JPEG
+
+Status: Proposed (asked for by the Owner on 2027-01-02; to be accepted with the pull request).
+
+**Context.** The message of an update begins with the number of its rectangles. For Tight with JPEG the server has to look at every cell of the damage before it knows the pieces (specifications §3.3), so nothing was sent until the whole frame was looked at: 0.7 to 3.8 ms on three threads on platform C ([measured](p5/results/C/rows.md)), and no thread encoded meanwhile. LastRect (−224), of the Tight extensions in the community specification, lets the server announce 65,535 and end the rectangles with a marker. TigerVNC and noVNC list it always, guacd with Tight (P5 stage 1).
+
+**Decision.**
+
+1. **For a client that lists LastRect, an update with JPEG allowed and damage of more than two pieces is sent without its number.** The rectangles that are known go first; each part of the frame is cut and encoded as soon as it is looked at; the marker ends the update.
+2. Everything else is announced with its number as before: ZRLE, Raw, Tight without JPEG, and small damage, so that typing keeps its zlib stream.
+3. U-1 gets a second form (P5 instruction §4.1): 65,535 announced, and the marker written once and last. `Running::begin_open`, `add` and `close` prove it.
+4. No rule names a client: the list decides.
+
+**Consequences.** In the devcontainer the first rectangle with pixels arrives 0.6 to 1.7 ms earlier, and `video` with JPEG gains a sixth in updates a second ([measured](p5/results/last-rect.md)); platform C is to be measured. Pieces of one update are cut part by part, so where the damage is in very many rectangles the limit of `MAX_STRIPS` applies to each part and not to the update. An open update is always "large", so a frame that is mostly photo, with little for Tight, begins its zlib stream anew for each piece where it went on with stream 0 before. A client that lists LastRect and does not read it as the extension says would take 65,535 for a number; none is known.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Keep the number | Nothing leaves before the whole frame is looked at |
+| Open for every update of such a client | Small updates gain nothing, and would lose the zlib stream that makes typing small |
+| Open for ZRLE and Tight without JPEG too | Their pieces are known without looking at pixels; there is nothing to wait for |
+| Guess the pieces before looking, and announce that number | A cell that turns out otherwise would need a piece more or less |
+
