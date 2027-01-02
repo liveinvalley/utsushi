@@ -191,6 +191,19 @@ impl Painter {
         };
         // Given back first, so that the session's hub need not copy it.
         drop(frame);
+        {
+            let f = shared.picture();
+            let (w, h) = (f.size().width as usize, f.size().height as usize);
+            let mut lit = 0usize;
+            for y in 0..h {
+                let row = &f.pixels()[y * f.stride()..][..w * 4];
+                lit += row
+                    .chunks_exact(4)
+                    .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+                    .count();
+            }
+            tracing::info!(lit, "diagnostics: view picture");
+        }
         debug!(us = start.elapsed().as_micros(), "view drawn");
         if matches!(&event, SourceEvent::Frame { dirty, .. } if dirty.is_empty()) {
             // The pointer has moved outside the part.

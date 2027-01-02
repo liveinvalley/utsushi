@@ -282,12 +282,58 @@ impl FrameHub {
                     let looks = moves.is_empty()
                         && !state.clients.is_empty()
                         && cropped(frame.size()) == state.frame.size();
+                    {
+                        // Temporary diagnostics for the arm64 service test.
+                        let count = |f: &FrameRef<'_>| {
+                            let (w, h) = (f.size().width as usize, f.size().height as usize);
+                            let mut lit = 0usize;
+                            for y in 0..h {
+                                let row = &f.pixels()[y * f.stride()..][..w * 4];
+                                lit += row
+                                    .chunks_exact(4)
+                                    .filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
+                                    .count();
+                            }
+                            lit
+                        };
+                        let (copy, new) = (state.frame.as_frame_ref(), frame);
+                        let (w, h) = (copy.size().width as usize, copy.size().height as usize);
+                        let mut differ = 0usize;
+                        if looks {
+                            for y in 0..h {
+                                let a = &copy.pixels()[y * copy.stride()..][..w * 4];
+                                let b = &new.pixels()[y * new.stride()..][..w * 4];
+                                differ += a
+                                    .chunks_exact(4)
+                                    .zip(b.chunks_exact(4))
+                                    .filter(|(p, q)| p != q)
+                                    .count();
+                            }
+                        }
+                        info!(
+                            looks,
+                            clients = state.clients.len(),
+                            copy_lit = count(&copy),
+                            new_lit = count(new),
+                            differ,
+                            rects = dirty.len(),
+                            first = ?dirty.first(),
+                            "diagnostics: before the finder"
+                        );
+                    }
                     let found = if looks {
                         finder.find(&state.frame.as_frame_ref(), frame, &dirty)
                     } else {
                         finder.forget();
                         None
                     };
+                    info!(
+                        found = found.is_some(),
+                        left = found.as_ref().map(|f| f.left.len()),
+                        changed = found.as_ref().map(|f| f.changed),
+                        moved = found.as_ref().map(|f| f.m.is_some()),
+                        "diagnostics: after the finder"
+                    );
                     if let Some(found) = found {
                         if let Some(m) = found.m {
                             self.stats.found_moves.fetch_add(1, Ordering::Relaxed);
