@@ -55,6 +55,7 @@ Raw gains by it too: several strips may be converted at once.
 Later, without a change of approved text:
 
 - [The search for pictures made faster](results/C/search.md), with the same answers.
+- [The row comparison of the search in a form that x64 does many pixels at once](results/C/rows.md), with the same answers: a frame of text is looked at in 0.95 ms instead of 3.0 on C. That comparison, about ten lines without `unsafe`, is now plain Rust that Verus does not see ([ADR-028](../decisions.md#adr-028-the-row-comparison-of-the-search-is-outside-verus), the Owner's choice on 2027-01-02).
 - [The bytes of the pixels written faster](results/C/pixel-bytes.md), with the same bytes: 5.8 ms become 2.5 ms for a frame in the devcontainer, about a tenth less on C.
 
 And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib-rs` packs the encodings](results/zlib-rs.md), and what does not shrink is stored ([ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings), specifications version 1.5). `miniz_oxide` still unpacks what clients send.
