@@ -15,6 +15,9 @@ $measure = "$program\rfb-measure.exe"
 
 if ($Install) {
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\utsushi'
+    # Content that is still shown would keep its program in use.
+    Stop-ScheduledTask rfb-measure -ErrorAction SilentlyContinue
+    Get-Process rfb-measure -ErrorAction SilentlyContinue | Stop-Process -Force
     Stop-Service utsushi
     foreach ($exe in 'utsushi.exe', 'utsushi-helper.exe', 'rfb-measure.exe') {
         for ($i = 0; (Test-Path "$program\$exe") -and $i -lt 20; $i++) {

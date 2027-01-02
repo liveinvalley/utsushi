@@ -22,6 +22,18 @@ Approved by the Owner on 2027-01-01, and in this report's last pull request:
 2. **Three encodings at once** for a connection instead of two. Still three rectangles are held.
 3. **The search for pictures is shared among the threads**, and leaves a cell as soon as it is clear that it is text (`pieces::pictures`, `pieces_with`; proved).
 
+**On platform C, measured after the merge** ([results](results/C/way-e.md)). Updates a second; in parentheses pull request 103, neither with a client that draws:
+
+| | `text` | `desktop` | `full` | `video` |
+|---|---|---|---|---|
+| ZRLE | 45.5 (42.7) | 53.5 (47.1) | 28.5 (24.9) | 17.2 (15.0) |
+| Tight | 49.5 (31.3) | 52.0 (33.6) | 30.7 (17.3) | 19.1 (10.6) |
+| Tight with JPEG | 42.8 (23.3) | 40.6 (24.6) | 19.5 (12.7) | 21.0 (16.8) |
+
+- Tight gains 55 to 80%, and with JPEG 25 to 84%. ZRLE gains 7 to 15%, from the third encoding at once.
+- **If the client draws, `full` has 25.7 with Tight and 20.5 with ZRLE.** So ZRLE still misses the 25 of the instruction there; `text` and `desktop` meet it with both.
+- With JPEG the first byte leaves after 4.6 ms in `text` and 9.8 ms in `video`, before after 13 to 20.
+
 In the container, as [below](#measured-in-the-devcontainer): updates a second, one run of 4 s each.
 
 | | `text` | `full` | `video` |
@@ -157,5 +169,4 @@ JPEG is unpacked by `zune-jpeg`, and zlib by `zlib-rs` or the other half of `min
 
 ## Next
 
-1. **Measure the last changes on C**, together with the test procedure of stage 6, so that the stack starts only once more. Expected there: the gain of way E with three at once as measured, and with JPEG more than that.
-2. Stage 6, the test procedure.
+Stage 6, the test procedure.

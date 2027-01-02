@@ -25,6 +25,8 @@ struct Source {
     number: u32,
     next: Instant,
     every: Duration,
+    /// After this time the last frame stays.
+    until: Option<Instant>,
 }
 
 impl FrameSource for Source {
@@ -42,6 +44,12 @@ impl FrameSource for Source {
         thread::sleep(self.next.saturating_duration_since(Instant::now()));
         // Late frames are left out, as a screen does.
         self.next = (self.next + self.every).max(Instant::now());
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Some(SourceEvent::Frame {
+                moves: Vec::new(),
+                dirty: Vec::new(),
+            });
+        }
         self.number += 1;
         let stamp = Stamp {
             number: self.number,
@@ -79,7 +87,13 @@ impl Bound for Always {
     }
 }
 
-pub fn run(listen: &str, password: Vec<u8>, content: Content, rate: f64) -> io::Result<()> {
+pub fn run(
+    listen: &str,
+    password: Vec<u8>,
+    content: Content,
+    rate: f64,
+    seconds: Option<f64>,
+) -> io::Result<()> {
     let pixels = vec![0; content.bytes()];
     let source = Source {
         content,
@@ -87,6 +101,7 @@ pub fn run(listen: &str, password: Vec<u8>, content: Content, rate: f64) -> io::
         number: 0,
         next: Instant::now(),
         every: Duration::from_secs_f64(1.0 / rate),
+        until: seconds.map(|s| Instant::now() + Duration::from_secs_f64(s)),
     };
     let screen = Screen::new(1, FrameHub::spawn(source)?, Arc::new(Nowhere));
     let bound = Arc::new(Always(Arc::new(screen), watch::Sender::new(())));
