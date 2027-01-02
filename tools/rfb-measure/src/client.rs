@@ -156,6 +156,10 @@ pub fn run(o: &Options) -> io::Result<()> {
 
     let mut reference: Option<(Content, Vec<u8>)> = None;
     let (mut waits, mut arrivals, mut draws, mut ages) = (vec![], vec![], vec![], vec![]);
+    // From the request to the end of the first rectangle with pixels, and to the end of
+    // the update. With LastRect the first byte says little: it may leave before any
+    // pixel is encoded.
+    let (mut firsts, mut ends) = (vec![], vec![]);
     let (mut updates, mut pictures, mut last) = (0u32, 0u32, None);
     let mut first = None;
     let (mut rects, mut wrong, mut worst, mut off, mut compared) = (0usize, 0u32, 0u8, 0u64, 0u64);
@@ -183,6 +187,7 @@ pub fn run(o: &Options) -> io::Result<()> {
         let count = u16_at(&read(&mut r, 3)?, 1);
         let begun = Instant::now();
         waits.push((begun - asked).as_secs_f64() * 1e3);
+        let (requested, mut first_rect) = (asked, None);
         if o.ahead {
             ask(true, &canvas);
             asked = Instant::now();
@@ -193,11 +198,16 @@ pub fn run(o: &Options) -> io::Result<()> {
                 break;
             };
             let start = Instant::now();
+            if header.w > 0 && header.h > 0 && header.encoding >= 0 {
+                first_rect.get_or_insert(start);
+            }
             canvas.draw(header, &body)?;
             drawing += start.elapsed();
             rects += 1;
         }
         arrivals.push(begun.elapsed().as_secs_f64() * 1e3);
+        firsts.extend(first_rect.map(|at| (at - requested).as_secs_f64() * 1e3));
+        ends.push(requested.elapsed().as_secs_f64() * 1e3);
         draws.push(drawing.as_secs_f64() * 1e3);
         updates += 1;
         if let Some(s) = stamp(&canvas.pixels, canvas.width) {
@@ -257,6 +267,9 @@ pub fn run(o: &Options) -> io::Result<()> {
             // The first picture may be from before the content was there: without a
             // client, nothing is captured.
             (wrong, worst, off, compared) = (0, 0, 0, 0);
+            for v in [&mut firsts, &mut ends] {
+                v.clear();
+            }
             for v in [&mut waits, &mut arrivals, &mut draws, &mut ages] {
                 v.clear();
             }
@@ -289,6 +302,11 @@ pub fn run(o: &Options) -> io::Result<()> {
                 spread(&mut arrivals),
                 spread(&mut draws),
                 spread(&mut ages)
+            );
+            println!(
+                "ms, median/95 %/most: request to first rectangle {}, request to end {}",
+                spread(&mut firsts),
+                spread(&mut ends)
             );
             if o.content.is_some() {
                 let mean = off as f64 / compared.max(1) as f64;

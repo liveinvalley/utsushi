@@ -62,7 +62,9 @@ And with a change of approved text, asked for by the Owner on 2027-01-01: [`zlib
 
 Likewise: [`libjpeg-turbo-rs` makes the JPEG](results/jpeg-turbo.md) ([ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)), in two steps: first the library, then the pixels go to it as they are in the frame (specifications version 1.6). It has `unsafe` code, which `jpeg-encoder` as built before had not.
 
-Both measured on C with the server: [results/C/libraries.md](results/C/libraries.md). `video` with JPEG: 23 → 58 updates a second; `video` without: 18 → 33 to 37; `full` without JPEG: 31 → 38.
+Likewise, on 2027-01-02: [LastRect for large updates with JPEG](results/last-rect.md) ([ADR-029](../decisions.md#adr-029-lastrect-for-large-updates-with-jpeg), specifications version 1.7, U-1 of the instruction): the pieces are sent while the rest of the frame is still looked at.
+
+Both libraries measured on C with the server: [results/C/libraries.md](results/C/libraries.md). `video` with JPEG: 23 → 58 updates a second; `video` without: 18 → 33 to 37; `full` without JPEG: 31 → 38.
 
 ## Measured on platform C
 

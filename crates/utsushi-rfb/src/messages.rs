@@ -48,6 +48,10 @@ pub const ENCODING_RAW: i32 = 0;
 pub const ENCODING_COPY_RECT: i32 = 1;
 #[verus_verify]
 pub const ENCODING_DESKTOP_SIZE: i32 = -223;
+/// LastRect: the server may leave the number of rectangles open and end them
+/// with a marker (the Tight extensions of the community specification).
+#[verus_verify]
+pub const ENCODING_LAST_RECT: i32 = -224;
 #[verus_verify]
 pub const ENCODING_CURSOR: i32 = -239;
 #[verus_verify]

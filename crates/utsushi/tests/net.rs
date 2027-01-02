@@ -130,6 +130,8 @@ async fn many_pieces_at_once_stay_in_order() {
         &[TIGHT, CURSOR],
         &[TIGHT, -24, CURSOR],
         &[CURSOR],
+        // LastRect: the pieces are sent while the rest is still looked at.
+        &[TIGHT, -24, -224, CURSOR],
     ] {
         // The first frame is compared as it is, so JPEG comes after it.
         let mut c = ready_client(addr, &ctl, FORMATS[0], &[CURSOR]).await;
@@ -148,9 +150,11 @@ async fn many_pieces_at_once_stay_in_order() {
             c.request(true).await;
         }
         for (i, c) in clients.iter_mut().enumerate() {
-            c.read_update().await.expect("update");
+            let info = c.read_update().await.expect("update");
+            // Only who asked for it gets an update without a number.
+            assert_eq!(info.last_rect, i == 4, "client {i}");
             // JPEG has a loss, so there what it has drawn is compared elsewhere.
-            assert_eq!(c.jpegs.is_empty(), i != 2, "client {i}");
+            assert_eq!(c.jpegs.is_empty(), i != 2 && i != 4, "client {i}");
             let mut expected = ctl.model.clone();
             for &[x, y, w, h] in &c.jpegs {
                 let mut sum = 0;
@@ -207,11 +211,12 @@ async fn a_photo_goes_as_jpeg() {
     ] {
         let mut c = Client::connect(addr, PASSWORD).await.unwrap();
         c.set_pixel_format(format).await;
-        let mut list = vec![TIGHT, CURSOR, RAW];
+        // LastRect too: a frame this small is announced with its number all the same.
+        let mut list = vec![TIGHT, CURSOR, RAW, -224];
         list.extend(quality.map(|q| -32 + q));
         c.set_encodings(&list).await;
         c.request(false).await;
-        c.read_update().await.unwrap();
+        assert!(!c.read_update().await.unwrap().last_rect);
         let Some(most) = most else {
             assert!(c.jpegs.is_empty());
             c.check(&start_model);

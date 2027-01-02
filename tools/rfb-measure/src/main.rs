@@ -19,7 +19,7 @@ use std::time::Duration;
 
 const USAGE: &str = "usage:
   rfb-measure client --address <host:port> --password-file <file> --encoding raw|zrle|tight|jpeg
-              [--seconds 10] [--ahead] [--rtt-ms 0] [--content <kind>] [--save <png>]
+              [--seconds 10] [--ahead] [--last-rect] [--rtt-ms 0] [--content <kind>] [--save <png>]
   rfb-measure record --listen <ip:port> --to <host:port> [--mbit <rate>]
   rfb-measure serve --listen <ip:port> --password-file <file> --content <kind>
               [--size 1920x1080] [--rate 60] [--debug]
@@ -36,7 +36,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Given, String> {
     let mut args = args;
     while let Some(a) = args.next() {
         let key = a.strip_prefix("--").ok_or(format!("unexpected: {a}"))?;
-        let value = if ["ahead", "debug"].contains(&key) {
+        let value = if ["ahead", "debug", "last-rect"].contains(&key) {
             String::new()
         } else {
             args.next().ok_or(format!("--{key} needs a value"))?
@@ -71,7 +71,7 @@ fn password(given: &Given) -> Result<Vec<u8>, String> {
 }
 
 /// The encoding asked for, and what goes with it in every case.
-fn encodings(name: &str) -> Result<Vec<i32>, String> {
+fn encodings(name: &str, last_rect: bool) -> Result<Vec<i32>, String> {
     let mut list = match name {
         "raw" => vec![],
         "zrle" => vec![wire::ZRLE],
@@ -81,6 +81,7 @@ fn encodings(name: &str) -> Result<Vec<i32>, String> {
         _ => return Err(format!("--encoding: {name}")),
     };
     list.extend([wire::COPY_RECT, wire::RAW, wire::DESKTOP_SIZE, wire::CURSOR]);
+    list.extend(last_rect.then_some(wire::LAST_RECT));
     Ok(list)
 }
 
@@ -92,7 +93,10 @@ fn run() -> Result<(), String> {
         "client" => client::run(&client::Options {
             address: needed(&given, "address")?,
             password: password(&given)?,
-            encodings: encodings(&needed(&given, "encoding")?)?,
+            encodings: encodings(
+                &needed(&given, "encoding")?,
+                given.contains_key("last-rect"),
+            )?,
             seconds: number(&given, "seconds", 10.0)?,
             ahead: given.contains_key("ahead"),
             rtt: Duration::from_secs_f64(number(&given, "rtt-ms", 0.0)? / 1e3),

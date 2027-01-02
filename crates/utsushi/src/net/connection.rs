@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use utsushi_fb::cursor::convert_cursor;
 use utsushi_fb::encoding::{Coding, ENCODING_TIGHT, ENCODING_ZRLE, choose};
-use utsushi_fb::pieces::pieces;
+use utsushi_fb::pieces::{CELL, MAX_PIECE_WIDTH, pieces};
 use utsushi_fb::pixel::{self, ValidPixelFormat};
 use utsushi_fb::rect::{FrameSize, Rect};
 use utsushi_fb::rows::Chunks;
@@ -17,7 +17,7 @@ use utsushi_rfb::clipboard::{Extended, Offer, Peer, Stream, Taken as Piece, unpa
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::keys::{KeyPath, Mapped};
 use utsushi_rfb::messages::{
-    ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE,
+    ClientMessage, ENCODING_COPY_RECT, ENCODING_CURSOR, ENCODING_DESKTOP_SIZE, ENCODING_LAST_RECT,
     ENCODING_QEMU_EXTENDED_KEY_EVENT, ENCODING_RAW, PixelFormat,
 };
 use utsushi_rfb::outbox::MAX_RECTANGLE;
@@ -612,7 +612,13 @@ impl Connection<'_> {
                 jpeg: Some(quality),
             } => {
                 let damage = update.damage;
+                // Worth it from about two pieces on: below that the cells are looked
+                // at sooner than a thread is woken, and typing keeps its zlib stream.
+                let pixels = damage.iter().map(|r| u64::from(r.w) * u64::from(r.h));
+                let open = self.list.contains(&ENCODING_LAST_RECT)
+                    && pixels.sum::<u64>() > u64::from(2 * MAX_PIECE_WIDTH * CELL);
                 uncut = damage.iter().any(|r| !r.is_empty()).then(|| Uncut {
+                    open,
                     damage: damage.into(),
                     corner: (part.x, part.y),
                     level,

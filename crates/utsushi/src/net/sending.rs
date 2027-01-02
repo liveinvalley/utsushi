@@ -9,7 +9,12 @@
 //! Up to [`AT_ONCE`] rectangles of a connection are encoded at once. The [`Outbox`]
 //! keeps them in order, and [`need`] is the one place that says which zlib stream a
 //! rectangle uses (P5 specifications §4.5).
+//!
+//! A large update that may have JPEG, for a client that takes LastRect, is begun
+//! before its damage is cut ([`Uncut::open`]): what is looked at is cut and encoded
+//! while threads look at the rest (P5 specifications §4.2).
 
+use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -115,6 +120,9 @@ fn is_large(bodies: &[Body]) -> bool {
 /// The damage of an update for a client that takes JPEG. Threads look at every pixel of
 /// it before it is cut.
 pub(crate) struct Uncut {
+    /// The client takes LastRect and the damage is large: each part of it is cut and
+    /// sent as soon as its cells are looked at, and a marker ends the update.
+    pub(crate) open: bool,
     pub(crate) damage: Arc<[Rect]>,
     /// The corner of the frame that the client sees at 0, 0.
     pub(crate) corner: (u32, u32),
@@ -140,12 +148,16 @@ struct Looking {
     pictures: Vec<bool>,
     /// The rows that no thread has yet.
     rows: std::ops::Range<u32>,
+    /// How many threads are looking.
+    out: usize,
 }
 
 /// An update whose rectangles are fixed.
 struct Fixed {
     running: Running,
-    bodies: std::iter::Peekable<std::vec::IntoIter<Body>>,
+    /// Those that are known and not given out. More may come while the damage is
+    /// looked at ([`Uncut::open`]).
+    bodies: VecDeque<Body>,
     /// See [`need`].
     large: bool,
     frame: Arc<Frame>,
@@ -268,15 +280,84 @@ impl Sending {
         let first = touched().map(|r| r.y / CELL).min();
         let end = touched().map(|r| (r.y + r.h).div_ceil(CELL)).max();
         let cells = size.width.div_ceil(CELL) as usize * size.height.div_ceil(CELL) as usize;
+        let open = uncut.open;
         self.looking = Some(Looking {
             pictures: vec![false; cells],
             rows: first.unwrap_or(0)..end.unwrap_or(0),
+            out: 0,
             update,
         });
+        if open {
+            self.open(auth)?;
+        }
         self.look(auth)
     }
 
-    /// Gives out rows of cells to be looked at. Cuts the damage when all are known.
+    /// Begins an update whose number of rectangles is left open, with those that are
+    /// known already. The rest follows as the damage is looked at.
+    fn open(&mut self, auth: &Authenticated) -> io::Result<()> {
+        let looking = self.looking.as_mut();
+        let update = &mut looking.ok_or_else(|| broken("nothing to cut"))?.update;
+        let bodies = VecDeque::from(std::mem::take(&mut update.bodies));
+        if let Some(progress) = &mut self.progress {
+            progress.rects = bodies.len();
+        }
+        let mut head = Vec::new();
+        let running = Running::begin_open(auth, std::mem::take(&mut update.headers), &mut head)
+            .ok_or_else(|| broken("a marker among the rectangles"))?;
+        let (frame, format) = (Arc::clone(&update.frame), update.format);
+        let ticket = self.outbox.lend(Need::Nothing, 0);
+        self.hold(ticket.ok_or_else(|| broken("no room"))?, head)?;
+        self.update = Some(Fixed {
+            running,
+            large: true,
+            bodies,
+            frame,
+            format,
+        });
+        self.go_on()
+    }
+
+    /// The cells of these rows are known, and the number of rectangles is open: cuts
+    /// the damage that lies in them.
+    fn cut_rows(&mut self, rows: std::ops::Range<u32>) -> io::Result<()> {
+        let (Some(looking), Some(fixed)) = (&self.looking, &mut self.update) else {
+            return Err(broken("nothing to cut"));
+        };
+        if !fixed.running.marked() {
+            return Err(broken("the number of the rectangles is announced"));
+        }
+        let uncut = looking.update.uncut.as_ref();
+        let uncut = uncut.ok_or_else(|| broken("no damage"))?;
+        let size = fixed.frame.size();
+        let top = rows.start * CELL;
+        let band = Rect::new(0, top, size.width, (rows.end * CELL).min(size.height) - top);
+        let damage: Vec<Rect> = uncut
+            .damage
+            .iter()
+            .filter_map(|r| r.intersect(&band))
+            .collect();
+        let ((x, y), level) = (uncut.corner, uncut.level);
+        for p in pieces_with(&damage, size, &looking.pictures) {
+            let r = p.rect;
+            let shown = Rect::new(r.x - x, r.y - y, r.w, r.h);
+            if !fixed.running.add(header(shown, ENCODING_TIGHT)) {
+                return Err(broken("the list of the rectangles is closed"));
+            }
+            fixed.bodies.push_back(if p.jpeg {
+                Body::Jpeg(r, level, uncut.quality)
+            } else {
+                Body::Tight(r, level)
+            });
+            if let Some(progress) = &mut self.progress {
+                progress.rects += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives out rows of cells to be looked at. When all are known, cuts the damage,
+    /// or ends the list of the rectangles if their number was left open.
     fn look(&mut self, auth: &Authenticated) -> io::Result<()> {
         while let Some(looking) = &mut self.looking {
             if looking.rows.is_empty() {
@@ -285,6 +366,7 @@ impl Sending {
             let Some(turn) = another(&self.jobs) else {
                 return Ok(());
             };
+            looking.out += 1;
             let size = looking.update.frame.size();
             let columns = size.width.div_ceil(CELL);
             // As much as about one piece, so that others get their turn.
@@ -300,10 +382,18 @@ impl Sending {
                 Job::Looked(at, seen)
             });
         }
-        if self.jobs.is_empty() {
-            self.cut(auth)?;
+        if self.looking.as_ref().is_none_or(|l| l.out > 0) {
+            return Ok(());
         }
-        Ok(())
+        let Some(fixed) = &mut self.update else {
+            return self.cut(auth);
+        };
+        if !fixed.running.close() {
+            return Err(broken("the list of the rectangles is closed"));
+        }
+        fixed.bodies.push_back(Body::Bare);
+        self.looking = None;
+        self.go_on()
     }
 
     /// It is known which cells are pictures.
@@ -343,7 +433,7 @@ impl Sending {
         self.update = Some(Fixed {
             running,
             large: is_large(&update.bodies),
-            bodies: update.bodies.into_iter().peekable(),
+            bodies: update.bodies.into(),
             frame: update.frame,
             format: update.format,
         });
@@ -361,8 +451,11 @@ impl Sending {
     /// Gives out rectangles to be encoded, as long as there is room for them.
     fn go_on(&mut self) -> io::Result<()> {
         while let Some(update) = &mut self.update {
-            let Some(body) = update.bodies.peek() else {
-                self.update = None;
+            let Some(body) = update.bodies.front() else {
+                // More may come.
+                if self.looking.is_none() {
+                    self.update = None;
+                }
                 return Ok(());
             };
             let level = match body {
@@ -381,7 +474,8 @@ impl Sending {
             let Some(ticket) = self.outbox.lend(need(body, update.large), level) else {
                 return Ok(());
             };
-            let (Some(body), Some(header)) = (update.bodies.next(), update.running.next_header())
+            let (Some(body), Some(header)) =
+                (update.bodies.pop_front(), update.running.next_header())
             else {
                 return Err(broken("more bodies than headers"));
             };
@@ -462,8 +556,16 @@ impl Sending {
                 return match job {
                     Job::Looked(at, seen) => {
                         let looking = self.looking.as_mut();
-                        let all = &mut looking.ok_or_else(|| broken("nothing to cut"))?.pictures;
-                        all[at..at + seen.len()].copy_from_slice(&seen);
+                        let looking = looking.ok_or_else(|| broken("nothing to cut"))?;
+                        looking.pictures[at..at + seen.len()].copy_from_slice(&seen);
+                        looking.out -= 1;
+                        if self.update.is_some() {
+                            let columns = looking.update.frame.size().width.div_ceil(CELL);
+                            let first = at as u32 / columns;
+                            self.cut_rows(first..first + seen.len() as u32 / columns)?;
+                            // What is cut is encoded before more is looked at.
+                            self.go_on()?;
+                        }
                         self.look(auth)
                     }
                     Job::Encoded(done, took) => {
@@ -473,7 +575,8 @@ impl Sending {
                         if let Some(progress) = &mut self.progress {
                             progress.encoding += took;
                         }
-                        self.go_on()
+                        self.go_on()?;
+                        self.look(auth)
                     }
                 };
             }
