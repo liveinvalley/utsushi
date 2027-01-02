@@ -832,3 +832,27 @@ Status: Accepted (Owner, 2027-01-01).
 | libjpeg-turbo, in C | As fast, and old and much used. But C code in the same service, and a C compiler for every target |
 | JPEG in a process of its own, without rights | It would keep a fault in the library away from SYSTEM. It costs a copy of every piece both ways and a new kind of process; to look at if the library shows faults |
 
+## ADR-028: The row comparison of the search is outside Verus
+
+Status: Accepted (Owner, 2027-01-02).
+
+**Context.** The search for pictures compares each row of a cell with itself and the row above (`pieces::alike`). On platform C it was about seven times slower than on arm64, while zlib and JPEG were 2.7 times slower: written with an index, the compiler for x64 compares one pixel at a time. Thirteen ways of writing the loop with an index were tried, and none became operations on many pixels at once with the instructions that every x64 processor has. Written over groups of four bytes with iterators it does, on x64 and arm64, without `unsafe`. Verus has no rules for `as_chunks`, and giving it some would be a proof escape.
+
+**Decision.**
+
+1. **The comparison of one row is plain Rust in `utsushi-fb/src/rows.rs`**, behind the trait `pieces::Rows`, and the file is in `verus-coverage-allowlist.txt`. It has no `unsafe`; the crate still forbids it.
+2. **No proof rests on what it returns.** The trait promises nothing, and the proved `pieces::alike` limits the count to the width of the cell. Everything else of the search stays proved.
+3. What it counts is shown by the test `is_picture_is_the_rule`, row by row against the rule written down plainly.
+4. No proof escape is added, and no flag of the build changes.
+
+**Consequences.** On C a frame of text is looked at in 0.95 ms instead of 3.0, and `full` in 3.7 instead of 6.1 ([measured](p5/results/C/rows.md)). `pieces`, `pictures` and `is_picture` take the implementation as a type, so callers name `rows::Chunks`. About ten lines of the search can no longer be wrong in a way that breaks a proof, but can count wrongly; then a cell goes as JPEG or not against the rule, and nothing else follows. That the form is fast rests on the compiler, and is not checked by a test: a later compiler may do worse, and only a measurement shows it.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it | The search of a frame takes 2 to 2.5 ms longer on one thread on C, for every update of a client with JPEG |
+| Build for processors with AVX2 | The code stays in Verus, and in a trial of the comparison alone 4.9 ms became 3.1. But the service would not start on processors without AVX2, and the index form got slower with such flags (4.9 to 8.5 ms) until rewritten |
+| Look at the processor when running, with AVX2 code apart | Needs `unsafe` and leaves the proofs; it is what `utsushi-simd` would be (P5 instruction §2 rule 7) |
+| A specification for `as_chunks` given to Verus | A proof escape, which the rules forbid |
+

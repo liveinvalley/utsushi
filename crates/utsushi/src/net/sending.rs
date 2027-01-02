@@ -24,6 +24,7 @@ use utsushi_fb::encoding::ENCODING_TIGHT;
 use utsushi_fb::pieces::{CELL, MAX_PIECE_WIDTH, pictures, pieces_with};
 use utsushi_fb::pixel::ValidPixelFormat;
 use utsushi_fb::rect::Rect;
+use utsushi_fb::rows::Chunks;
 use utsushi_fb::zrle;
 use utsushi_rfb::handshake::Authenticated;
 use utsushi_rfb::jpeg::Pictures;
@@ -295,7 +296,7 @@ impl Sending {
             let uncut = looking.update.uncut.as_ref();
             let damage = Arc::clone(&uncut.ok_or_else(|| broken("no damage"))?.damage);
             self.start(turn, move || {
-                let seen = pictures(&damage, size, &frame.as_frame_ref(), first, end);
+                let seen = pictures::<Chunks>(&damage, size, &frame.as_frame_ref(), first, end);
                 Job::Looked(at, seen)
             });
         }
