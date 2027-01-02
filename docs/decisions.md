@@ -944,3 +944,29 @@ ADR-028 left the flags alone and rewrote a loop, because AVX2 for the whole buil
 | Single features (`+sse4.2,+popcnt`) | The same instructions; the named level is shorter and is what GCC and Clang call it |
 | arm64 left as it is (NEON) | Safe without the reports, but every supported processor has ARMv8.1, and the atomic operations stay loops of two instructions that can fail and repeat |
 | DotProd, SVE for arm64 | Not part of ARMv8.1; the Snapdragon X Elite has no SVE |
+
+---
+
+## ADR-032: Release builds are optimised across the whole program
+
+Status: Accepted (approved by the Owner on 2027-01-02, after the measurement below).
+
+**Context.** The release profile was Cargo's default: each crate is compiled in up to 16 units at once, and only a thin optimisation across the units of one crate follows. A call from one crate into another (`utsushi-session` into `utsushi-fb`, `utsushi-rfb` into the zlib and JPEG crates) is put in line only where the function is generic or marked `#[inline]`. The work of the product is in loops over pixels that cross these borders.
+
+**Decision.**
+
+1. **`lto = "fat"`** in `[profile.release]` of the workspace (`Cargo.toml`): the code of all crates of a program is optimised as one module when it is linked.
+2. **`codegen-units = 1`** in the same profile: each crate is compiled as one unit.
+3. The debug profile stays as it is, and so do `cargo test` and `cargo clippy` without `--release`. The profile of benchmarks follows the release profile.
+
+**Consequences.** Every release build has the settings: CI, `scripts/xbuild.sh`, the release artefacts and `rfb-measure`. The programs of the cross build get smaller: `utsushi.exe` from 5.03 to 4.71 MB on x64 and from 4.44 to 4.18 MB on arm64, `utsushi-helper.exe` from 2.18 to 0.66 MB and from 1.94 to 0.60 MB. A release build of the whole workspace for both targets took 2 min 20 s instead of 2 min 06 s in the devcontainer (8 cores), with less processor time (7 min 48 s instead of 10 min 03 s), because less runs at once; a change to one crate now optimises every program that contains it again. AWS-LC, in C and assembler, is not part of the optimisation. Numbers in the reports of P5 that were taken with a release build are from the profile before. Measured on 2027-01-02 against the same commit with the profile before, 1920×1080. On platform C (x64, g4dn.xlarge), the steps alone (`rfb-measure bench`, three runs in turns, one thread): −2.0% over all lines; Tight of `text` takes 15.6 ms instead of 16.3, of `full` 31.1 instead of 32.6, Tight with JPEG of `full` 35.6 instead of 36.9, ZRLE of `full` 33.6 instead of 34.7; the conversion to 16 bits is slower, 20.8 ms instead of 20.2. In the service, the thread that takes the frames and finds the moves (ADR-030) needs 6.6 ms a frame of `text` instead of 6.9 to 7.6, 8.5 instead of 9.2 to 9.8 for `full` and 8.5 to 8.7 instead of 10.4 to 10.9 for `video`; a client gets the same updates a second and the same time to the end of an update for `text`, `desktop`, `full` and `video` with Tight, Tight with JPEG and ZRLE, also with requests held back by 30 ms. With the flags of ADR-031 as well, the steps alone are as without both (−0.4%, the conversion to 16 bits 21.4 ms), and the thread that takes the frames needs the least: 6.3 to 6.5 ms for `text`, 8.1 to 8.3 for `full`, 8.3 to 9.2 for `video`. On arm64, Linux in the devcontainer (five runs in turns): −1.0% over all lines, inside the spread of 4 to 13%. `"thin"` was not measured.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it (thin optimisation within a crate, 16 units) | Calls between crates stay calls where nothing is marked `#[inline]` |
+| `lto = "thin"` | Builds faster and usually comes close; to be taken in place of `"fat"` if the measurement shows no difference between the two |
+| `codegen-units = 1` alone | Helps within a crate only; the loops over pixels cross crates |
+| `#[inline]` on the functions that matter | By hand, and for the crates of others not possible |
+| `panic = "abort"`, `opt-level`, optimisation guided by a profile | Not asked for here; each is a decision of its own |
