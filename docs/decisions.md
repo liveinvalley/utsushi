@@ -882,7 +882,7 @@ Status: Accepted (approved by the Owner on 2027-01-02).
 
 ## ADR-030: Moves found by comparing frames
 
-Status: Proposed.
+Status: Accepted (approved by the Owner on 2027-01-02).
 
 **Context.** Desktop Duplication reports no move rectangles on any GPU tested (design §7.1), also not on platform C while pages scrolled and windows were dragged, so CopyRect, which the product has and proves (F-3, F-4), is never sent. A scrolled page of text costs about 500 KB an update and `full` about 1.5 MB, and `full` gets 33 to 35 updates a second on C where the screen gives 60. Comparing the new frame with the one before finds the move; trials in the product's path brought every scrolling content to the pace of the screen with a fortieth to a twelfth of the bytes ([measured](p5/results/frame-comparison.md)).
 
