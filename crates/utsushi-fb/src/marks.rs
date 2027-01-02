@@ -246,8 +246,8 @@ impl Finder {
         for rect in dirty {
             let (x0, y0) = ((rect.x as usize).min(w), (rect.y as usize).min(h));
             let (x1, y1) = (
-                (rect.x as usize + rect.w as usize).min(w),
-                (rect.y as usize + rect.h as usize).min(h),
+                ((rect.x as usize).saturating_add(rect.w as usize)).min(w),
+                ((rect.y as usize).saturating_add(rect.h as usize)).min(h),
             );
             if x0 >= x1 || y0 >= y1 {
                 continue;

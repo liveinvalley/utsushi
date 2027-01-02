@@ -114,7 +114,7 @@ Each table lists every assertion of the version 1.0 harness and where the versio
 
 `rects_spec()` gets its meaning from `rects()`, which ensures `r@ == self.rects_spec()`.
 
-**F-3** (`damage.rs`, `ConnectionDamage::on_frame`, `frame_step`, `queued_ok`).
+**F-3** (`damage.rs`, `ConnectionDamage::on_frame`, `frame_step`, `queued_ok`). *Changed in P5 (ADR-030): a move is queued whatever the pending damage; the [P5 specifications](../p5/specifications.md) §13.1 have the text that holds now. The table below is the text of P1.*
 
 | Version 1.0 (`f3_no_move_from_damage`) | Version 1.1 | Strength |
 |---|---|---|

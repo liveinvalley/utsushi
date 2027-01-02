@@ -1,6 +1,6 @@
 # P5 specifications
 
-Version 1.7 (2027-01-02). Version 1.7 leaves the number of rectangles open for a client that takes LastRect, if the update is large and may have JPEG: the pieces are sent while the rest is still looked at (U-1, §4.2; [ADR-029](../decisions.md#adr-029-lastrect-for-large-updates-with-jpeg)); the Owner asked for it on 2027-01-02. Version 1.6 gives JPEG the pixels as they are in the frame: `tight::frame_pixels` and the trait `tight::Jpeg` (§9; [ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)); the Owner asked for it on 2027-01-01. Version 1.5 packs with `zlib-rs` and stores what does not shrink (§3.1, §4.3; [ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)); the Owner asked for it on 2027-01-01. Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
+Version 1.8 (2027-01-02). Version 1.8 changes F-3 and adds F-10 for the moves that the hub finds by comparing frames (§13; [ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames)); the Owner asked for it on 2027-01-02. Version 1.7 leaves the number of rectangles open for a client that takes LastRect, if the update is large and may have JPEG: the pieces are sent while the rest is still looked at (U-1, §4.2; [ADR-029](../decisions.md#adr-029-lastrect-for-large-updates-with-jpeg)); the Owner asked for it on 2027-01-02. Version 1.6 gives JPEG the pixels as they are in the frame: `tight::frame_pixels` and the trait `tight::Jpeg` (§9; [ADR-027](../decisions.md#adr-027-libjpeg-turbo-rs-makes-the-jpeg)); the Owner asked for it on 2027-01-01. Version 1.5 packs with `zlib-rs` and stores what does not shrink (§3.1, §4.3; [ADR-026](../decisions.md#adr-026-zlib-rs-packs-the-encodings)); the Owner asked for it on 2027-01-01. Version 1.4 holds six encoded rectangles instead of three (U-3, §4.3, §4.5); the Owner approved it on 2027-01-01. Version 1.3 has three encodings at once instead of two, way E for Tight, and the search for pictures on several threads (§3.3, §4.1, §4.5, §8); the Owner approved these three on 2027-01-01. Version 1.1, with the measurements on platform C and §4.5, was approved by the Owner on 2027-01-01. Version 1.2 is that of stage 5: several pieces of a connection are encoded at once, ZRLE is packed apart, and the text of Tight reads all four streams and their resets ([ADR-025](../decisions.md#adr-025-several-encodings-at-once-and-the-zlib-streams)). The Owner asked for these on 2027-01-01 and accepts their text by merging that pull request. Stage 2 added what it built to §1, §4.2, §7 and §9, and changed no rule. Stage 3 wrote the bodies and proofs of E-1 and E-4, and stage 4 those of W-1, W-2 and W-5; it added three functions to `view.rs`, and says in §8 how a View takes its place.
 
 This document maps each property of the [P5 instruction](../instructions/p5.md) §4 to its formal text and says how the text expresses the words. It also gives the rules that stage 1 had to settle, each with its measurement (§3), how an update is sent (§4), the Views (§5), the pointer (§6), the helper's memory (§7) and the threads (§8). The formal text is in the code; where this document and the code differ, the code is what gets approved.
 
@@ -28,6 +28,8 @@ The new text stood beside the code of stage 1. The product uses it from the stag
 | `utsushi-fb/src/view.rs` | W-3 | Here (the trial of §10); in use from stage 4 |
 | `utsushi-fb/src/pace.rs` | W-4 | Here; in use from stage 4 |
 | `utsushi-fb/src/pointer.rs` | W-5 | Stage 4 |
+| `utsushi-fb/src/damage.rs` | F-3 as changed in version 1.8 | With version 1.8 |
+| `utsushi-fb/src/found.rs` | F-10 | With version 1.8 |
 | `utsushi-os/src/helper/spare.rs` | The helper's memory (§7) | Here; in use from stage 2 |
 
 `scripts/verify.sh` proves every module; since stage 5 none has the mark `proofs-pending-modules`.
@@ -357,6 +359,8 @@ S and V are the locks of the two hubs.
 | W-3 | `Shared::shows`, `new`, `refresh`; `lemma_events` |
 | W-4 | `Pace::turn`, `lemma_apart` |
 | W-5 | `with_pointer`, `pointer_damage`, `place` |
+| F-3 (version 1.8) | `ConnectionDamage::on_frame`, `frame_step`, `queued_ok`, `pending_at` |
+| F-10 | `found::check`, `found_ok`; `lemma_found_is_an_event` |
 
 ## 10. The trial bodies
 
@@ -376,8 +380,49 @@ E-3, W-4, U-1 and the helper's memory had short bodies, so they are written and 
 - **That zlib and JPEG are valid**, and that data packed apart can be read in the middle of a stream (point 4 of §4.3). Tests unpack them with another implementation.
 - **That the connection follows the order of §4.1.** `utsushi` is not verified. It gets its streams and headers from verified code, and tests over TCP look at the rest.
 - **Anything about speed.** On C, encoding and sending `text` takes about 22 ms on one thread, of the 33 that a frame has. **So 30 frames a second are in reach for text that scrolls, which is the target, and not certain**: the trial encoder stands for the real one, the client has to unpack and draw, and the capture works at the same time. For `full` (49 ms) about 20 a second are the most on one thread. Stage 3 measures it, and stops to report if the target is missed. What is left then is §4.5.
+- **That a move is found, or the best one.** The marks and the votes (`marks.rs`, not verified) propose a distance; F-10 says what holds for a distance that `check` takes. Tests find the moves of scrolled and dragged content.
+- **That the hub gives `check` its copy and the new frame.** `utsushi` is not verified; tests over TCP compare what a client shows with the source, for a connection that is in step and one that is behind.
 - **What a JPEG part looks like.** §3.3 has the quality; a test bounds the mean difference.
 
 ## 12. Proposed addition to ADR-024
 
 Recorded in [decisions.md](../decisions.md) with this pull request: Guacamole lists Tight, with a JPEG quality, if the connection has the parameter `encodings` set to `tight zrle copyrect raw`. Nothing changes in utsushi. [configuration.md](../configuration.md#pictures-through-guacamole) has the hint since stage 5.
+
+## 13. Moves found by comparing frames (version 1.8)
+
+[ADR-030](../decisions.md#adr-030-moves-found-by-comparing-frames); measured in [results/frame-comparison.md](results/frame-comparison.md).
+
+### 13.1 F-3, changed
+
+The P1 instruction's words were: no queued move has a source that intersected pending damage when it was queued. That kept a client in step, and it is why a connection that is behind got no copy at all: its damage lies where the next move starts. The property that matters is F-4, and it holds for a wider rule.
+
+| Version 1.1 ([P1 specifications](../p1/specifications.md) §3.1) | Version 1.8 | Strength |
+|---|---|---|
+| `queued_ok`: the source is not empty, source and destination lie inside the frame, and the source has no pixel in common with the damage before the call or with the destinations of the earlier moves of the call that were not queued | `queued_ok(m, size)`: the source is not empty, source and destination lie inside the frame | Weaker on purpose: the source may touch damage |
+| – | `frame_step`, new clause: for each queued move and each pixel of its source that `pending_at` holds for, the damage after the call covers the pixel where the move takes it. `pending_at`: the pixel is covered by the damage before the call, or by the destination of an earlier move of the call that was not queued | New: what replaces the clause above |
+| The old queue is a prefix of the new one; it grows by the moves at the indices `queued`, strictly increasing; the damage before and the dirty rectangles are covered after; the destination of a move not queued is covered | Same | Same |
+| F-4: `in_sync` is ensured by `on_frame` for any event that describes the frame | Same text, proved anew (`lemma_queue_step`) | Same |
+
+`on_frame` queues a move if the queue has room (16), the move is not empty and it lies inside the frame. It then adds to the damage, for each rectangle of the pending damage, the part inside the move's source, moved with it.
+
+Why F-4 still holds: a client applies the moves in order and then takes the damage from the server's frame. A pixel that was damage and lay in the source of a later move is copied to the destination with its old content; there it is damage again, so the client takes it from the frame.
+
+### 13.2 F-10: a found move describes the frame
+
+`found::check(prev, cur, dirty, dx, dy)` gives a move and the damage left after it, or nothing. `found_ok(prev, cur, dirty, m, left)` is what it ensures:
+
+- the move's source is not empty, and source and destination lie inside the frame of `prev`;
+- every rectangle of `left` lies inside that frame;
+- for every pixel of the frame outside `left`: if the move's destination covers it, its four bytes in `cur` are those of `prev` at the pixel of the source that the move brings there; if not, no rectangle of `dirty` covers it.
+
+`lemma_found_is_an_event` ties it to F-4 and F-8: if `cur` differs from `prev` only under `dirty`, then `cur` differs from `prev` after the move only under `left`, which is `changed_only_in`, the premise that `in_sync` and `FrameCopy::apply` ask of a frame event. So the hub may give `[m]` and `left` to its copy and to the connections in the place of no move and `dirty`.
+
+`check` works on cells of 64×16 pixels (`CELL_W`, `CELL_H`) on a grid of the frame. It takes `prev` smaller than `cur`, as the hub's copy is when the source's frame is cut. It gives nothing if the distance is (0, 0), if fewer than 4 changed cells equal `prev` at the distance, if the move would make damage of more than half as many unchanged cells, or if the source of the rectangle around the moved cells does not lie in the frame. The damage left is one rectangle for each run of cells in a row of cells; a run with the same columns as one in the row above makes that one taller.
+
+All of it is verified, also the comparison of one row of bytes (`same_bytes`): no file of it is in `verus-coverage-allowlist.txt`. `marks.rs`, which proposes the distance, is in that list, as `rows.rs` (ADR-028).
+
+A property test (`f10_a_checked_distance_describes_the_frame`) states F-10 with a reference of its own over frames of up to 400×130 pixels.
+
+### 13.3 The connection
+
+A connection that lists CopyRect sends the queued moves as CopyRect whose source and destination lie in the part of the frame that it shows, up to the first that does not; the places in the rectangles count from that part. The destinations of the others are sent as pixels. For a connection that shows the whole frame these are all queued moves, as before. `utsushi` is not verified: the test `a_move_inside_a_part_stays_a_copy` has an update with three moves of which the second comes from the other output and the third copies what the second brought, and it fails if the third stays a copy.
