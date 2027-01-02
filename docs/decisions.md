@@ -880,3 +880,33 @@ Status: Accepted (approved by the Owner on 2027-01-02).
 | Open for ZRLE and Tight without JPEG too | Their pieces are known without looking at pixels; there is nothing to wait for |
 | Guess the pieces before looking, and announce that number | A cell that turns out otherwise would need a piece more or less |
 
+## ADR-030: Moves found by comparing frames
+
+Status: Proposed.
+
+**Context.** Desktop Duplication reports no move rectangles on any GPU tested (design §7.1), also not on platform C while pages scrolled and windows were dragged, so CopyRect, which the product has and proves (F-3, F-4), is never sent. A scrolled page of text costs about 500 KB an update and `full` about 1.5 MB, and `full` gets 33 to 35 updates a second on C where the screen gives 60. Comparing the new frame with the one before finds the move; trials in the product's path brought every scrolling content to the pace of the screen with a fortieth to a twelfth of the bytes ([measured](p5/results/frame-comparison.md)).
+
+**Decision.**
+
+1. **The hub of a session looks for one move in each frame for which the source reports none**, before it applies the frame to its copy. Places marked by their own content vote for a distance, in both directions; changed cells of 64×16 pixels that equal the copy at that distance have moved; one rectangle around them is the move, and every cell in it that does not equal the copy there is damage, with the changed cells outside it. The move is used when it saves at least four cells and more than twice as many as it adds. The hub of a View looks for none.
+2. **Only what changed is read, and the finder rests.** The marks are kept row by row; of a changed row only the changed columns are read again. After three frames without a move the finder rests and tries every eighth frame. One thread.
+3. **A move is queued whatever the pending damage (F-3 changes).** The damage inside its source is added again where the move takes it. `queued_ok` loses its two clauses about the source and the damage; `frame_step` says in their place that the damage afterwards also covers, for each queued move, the damage before and the destinations of the earlier moves not queued, moved with it. F-4 (`in_sync`) stays as it is written and is proved anew. The queue keeps its limit of 16; a move beyond it becomes damage as before.
+4. **A connection that shows one output keeps a move whose source and destination lie in that output.** Today every move becomes damage there.
+5. **What is proved.** That the move and the damage given to the hub's copy and to the connections describe the frame (the premise of F-4 and F-8) rests on the comparison of the cells, which is proved except for the comparison of one row of bytes, as in ADR-028. The marks and the votes only propose a distance; no proof rests on them, and they are plain Rust without `unsafe`.
+6. No rule names a client: a connection gets CopyRect when it lists it, as today.
+
+**Consequences.** On C, `text`, `full` and `video` reach 57 updates a second where they had 38 to 45, 33 to 35 and 37, with 14, 40 and 397 KB an update instead of 505, 1,490 and 6,207. A connection whose requests are held back by 30 ms gets 23 KB instead of 504 for `text`, and its update ends 8 ms earlier; with the rule of today it would gain nothing. On a real screen a scrolled web page sends 5.8% of the screen instead of 22%, a dragged window 8.6% instead of 15.4%; a jump of a whole page gains nothing. Finding costs 0.2 to 1.1 ms for an update of a real screen of 1280×800, and 3.4 to 4.8 ms and the check of 1.4 to 2.2 ms for a frame of 1920×1080 that changes everywhere on C, on the thread that takes the frame; a content without moves costs under a third of that. The first rectangle with pixels of such an update arrives later than before, the whole update earlier. The hub keeps the marks of its copy and a table of 1 MB. The client shows copied pixels as it has them: with JPEG, what was sent with loss moves with its loss, as what stays in place keeps it today. The design (§7.1, §11, §14), the specifications of P1 (F-3) and of P5 change with the implementation.
+
+**Alternatives.**
+
+| Alternative | Why not |
+|---|---|
+| Leave it | The numbers above |
+| Vertical moves only, by columns of 64 pixels | As many pixels moved for scrolling, but 50 to 70 copies an update where 16 are queued, and a dragged window gains 1% |
+| Keep the rule of today for the queue | A connection that is behind gains nothing: 508 KB instead of 504 for `text` |
+| Find the move for each connection, between the frame it has and the frame now | No queue and no rule for it, but a frame kept for each connection and the finding done for each; not measured |
+| Fewer rows (the table of every fourth row, votes from 4 of 16) | Halves the marks and votes, but on a real screen 8 of 24 copies of a scrolled folder were lost; with all rows for small changes 1, and a dragged scrollbar still sends 28.8% of the screen instead of 21.8% |
+| AVX2, chosen when running | 5 to 15% of the marks; needs `unsafe` |
+| Two threads | 2.0 to 2.9 ms instead of 3.4 to 4.8 alone, but 3.7 to 4.4 instead of 3.8 to 5 beside the encoders, whose cores it takes |
+| The check of the cells on the GPU | 0.8 ms instead of 1.2 to 2.2 with a GPU, 9.4 ms without one; much new `unsafe` code, and the frames are on the GPU only in the helper |
+| The marks on the GPU | 2.4 to 2.6 ms to bring the keys back, more than the CPU needs for all of it; 25 ms without a GPU |
